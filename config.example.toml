@@ -1,4 +1,5 @@
 default_provider = "qwen"
+default_agent = "assistant"
 max_steps = 10
 workspace = "./workspace"
 max_context_messages = 40
@@ -12,6 +13,9 @@ tool_timeout_seconds = 30.0
 max_tool_result_chars = 20000
 max_file_read_bytes = 1048576
 max_search_results = 100
+max_worker_concurrency = 3
+max_worker_tasks = 3
+worker_timeout_seconds = 180.0
 
 [tool_policy]
 calculator = "allow"
@@ -21,6 +25,38 @@ file_info = "allow"
 search_text = "allow"
 write_file = "ask"
 shell = "deny"
+
+[agents.assistant]
+description = "通用个人助手"
+provider = "qwen"
+tools = ["calculator", "list_files", "read_file", "file_info", "search_text", "write_file"]
+skills = ["calculator-guide", "project-summary"]
+max_steps = 10
+memory_scope = "shared"
+
+[agents.supervisor]
+description = "负责拆解任务、委派 Worker 并汇总结果"
+provider = "qwen"
+tools = []
+skills = []
+max_steps = 4
+memory_scope = "shared"
+
+[agents.researcher]
+description = "只读分析代码、文档和项目结构"
+provider = "qwen"
+tools = ["list_files", "read_file", "file_info", "search_text"]
+skills = ["project-summary"]
+max_steps = 10
+memory_scope = "none"
+
+[agents.reviewer]
+description = "审查测试、安全边界和潜在风险"
+provider = "qwen"
+tools = ["list_files", "read_file", "file_info", "search_text"]
+skills = ["project-summary"]
+max_steps = 10
+memory_scope = "none"
 
 [providers.qwen]
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"

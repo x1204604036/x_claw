@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import uuid
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+
+from ..core.models import Message
+from ..core.protocols import LLMProvider
+from ..observability.recorder import RunRecorder
+from ..storage.tasks import AgentTaskStore
+from .registry import AgentRegistry
+from .tasks import AgentTask, AgentTaskResult
+
+WorkerRunner = Callable[[AgentTask], Awaitable[AgentTaskResult]]
+
+
+@dataclass(frozen=True, slots=True)
+class MultiAgentResult:
+    answer: str
+    tasks: tuple[AgentTask, ...]
+    results: tuple[AgentTaskResult, ...]
+
+
+class MultiAgentSupervisor:
+    def __init__(
+        self,
+        provider: LLMProvider,
+        registry: AgentRegistry,
+        task_store: AgentTaskStore,
+        recorder: RunRecorder,
+        *,
+        root_run_id: str,
+        worker_names: Sequence[str],
+        worker_runner: WorkerRunner,
+        max_tasks: int = 3,
+        max_concurrency: int = 3,
+        worker_timeout_seconds: float = 180.0,
+    ) -> None:
+        self.provider = provider
+        self.registry = registry
+        self.task_store = task_store
+        self.recorder = recorder
+        self.root_run_id = root_run_id
+        self.worker_names = tuple(dict.fromkeys(worker_names))
+        self.worker_runner = worker_runner
+        self.max_tasks = max(1, max_tasks)
+        self.max_concurrency = max(1, max_concurrency)
+        self.worker_timeout_seconds = worker_timeout_seconds
+        for name in self.worker_names:
+            self.registry.get(name)
+
+    async def run(self, objective: str) -> MultiAgentResult:
+        self.recorder.emit(
+            "agent.delegation.started",
+            {"objective": objective, "workers": self.worker_names},
+        )
+        tasks = await self._plan(objective)
+        for task in tasks:
+            self.task_store.create(task, self.root_run_id, self.root_run_id)
+            self.recorder.emit(
+                "agent.task.created",
+                {
+                    "task_id": task.id,
+                    "assigned_agent": task.assigned_agent,
+                    "objective": task.objective,
+                    "expected_output": task.expected_output,
+                },
+            )
+
+        semaphore = asyncio.Semaphore(self.max_concurrency)
+        results_by_id: dict[str, AgentTaskResult] = {}
+
+        async def run_one(task: AgentTask) -> None:
+            try:
+                async with semaphore:
+                    self.task_store.start(task.id)
+                    self.recorder.emit(
+                        "agent.task.started",
+                        {"task_id": task.id, "assigned_agent": task.assigned_agent},
+                    )
+                    async with asyncio.timeout(self.worker_timeout_seconds):
+                        result = await self.worker_runner(task)
+            except TimeoutError:
+                result = AgentTaskResult(
+                    task_id=task.id,
+                    assigned_agent=task.assigned_agent,
+                    status="timed_out",
+                    summary="",
+                    error=f"Worker 超过 {self.worker_timeout_seconds} 秒",
+                )
+            except asyncio.CancelledError:
+                cancelled = AgentTaskResult(
+                    task_id=task.id,
+                    assigned_agent=task.assigned_agent,
+                    status="cancelled",
+                    summary="",
+                    error="父任务取消",
+                )
+                self.task_store.finish(cancelled)
+                self.recorder.emit(
+                    "agent.worker.cancelled",
+                    {"task_id": task.id, "assigned_agent": task.assigned_agent},
+                )
+                raise
+            except Exception as exc:
+                result = AgentTaskResult(
+                    task_id=task.id,
+                    assigned_agent=task.assigned_agent,
+                    status="failed",
+                    summary="",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            self.task_store.finish(result)
+            results_by_id[task.id] = result
+            event = (
+                "agent.task.completed"
+                if result.status == "completed"
+                else "agent.task.failed"
+            )
+            self.recorder.emit(
+                event,
+                {
+                    "task_id": task.id,
+                    "assigned_agent": task.assigned_agent,
+                    "status": result.status,
+                    "child_run_id": result.child_run_id,
+                    "error": result.error,
+                },
+            )
+
+        async with asyncio.TaskGroup() as group:
+            for task in tasks:
+                group.create_task(run_one(task), name=f"worker:{task.assigned_agent}:{task.id}")
+
+        results = tuple(results_by_id[task.id] for task in tasks)
+        self.recorder.emit(
+            "agent.delegation.completed",
+            {
+                "task_count": len(tasks),
+                "completed": sum(item.status == "completed" for item in results),
+                "failed": sum(item.status != "completed" for item in results),
+            },
+        )
+        answer = await self._synthesize(objective, results)
+        return MultiAgentResult(answer=answer, tasks=tuple(tasks), results=results)
+
+    async def _plan(self, objective: str) -> list[AgentTask]:
+        worker_descriptions = [
+            {
+                "name": name,
+                "description": self.registry.get(name).description,
+            }
+            for name in self.worker_names
+        ]
+        self.recorder.emit(
+            "agent.planning.started",
+            {"objective": objective, "workers": worker_descriptions},
+        )
+        prompt = (
+            "把用户任务拆成最多 "
+            f"{self.max_tasks} 个可并行子任务。只能从给定 workers 中选择。"
+            "只输出 JSON：{\"tasks\":[{\"agent\":\"name\","
+            "\"objective\":\"...\",\"expected_output\":\"...\"}]}。\n"
+            f"workers={json.dumps(worker_descriptions, ensure_ascii=False)}\n"
+            f"用户任务={objective}"
+        )
+        try:
+            response = await self.provider.generate(
+                [
+                    Message(role="system", content="你是多 Agent 任务规划器。"),
+                    Message(role="user", content=prompt),
+                ],
+                [],
+            )
+            tasks = self._parse_plan(response.message.content or "")
+        except Exception as exc:
+            self.recorder.emit(
+                "agent.planning.fallback",
+                {"error": type(exc).__name__, "message": str(exc)},
+            )
+            tasks = self._fallback_plan(objective)
+        self.recorder.emit(
+            "agent.planning.completed",
+            {
+                "tasks": [
+                    {"task_id": task.id, "agent": task.assigned_agent, "objective": task.objective}
+                    for task in tasks
+                ]
+            },
+        )
+        return tasks
+
+    def _parse_plan(self, content: str) -> list[AgentTask]:
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip())
+        data = json.loads(cleaned)
+        raw_tasks = data.get("tasks") if isinstance(data, dict) else None
+        if not isinstance(raw_tasks, list) or not raw_tasks:
+            raise ValueError("Supervisor 未返回非空 tasks 数组")
+        tasks = []
+        for raw in raw_tasks[: self.max_tasks]:
+            if not isinstance(raw, dict):
+                raise ValueError("Task 必须是对象")
+            agent = raw.get("agent")
+            objective = raw.get("objective")
+            if agent not in self.worker_names:
+                raise ValueError(f"Supervisor 选择了未授权 Worker: {agent}")
+            if not isinstance(objective, str) or not objective.strip():
+                raise ValueError("Task objective 不能为空")
+            tasks.append(
+                AgentTask(
+                    id=uuid.uuid4().hex,
+                    objective=objective.strip(),
+                    assigned_agent=agent,
+                    expected_output=str(raw.get("expected_output") or "给出结论和证据"),
+                )
+            )
+        return tasks
+
+    def _fallback_plan(self, objective: str) -> list[AgentTask]:
+        if not self.worker_names:
+            raise ValueError("没有可用 Worker")
+        return [
+            AgentTask(
+                id=uuid.uuid4().hex,
+                objective=f"从 {name} 的职责角度分析：{objective}",
+                assigned_agent=name,
+            )
+            for name in self.worker_names[: self.max_tasks]
+        ]
+
+    async def _synthesize(
+        self,
+        objective: str,
+        results: Sequence[AgentTaskResult],
+    ) -> str:
+        self.recorder.emit(
+            "agent.synthesis.started",
+            {"objective": objective, "result_count": len(results)},
+        )
+        payload = [
+            {
+                "agent": item.assigned_agent,
+                "status": item.status,
+                "summary": item.summary,
+                "evidence": item.evidence,
+                "error": item.error,
+                "child_run_id": item.child_run_id,
+            }
+            for item in results
+        ]
+        try:
+            response = await self.provider.generate(
+                [
+                    Message(
+                        role="system",
+                        content="你是 Supervisor。基于 Worker 结果回答原始任务，保留证据并标记失败。",
+                    ),
+                    Message(
+                        role="user",
+                        content=(
+                            f"原始任务：{objective}\n"
+                            f"Worker 结果：{json.dumps(payload, ensure_ascii=False)}"
+                        ),
+                    ),
+                ],
+                [],
+            )
+            answer = response.message.content or self._fallback_synthesis(results)
+        except Exception as exc:
+            self.recorder.emit(
+                "agent.synthesis.failed",
+                {"error": type(exc).__name__, "message": str(exc)},
+            )
+            answer = self._fallback_synthesis(results)
+        self.recorder.emit(
+            "agent.synthesis.completed",
+            {"result": answer},
+        )
+        return answer
+
+    @staticmethod
+    def _fallback_synthesis(results: Sequence[AgentTaskResult]) -> str:
+        lines = []
+        for result in results:
+            if result.status == "completed":
+                lines.append(f"[{result.assigned_agent}] {result.summary}")
+            else:
+                lines.append(f"[{result.assigned_agent}] 失败：{result.error}")
+        return "\n\n".join(lines)

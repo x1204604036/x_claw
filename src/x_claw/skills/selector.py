@@ -26,6 +26,7 @@ class SkillSelector:
         registry: SkillRegistry,
         *,
         available_tools: set[str],
+        allowed_skills: set[str] | None = None,
         limit: int = 3,
     ) -> SkillSelection:
         query_terms = _terms(query)
@@ -34,6 +35,9 @@ class SkillSelector:
         lowered_query = query.lower()
         for descriptor in registry.list():
             metadata = descriptor.metadata
+            if allowed_skills is not None and metadata.name not in allowed_skills:
+                skipped.append({"name": metadata.name, "reason": "not_allowed"})
+                continue
             missing_tools = sorted(set(metadata.required_tools) - available_tools)
             if missing_tools:
                 skipped.append(
@@ -71,4 +75,3 @@ def _terms(text: str) -> set[str]:
     terms.update(chinese)
     terms.update(chinese[index : index + 2] for index in range(max(0, len(chinese) - 1)))
     return {term for term in terms if term}
-

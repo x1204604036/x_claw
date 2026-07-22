@@ -3,6 +3,7 @@ from .memories import MemorySearchResult, MemoryStore
 from .runs import RunStore
 from .sessions import SessionStore
 from .summaries import SummaryStore
+from .tasks import AgentTaskStore
 
 __all__ = [
     "Database",
@@ -11,4 +12,5 @@ __all__ = [
     "RunStore",
     "SessionStore",
     "SummaryStore",
+    "AgentTaskStore",
 ]

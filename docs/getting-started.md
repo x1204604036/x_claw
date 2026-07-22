@@ -1,6 +1,6 @@
 # 当前实现与启动方式
 
-当前版本完成了统一 Provider 接口、Qwen / OpenAI-compatible / Ollama 三种连接、Fake Provider、Calculator Tool、有最大步数限制的 Agent Loop，以及 SQLite 会话持久化和结构化运行日志。
+当前版本完成了统一 Provider 接口、Qwen / OpenAI-compatible / Ollama 三种连接、Fake Provider、Agent Loop、Tool / Skill / Memory、多轮会话，以及 Supervisor / Worker 多 Agent 调度与结构化运行日志。
 
 ## 默认连接
 
@@ -334,6 +334,45 @@ run.completed / run.failed
 
 每条 JSON 日志都包含带时区时间、`session_id`、`run_id`、执行步骤、事件类型和结果。超过 4000 字符的日志字段会截断，但完整消息仍保存在 SQLite；密钥、Authorization、密码等敏感字段会脱敏。
 
+## 单 Agent 配置与多 Agent 调度
+
+Agent 是可复用的静态配置，每次执行会创建独立 Run，不会在 Agent 对象中保存当前会话状态。可用命令：
+
+```bash
+x-claw agent list
+x-claw agent show researcher
+x-claw chat --agent researcher "分析当前项目结构"
+```
+
+`config.toml` 中的 `[agents.<name>]` 可分别指定 Provider / Model、System Prompt、Tool 白名单、Skill 白名单、最大步数和 Memory 范围。Agent 未列入的 Tool 不会暴露给模型。
+
+默认多 Agent 流程由 `supervisor` 拆分任务，`researcher` 和 `reviewer` 并行执行，最后再由 Supervisor 汇总：
+
+```bash
+x-claw multi-run "分析当前 Python 项目的架构和测试风险"
+
+# 显式限定 Worker
+x-claw multi-run "审查项目" --worker researcher --worker reviewer
+```
+
+实现边界：委派深度固定为 1，Supervisor 最多生成 `max_worker_tasks` 个任务；Worker 拥有独立 Session 和子 Run，并受并发数、超时、Tool / Skill 白名单限制。一个 Worker 失败时，其他 Worker 仍可完成，Supervisor 会带失败信息进行降级汇总。
+
+根 Run 中会记录任务规划、委派、Worker 状态和汇总事件；子 Run 保留各自的模型、Tool、Skill 轨迹：
+
+```bash
+x-claw run show <root-run-id>
+```
+
+`run show` 会同时输出 `children`、`tasks` 和根 Run 事件。关键日志包括：
+
+```text
+agent.planning.started / agent.planning.completed / agent.planning.fallback
+agent.task.created / agent.task.started
+agent.task.completed / agent.task.failed
+agent.worker.cancelled
+agent.synthesis.started / agent.synthesis.completed / agent.synthesis.failed
+```
+
 ## 测试
 
 测试不访问真实模型接口，也不消耗 Token：
@@ -344,4 +383,4 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 ## 下一阶段
 
-下一阶段应实现会话摘要和候选长期记忆：先从已持久化的消息中提取稳定事实，经用户确认后写入 Memory，再在新 Session 中按相关度召回。不要先做多 Agent，否则记忆污染和运行问题会更难定位。
+下一阶段建议补齐工程化：增加 HTTP API、Token / 延迟指标、Provider 重试与错误分类，并为多 Agent 增加使用 Fake Provider 的 CLI 端到端 Demo。在简历中描述并发性能前，先用固定 Demo 对串行和并行耗时做可重复测量。

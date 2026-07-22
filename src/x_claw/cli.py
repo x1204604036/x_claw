@@ -7,6 +7,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .agents import (
+    AgentRegistry,
+    AgentSpec,
+    AgentTaskResult,
+    MultiAgentSupervisor,
+)
 from .config import AppConfig
 from .core.context import ContextWindow
 from .core.runtime import AgentRuntime
@@ -18,7 +24,14 @@ from .memory import (
 from .observability import RunRecorder, write_audit_event
 from .providers import create_provider
 from .skills import SkillContent, SkillRegistry, SkillSelector
-from .storage import Database, MemoryStore, RunStore, SessionStore, SummaryStore
+from .storage import (
+    AgentTaskStore,
+    Database,
+    MemoryStore,
+    RunStore,
+    SessionStore,
+    SummaryStore,
+)
 from .tools import (
     ApprovalHandler,
     CalculatorTool,
@@ -54,6 +67,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--provider",
         choices=["qwen", "openai", "ollama"],
         help="覆盖默认 Provider（默认是 qwen）",
+    )
+    chat.add_argument("--agent", help="使用指定 Agent；默认为 default_agent")
+
+    agent = subparsers.add_parser("agent", help="查看 Agent 定义")
+    agent_commands = agent.add_subparsers(dest="agent_command", required=True)
+    agent_commands.add_parser("list", help="列出 Agent")
+    agent_show = agent_commands.add_parser("show", help="显示 Agent 详情")
+    agent_show.add_argument("name")
+
+    multi = subparsers.add_parser("multi-run", help="Supervisor 并行委派 Worker")
+    multi.add_argument("message", help="需要协作完成的任务")
+    multi.add_argument("--session", help="关联的根 Session")
+    multi.add_argument("--supervisor", default="supervisor", help="Supervisor Agent")
+    multi.add_argument(
+        "--worker",
+        action="append",
+        dest="workers",
+        help="Worker Agent，可重复传入",
     )
     session = subparsers.add_parser("session", help="查看持久化会话")
     session_commands = session.add_subparsers(dest="session_command", required=True)
@@ -103,6 +134,8 @@ def main() -> None:
     runs = RunStore(database)
     memories = MemoryStore(database)
     summaries = SummaryStore(database)
+    agent_registry = AgentRegistry(config.agents.values())
+    agent_tasks = AgentTaskStore(database)
     if args.command == "chat":
         if args.interactive or args.message is None:
             asyncio.run(
@@ -114,6 +147,8 @@ def main() -> None:
                     args.session,
                     memories,
                     summaries,
+                    agent_registry,
+                    args.agent,
                     first_message=args.message,
                 )
             )
@@ -128,8 +163,28 @@ def main() -> None:
                     args.session,
                     memories,
                     summaries,
+                    agent_registry,
+                    args.agent,
                 )
             )
+    elif args.command == "multi-run":
+        asyncio.run(
+            _multi_run(
+                config,
+                sessions,
+                runs,
+                memories,
+                summaries,
+                agent_tasks,
+                agent_registry,
+                args.message,
+                args.session,
+                args.supervisor,
+                args.workers,
+            )
+        )
+    elif args.command == "agent":
+        _agent_command(agent_registry, args)
     elif args.command == "session" and args.session_command == "list":
         _session_list(sessions)
     elif args.command == "session" and args.session_command == "show":
@@ -153,8 +208,19 @@ async def _chat(
     session_id: str | None,
     memories: MemoryStore,
     summaries: SummaryStore,
+    agent_registry: AgentRegistry,
+    agent_name: str | None,
 ) -> None:
-    provider = create_provider(config, provider_name)
+    agent_spec = agent_registry.get(agent_name or config.default_agent)
+    provider = create_provider(
+        config,
+        provider_name or agent_spec.provider,
+        model=(
+            agent_spec.model
+            if provider_name is None or provider_name == agent_spec.provider
+            else None
+        ),
+    )
     session_id = sessions.ensure(session_id, title=message[:80])
     result = await _execute_turn(
         config,
@@ -165,6 +231,7 @@ async def _chat(
         message,
         memory_store=memories,
         summary_store=summaries,
+        agent_spec=agent_spec,
     )
     print(result.answer)
     _print_turn_metadata(result)
@@ -189,10 +256,22 @@ async def _execute_turn(
     memory_store: MemoryStore | None = None,
     summary_store: SummaryStore | None = None,
     approval_handler: ApprovalHandler | None = None,
+    agent_spec: AgentSpec | None = None,
+    parent_run_id: str | None = None,
+    root_run_id: str | None = None,
+    task_id: str | None = None,
 ) -> TurnResult:
     memory_store = memory_store or MemoryStore(sessions.database)
     summary_store = summary_store or SummaryStore(sessions.database)
-    run_id = runs.start(session_id, provider.name, provider.model)
+    run_id = runs.start(
+        session_id,
+        provider.name,
+        provider.model,
+        parent_run_id=parent_run_id,
+        root_run_id=root_run_id,
+        task_id=task_id,
+        agent_name=agent_spec.name if agent_spec else None,
+    )
     recorder = RunRecorder(
         session_id,
         run_id,
@@ -202,10 +281,23 @@ async def _execute_turn(
     )
     recorder.emit(
         "run.started",
-        {"provider": provider.name, "model": provider.model},
+        {
+            "provider": provider.name,
+            "model": provider.model,
+            "agent": agent_spec.name if agent_spec else None,
+            "parent_run_id": parent_run_id,
+            "root_run_id": root_run_id or run_id,
+            "task_id": task_id,
+        },
     )
     tools = _build_tool_registry()
-    policy = ToolPolicy(config.tool_policy)
+    policy_rules = dict(config.tool_policy)
+    if agent_spec:
+        allowed_tools = set(agent_spec.tools)
+        policy_rules.update(agent_spec.tool_policy)
+        for tool_name in tools.names() - allowed_tools:
+            policy_rules[tool_name] = "deny"
+    policy = ToolPolicy(policy_rules)
     tool_executor = ToolExecutor(
         tools,
         policy,
@@ -224,7 +316,7 @@ async def _execute_turn(
     runtime = AgentRuntime(
         provider,
         tools,
-        max_steps=config.max_steps,
+        max_steps=agent_spec.max_steps if agent_spec else config.max_steps,
         tool_executor=tool_executor,
     )
     selected_skills = _select_skills(
@@ -233,6 +325,7 @@ async def _execute_turn(
         message,
         recorder,
         available_tools=tool_executor.available_tools,
+        allowed_skills=set(agent_spec.skills) if agent_spec else None,
     )
     loaded_history = sessions.get_messages(session_id)
     selection = ContextWindow(
@@ -275,14 +368,21 @@ async def _execute_turn(
             },
         )
 
+    memory_enabled = agent_spec is None or agent_spec.memory_scope == "shared"
+    recalled_memories = []
     recorder.emit(
         "memory.search.started",
-        {"query": message, "limit": config.memory_search_limit},
+        {
+            "query": message,
+            "limit": config.memory_search_limit,
+            "enabled": memory_enabled,
+        },
     )
-    recalled_memories = memory_store.search(
-        message,
-        limit=config.memory_search_limit,
-    )
+    if memory_enabled:
+        recalled_memories = memory_store.search(
+            message,
+            limit=config.memory_search_limit,
+        )
     recorder.emit(
         "memory.search.completed",
         {
@@ -308,7 +408,7 @@ async def _execute_turn(
             {"memory_ids": [item.id for item in recalled_memories]},
         )
     system_prompt = build_augmented_system_prompt(
-        "你是一个可靠的个人 AI 助手。",
+        agent_spec.system_prompt if agent_spec else "你是一个可靠的个人 AI 助手。",
         summary=summary["content"] if summary else None,
         memories=recalled_memories,
         skills=selected_skills,
@@ -320,6 +420,10 @@ async def _execute_turn(
             observer=recorder,
             system_prompt=system_prompt,
         )
+    except asyncio.CancelledError:
+        recorder.emit("run.cancelled", {"reason": "parent_cancelled"})
+        runs.finish(run_id, status="cancelled", error="parent_cancelled")
+        raise
     except Exception as exc:
         recorder.emit(
             "run.failed",
@@ -328,14 +432,15 @@ async def _execute_turn(
         runs.finish(run_id, status="failed", error=f"{type(exc).__name__}: {exc}")
         raise
     else:
-        _extract_memory_candidates(
-            memory_store,
-            sessions,
-            recorder,
-            session_id,
-            run_id,
-            message,
-        )
+        if memory_enabled:
+            _extract_memory_candidates(
+                memory_store,
+                sessions,
+                recorder,
+                session_id,
+                run_id,
+                message,
+            )
         recorder.emit("run.completed", {"result": answer})
         runs.finish(run_id, status="completed")
         return TurnResult(answer, session_id, run_id, recorder.log_path)
@@ -349,10 +454,21 @@ async def _interactive_chat(
     session_id: str | None,
     memories: MemoryStore,
     summaries: SummaryStore,
+    agent_registry: AgentRegistry,
+    agent_name: str | None,
     *,
     first_message: str | None = None,
 ) -> None:
-    provider = create_provider(config, provider_name)
+    agent_spec = agent_registry.get(agent_name or config.default_agent)
+    provider = create_provider(
+        config,
+        provider_name or agent_spec.provider,
+        model=(
+            agent_spec.model
+            if provider_name is None or provider_name == agent_spec.provider
+            else None
+        ),
+    )
     session_id = sessions.ensure(session_id, title=(first_message or "交互式对话")[:80])
     print(f"进入交互式对话，session={session_id}")
     print("命令：/history 查看历史，/session 查看 ID，/exit 退出")
@@ -390,12 +506,137 @@ async def _interactive_chat(
                 memory_store=memories,
                 summary_store=summaries,
                 approval_handler=_terminal_approval,
+                agent_spec=agent_spec,
             )
         except Exception as exc:
             print(f"Assistant> [执行失败] {type(exc).__name__}: {exc}")
             continue
         print(f"Assistant> {result.answer}")
         _print_turn_metadata(result)
+
+
+async def _multi_run(
+    config: AppConfig,
+    sessions: SessionStore,
+    runs: RunStore,
+    memories: MemoryStore,
+    summaries: SummaryStore,
+    task_store: AgentTaskStore,
+    agent_registry: AgentRegistry,
+    message: str,
+    session_id: str | None,
+    supervisor_name: str,
+    worker_names: list[str] | None,
+) -> None:
+    supervisor_spec = agent_registry.get(supervisor_name)
+    workers = worker_names or [
+        name
+        for name in agent_registry.worker_names()
+        if name not in {config.default_agent, supervisor_name}
+    ]
+    if not workers:
+        raise SystemExit("没有可用 Worker，请在 config.toml 中定义或传入 --worker")
+    for name in workers:
+        agent_registry.get(name)
+
+    session_id = sessions.ensure(session_id, title=f"multi: {message[:72]}")
+    provider = create_provider(
+        config,
+        supervisor_spec.provider,
+        model=supervisor_spec.model,
+    )
+    root_run_id = runs.start(
+        session_id,
+        provider.name,
+        provider.model,
+        agent_name=supervisor_spec.name,
+    )
+    recorder = RunRecorder(
+        session_id,
+        root_run_id,
+        sessions,
+        runs,
+        config.workspace / "logs",
+    )
+    recorder.emit(
+        "run.started",
+        {
+            "provider": provider.name,
+            "model": provider.model,
+            "agent": supervisor_spec.name,
+            "root_run_id": root_run_id,
+            "mode": "multi_agent",
+        },
+    )
+
+    async def run_worker(task) -> AgentTaskResult:
+        worker_spec = agent_registry.get(task.assigned_agent)
+        worker_provider = create_provider(
+            config,
+            worker_spec.provider,
+            model=worker_spec.model,
+        )
+        worker_session = sessions.ensure(
+            f"{session_id}:task:{task.id}",
+            title=f"{worker_spec.name}: {task.objective[:64]}",
+        )
+        turn = await _execute_turn(
+            config,
+            sessions,
+            runs,
+            worker_provider,
+            worker_session,
+            task.objective,
+            memory_store=memories,
+            summary_store=summaries,
+            agent_spec=worker_spec,
+            parent_run_id=root_run_id,
+            root_run_id=root_run_id,
+            task_id=task.id,
+        )
+        return AgentTaskResult(
+            task_id=task.id,
+            assigned_agent=task.assigned_agent,
+            status="completed",
+            summary=turn.answer,
+            child_run_id=turn.run_id,
+        )
+
+    supervisor = MultiAgentSupervisor(
+        provider,
+        agent_registry,
+        task_store,
+        recorder,
+        root_run_id=root_run_id,
+        worker_names=workers,
+        worker_runner=run_worker,
+        max_tasks=config.max_worker_tasks,
+        max_concurrency=config.max_worker_concurrency,
+        worker_timeout_seconds=config.worker_timeout_seconds,
+    )
+    try:
+        result = await supervisor.run(message)
+    except asyncio.CancelledError:
+        recorder.emit("run.cancelled", {"reason": "user_cancelled"})
+        runs.finish(root_run_id, status="cancelled", error="user_cancelled")
+        raise
+    except Exception as exc:
+        recorder.emit(
+            "run.failed",
+            {"error": type(exc).__name__, "message": str(exc)},
+        )
+        runs.finish(
+            root_run_id,
+            status="failed",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        raise
+    recorder.emit("run.completed", {"result": result.answer})
+    runs.finish(root_run_id, status="completed")
+    print(result.answer)
+    _print_turn_metadata(
+        TurnResult(result.answer, session_id, root_run_id, recorder.log_path)
+    )
 
 
 def _print_turn_metadata(result: TurnResult) -> None:
@@ -578,6 +819,7 @@ def _select_skills(
     recorder: RunRecorder,
     *,
     available_tools: set[str] | None = None,
+    allowed_skills: set[str] | None = None,
 ) -> list[SkillContent]:
     effective_tools = tools.names() if available_tools is None else available_tools
     recorder.emit(
@@ -612,6 +854,7 @@ def _select_skills(
         query,
         registry,
         available_tools=effective_tools,
+        allowed_skills=allowed_skills,
         limit=config.max_selected_skills,
     )
     recorder.emit(
@@ -763,6 +1006,47 @@ def _tool_command(config: AppConfig, args) -> None:
     _print_json_rows(rows)
 
 
+def _agent_command(registry: AgentRegistry, args) -> None:
+    if args.agent_command == "list":
+        _print_json_rows(
+            [
+                {
+                    "name": item.name,
+                    "description": item.description,
+                    "provider": item.provider,
+                    "model": item.model,
+                    "tools": item.tools,
+                    "skills": item.skills,
+                    "memory_scope": item.memory_scope,
+                }
+                for item in registry.list()
+            ]
+        )
+        return
+    if args.agent_command == "show":
+        item = registry.get(args.name)
+        print(
+            json.dumps(
+                {
+                    "name": item.name,
+                    "description": item.description,
+                    "provider": item.provider,
+                    "model": item.model,
+                    "system_prompt": item.system_prompt,
+                    "tools": item.tools,
+                    "skills": item.skills,
+                    "max_steps": item.max_steps,
+                    "memory_scope": item.memory_scope,
+                    "tool_policy": item.tool_policy,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    raise SystemExit(f"未知 Agent 命令: {args.agent_command}")
+
+
 def _build_tool_registry() -> ToolRegistry:
     tools = ToolRegistry()
     tools.register(CalculatorTool())
@@ -815,7 +1099,19 @@ def _run_show(runs: RunStore, run_id: str) -> None:
     run = runs.get(run_id)
     if not run:
         raise SystemExit(f"Run 不存在: {run_id}")
-    print(json.dumps({"run": run, "events": runs.events(run_id)}, ensure_ascii=False, indent=2))
+    tasks = AgentTaskStore(runs.database).list_for_root(run_id)
+    print(
+        json.dumps(
+            {
+                "run": run,
+                "children": runs.children(run_id),
+                "tasks": tasks,
+                "events": runs.events(run_id),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

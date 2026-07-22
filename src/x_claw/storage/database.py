@@ -14,6 +14,16 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.executescript(_SCHEMA)
+            _ensure_column(connection, "runs", "parent_run_id", "TEXT")
+            _ensure_column(connection, "runs", "root_run_id", "TEXT")
+            _ensure_column(connection, "runs", "task_id", "TEXT")
+            _ensure_column(connection, "runs", "agent_name", "TEXT")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_run_id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_root ON runs(root_run_id)"
+            )
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -46,6 +56,10 @@ CREATE TABLE IF NOT EXISTS runs (
     model TEXT NOT NULL,
     status TEXT NOT NULL,
     error TEXT,
+    parent_run_id TEXT,
+    root_run_id TEXT,
+    task_id TEXT,
+    agent_name TEXT,
     started_at TEXT NOT NULL,
     ended_at TEXT
 );
@@ -76,6 +90,24 @@ CREATE TABLE IF NOT EXISTS run_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_run_events_run_id ON run_events(run_id, id);
+
+CREATE TABLE IF NOT EXISTS agent_tasks (
+    id TEXT PRIMARY KEY,
+    root_run_id TEXT NOT NULL REFERENCES runs(id),
+    parent_run_id TEXT NOT NULL REFERENCES runs(id),
+    assigned_agent TEXT NOT NULL,
+    objective TEXT NOT NULL,
+    expected_output TEXT NOT NULL,
+    status TEXT NOT NULL,
+    child_run_id TEXT REFERENCES runs(id),
+    result_json TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    ended_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_root ON agent_tasks(root_run_id, created_at);
 
 CREATE TABLE IF NOT EXISTS session_summaries (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id),
@@ -130,3 +162,16 @@ CREATE TABLE IF NOT EXISTS memory_usage (
     used_at TEXT NOT NULL
 );
 """
+
+
+def _ensure_column(
+    connection: sqlite3.Connection,
+    table: str,
+    column: str,
+    definition: str,
+) -> None:
+    columns = {
+        row["name"] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+    if column not in columns:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")

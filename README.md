@@ -6,7 +6,7 @@
 
 ## 当前进度
 
-目前已经完成可运行的第一阶段：Qwen（默认）、OpenAI-compatible、Ollama 三种模型连接，Agent Loop、SQLite Session/Run 持久化、交互式多轮对话、上下文窗口裁剪、Session 摘要、需人工批准的长期 Memory、按需加载的 `SKILL.md` 系统、带权限策略的 Tool Executor、安全文件工具，以及按 Query 记录的 JSONL 结构化日志。
+目前已经完成可运行的核心链路：Qwen（默认）、OpenAI-compatible、Ollama 三种模型连接，Agent Loop、SQLite Session/Run 持久化、交互式多轮对话、上下文窗口裁剪、Session 摘要、需人工批准的长期 Memory、按需加载的 `SKILL.md` 系统、带权限策略的 Tool Executor、安全文件工具、Supervisor / Worker 多 Agent 并行调度，以及按 Query 记录的 JSONL 结构化日志。
 
 启动、切换 Provider、继续会话和查看执行轨迹的方法见 [当前实现与启动方式](docs/getting-started.md)。
 

@@ -12,15 +12,38 @@ class RunStore:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def start(self, session_id: str, provider: str, model: str) -> str:
+    def start(
+        self,
+        session_id: str,
+        provider: str,
+        model: str,
+        *,
+        parent_run_id: str | None = None,
+        root_run_id: str | None = None,
+        task_id: str | None = None,
+        agent_name: str | None = None,
+    ) -> str:
         run_id = uuid.uuid4().hex
+        root_run_id = root_run_id or run_id
         with self.database.connect() as connection:
             connection.execute(
                 """
-                INSERT INTO runs(id, session_id, provider, model, status, started_at)
-                VALUES (?, ?, ?, ?, 'running', ?)
+                INSERT INTO runs(
+                    id, session_id, provider, model, status, started_at,
+                    parent_run_id, root_run_id, task_id, agent_name
+                ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)
                 """,
-                (run_id, session_id, provider, model, utc_now()),
+                (
+                    run_id,
+                    session_id,
+                    provider,
+                    model,
+                    utc_now(),
+                    parent_run_id,
+                    root_run_id,
+                    task_id,
+                    agent_name,
+                ),
             )
         return run_id
 
@@ -76,3 +99,10 @@ class RunStore:
             events.append(event)
         return events
 
+    def children(self, run_id: str) -> list[dict[str, Any]]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM runs WHERE parent_run_id = ? ORDER BY started_at",
+                (run_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
