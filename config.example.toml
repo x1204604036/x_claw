@@ -1,0 +1,45 @@
+default_provider = "qwen"
+max_steps = 10
+workspace = "./workspace"
+max_context_messages = 40
+max_context_tokens = 12000
+summary_max_chars = 4000
+memory_search_limit = 5
+skill_directories = ["./workspace/skills"]
+max_selected_skills = 3
+tool_workspace = "."
+tool_timeout_seconds = 30.0
+max_tool_result_chars = 20000
+max_file_read_bytes = 1048576
+max_search_results = 100
+
+[tool_policy]
+calculator = "allow"
+list_files = "allow"
+read_file = "allow"
+file_info = "allow"
+search_text = "allow"
+write_file = "ask"
+shell = "deny"
+
+[providers.qwen]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+model = "qwen3.6-plus"
+api_key_env = "DASHSCOPE_API_KEY"
+temperature = 0.7
+timeout = 120.0
+think = false
+
+[providers.openai]
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o"
+api_key_env = "OPENAI_API_KEY"
+temperature = 0.7
+timeout = 120.0
+
+[providers.ollama]
+base_url = "http://localhost:11434"
+model = "qwen2.5:3b"
+temperature = 0.7
+timeout = 120.0
+think = false

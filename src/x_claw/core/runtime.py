@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import time
+from collections.abc import Sequence
+from pathlib import Path
+
+from .events import NullObserver, RuntimeObserver
+from .models import Message
+from .protocols import LLMProvider
+from ..tools.context import ToolContext
+from ..tools.executor import ToolExecutor
+from ..tools.policy import ToolPolicy
+from ..tools.registry import ToolRegistry
+
+
+class StepLimitExceeded(RuntimeError):
+    pass
+
+
+class AgentRuntime:
+    def __init__(
+        self,
+        provider: LLMProvider,
+        tools: ToolRegistry,
+        *,
+        max_steps: int = 10,
+        tool_timeout: float = 30.0,
+        tool_executor: ToolExecutor | None = None,
+    ) -> None:
+        if max_steps < 1:
+            raise ValueError("max_steps 必须大于 0")
+        self.provider = provider
+        self.tools = tools
+        self.max_steps = max_steps
+        self.tool_timeout = tool_timeout
+        self.tool_executor = tool_executor or ToolExecutor(
+            tools,
+            ToolPolicy({name: "allow" for name in tools.names()}),
+            ToolContext(
+                session_id="",
+                run_id="",
+                workspace=Path.cwd(),
+                artifact_dir=Path(tempfile.gettempdir()) / "x_claw-artifacts",
+                timeout_seconds=tool_timeout,
+            ),
+        )
+
+    async def run(
+        self,
+        user_input: str,
+        history: Sequence[Message] | None = None,
+        *,
+        system_prompt: str = "你是一个可靠的个人 AI 助手。",
+        observer: RuntimeObserver | None = None,
+    ) -> tuple[str, list[Message]]:
+        observer = observer or NullObserver()
+        started_at = time.monotonic()
+        messages = list(history or [])
+        if not messages or messages[0].role != "system":
+            messages.insert(0, Message(role="system", content=system_prompt))
+        user_message = Message(role="user", content=user_input)
+        messages.append(user_message)
+        observer.emit("query.received", {"query": user_input})
+        observer.record_message(user_message)
+
+        for step in range(1, self.max_steps + 1):
+            tool_schemas = self.tools.schemas(self.tool_executor.available_tools)
+            observer.emit(
+                "context.prepared",
+                {"message_count": len(messages), "tool_count": len(tool_schemas)},
+                step=step,
+            )
+            observer.emit(
+                "model.requested",
+                {"provider": self.provider.name, "model": self.provider.model},
+                step=step,
+            )
+            model_started_at = time.monotonic()
+            try:
+                response = await self.provider.generate(messages, tool_schemas)
+            except Exception as exc:
+                observer.emit(
+                    "model.failed",
+                    {
+                        "error": type(exc).__name__,
+                        "message": str(exc),
+                        "duration_ms": _elapsed_ms(model_started_at),
+                    },
+                    step=step,
+                )
+                raise
+            assistant_message = response.message
+            messages.append(assistant_message)
+            observer.emit(
+                "model.responded",
+                {
+                    "content": assistant_message.content,
+                    "tool_calls": [
+                        {"id": call.id, "name": call.name, "arguments": call.arguments}
+                        for call in assistant_message.tool_calls
+                    ],
+                    "input_tokens": response.usage.input_tokens,
+                    "output_tokens": response.usage.output_tokens,
+                    "finish_reason": response.finish_reason,
+                    "duration_ms": _elapsed_ms(model_started_at),
+                },
+                step=step,
+            )
+            observer.record_message(assistant_message, step=step)
+
+            if not assistant_message.tool_calls:
+                observer.emit(
+                    "query.completed",
+                    {
+                        "result": assistant_message.content or "",
+                        "duration_ms": _elapsed_ms(started_at),
+                    },
+                    step=step,
+                )
+                return assistant_message.content or "", messages
+
+            for call in assistant_message.tool_calls:
+                observer.emit(
+                    "tool.started",
+                    {"tool_call_id": call.id, "name": call.name, "arguments": call.arguments},
+                    step=step,
+                )
+                tool_started_at = time.monotonic()
+                try:
+                    result = await self.tool_executor.execute(
+                        call,
+                        observer,
+                        step=step,
+                    )
+                    payload = {"ok": True, "result": result}
+                    observer.emit(
+                        "tool.completed",
+                        {
+                            "tool_call_id": call.id,
+                            "name": call.name,
+                            "result": result,
+                            "duration_ms": _elapsed_ms(tool_started_at),
+                        },
+                        step=step,
+                    )
+                except Exception as exc:
+                    payload = {
+                        "ok": False,
+                        "error": type(exc).__name__,
+                        "message": str(exc),
+                    }
+                    observer.emit(
+                        "tool.failed",
+                        {
+                            "tool_call_id": call.id,
+                            "name": call.name,
+                            "error": type(exc).__name__,
+                            "message": str(exc),
+                            "duration_ms": _elapsed_ms(tool_started_at),
+                        },
+                        step=step,
+                    )
+                tool_message = Message(
+                    role="tool",
+                    content=json.dumps(payload, ensure_ascii=False, default=str),
+                    tool_call_id=call.id,
+                    name=call.name,
+                )
+                messages.append(tool_message)
+                observer.record_message(tool_message, step=step)
+
+        error = StepLimitExceeded(f"Agent 超过最大执行步数: {self.max_steps}")
+        observer.emit(
+            "query.failed",
+            {
+                "error": type(error).__name__,
+                "message": str(error),
+                "duration_ms": _elapsed_ms(started_at),
+            },
+            step=self.max_steps,
+        )
+        raise error
+
+
+def _elapsed_ms(started_at: float) -> float:
+    return round((time.monotonic() - started_at) * 1000, 3)

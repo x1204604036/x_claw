@@ -1,0 +1,347 @@
+# 当前实现与启动方式
+
+当前版本完成了统一 Provider 接口、Qwen / OpenAI-compatible / Ollama 三种连接、Fake Provider、Calculator Tool、有最大步数限制的 Agent Loop，以及 SQLite 会话持久化和结构化运行日志。
+
+## 默认连接
+
+默认使用 Qwen，通过阿里云百炼 DashScope OpenAI-compatible 接口连接：
+
+- Base URL：`https://dashscope.aliyuncs.com/compatible-mode/v1`
+- 默认模型：`qwen3.6-plus`
+- 密钥环境变量：`DASHSCOPE_API_KEY`
+
+项目不会读取或复制其他目录中的真实密钥。
+
+## 本地启动
+
+```bash
+cd /Users/xionglinhu/code/x_claw
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+cp config.example.toml config.toml
+export DASHSCOPE_API_KEY="你的 DashScope API Key"
+x-claw chat "请计算 (12 + 9) * 2" --session demo
+```
+
+也可以直接使用源码运行：
+
+```bash
+PYTHONPATH=src python -m x_claw chat "你好"
+```
+
+## 切换连接
+
+```bash
+# OpenAI-compatible
+export OPENAI_API_KEY="你的 API Key"
+x-claw chat --provider openai "你好"
+
+# 本机 Ollama
+x-claw chat --provider ollama "你好"
+```
+
+如果要连接其他 OpenAI-compatible 服务，复制 `config.example.toml` 为 `config.toml`，修改 `[providers.openai]` 的 `base_url`、`model` 和 `api_key_env`。
+
+## 会话与运行轨迹
+
+```bash
+# 继续同一个会话
+x-claw chat "我叫小林" --session demo
+x-claw chat "我叫什么？" --session demo
+
+# 查看会话和消息
+x-claw session list
+x-claw session show demo
+
+# chat 执行后会输出 run_id，用它查看完整执行过程
+x-claw run show <run-id>
+```
+
+### 交互式多轮对话
+
+省略消息参数即可进入持续对话：
+
+```bash
+x-claw chat --session demo
+```
+
+```text
+You> 我叫小林
+Assistant> 你好，小林。
+You> 我叫什么？
+Assistant> 你叫小林。
+You> /exit
+```
+
+也可以发送首条消息后继续交互：
+
+```bash
+x-claw chat "我叫小林" --session demo --interactive
+```
+
+交互命令：
+
+- `/history`：查看当前 Session 的持久化消息；
+- `/session`：显示当前 Session ID；
+- `/exit` 或 `/quit`：结束交互。
+
+每一轮用户输入都会生成独立 `run_id` 和完整日志，但所有轮次共享同一个 `session_id`。
+
+### 上下文窗口
+
+完整消息一直保留在 SQLite 中，但发送给模型的历史会按完整用户轮次裁剪，默认预算为 40 条消息、估算 12000 Token。这样不会切断 assistant tool call 与 tool result 的对应关系；如果最新单轮本身超过预算，会优先保留完整轮次并在日志中体现实际估算量。
+
+可以在 `config.toml` 调整：
+
+```toml
+max_context_messages = 40
+max_context_tokens = 12000
+```
+
+相关日志事件：
+
+```text
+context.history.loaded
+context.history.trimmed
+```
+
+## 会话摘要与长期 Memory
+
+当旧消息因为上下文预算被裁剪时，x_claw 会把尚未覆盖的旧消息追加到 Session 摘要，并在后续对话中注入：
+
+```text
+旧消息 → extractive-v1 提取式摘要 → session_summaries → System Prompt
+```
+
+第一版摘要不额外调用大模型，因此不会增加 API 费用。摘要完整保留在 SQLite 中，默认最多 4000 字符，可配置：
+
+```toml
+summary_max_chars = 4000
+```
+
+第一版长期记忆只从用户明确说出的姓名、偏好和使用习惯中提取候选项。候选项不会自动影响模型，必须人工批准：
+
+```bash
+# 产生候选记忆
+x-claw chat "我叫小林，我更喜欢使用 Python 开发 Agent" --session profile
+
+# 查看并审批
+x-claw memory pending
+x-claw memory approve <candidate-id>
+x-claw memory reject <candidate-id>
+
+# 管理正式记忆
+x-claw memory list
+x-claw memory search "根据我的偏好推荐开发语言"
+x-claw memory forget <memory-id>
+```
+
+批准后的记忆可以在其他 Session 中被召回。默认最多注入 5 条：
+
+```toml
+memory_search_limit = 5
+```
+
+记忆带有原始 `session_id`、`run_id` 和消息来源。包含密码、密钥、API Key、Access Token、身份证或银行卡等敏感表述时，规则提取器不会生成候选项。
+
+新增日志事件：
+
+```text
+summary.started
+summary.completed / summary.failed
+summary.injected
+memory.extraction.started
+memory.candidate.created
+memory.extraction.completed
+memory.candidate.approved / memory.candidate.rejected
+memory.search.started
+memory.search.completed
+memory.injected
+memory.forgotten
+```
+
+## Skill 系统
+
+Skill 是可复用的工作流程说明，Tool 是可执行能力。Skill 不会自动获得新的工具权限，只能使用当前 Runtime 已注册的 Tool。
+
+默认扫描目录：
+
+```text
+workspace/skills/
+└── calculator-guide/
+    └── SKILL.md
+```
+
+配置多个 Skill 根目录时，靠前目录优先：
+
+```toml
+skill_directories = [
+  "./workspace/skills",
+  "~/.x_claw/skills",
+]
+max_selected_skills = 3
+```
+
+`SKILL.md` 格式：
+
+```markdown
+---
+name: calculator-guide
+description: 使用 calculator 工具可靠地完成算术计算
+version: 0.1.0
+required_tools:
+  - calculator
+keywords:
+  - 计算
+  - 算术
+---
+
+# 执行流程
+
+1. 提取完整表达式。
+2. 调用 calculator 工具。
+3. 根据工具结果回答。
+```
+
+管理命令：
+
+```bash
+x-claw skill list
+x-claw skill show calculator-guide
+x-claw skill validate
+x-claw skill match "请帮我计算 (12 + 9) * 2"
+```
+
+运行时只常驻名称、简介、关键词和依赖工具。匹配 Query 且依赖 Tool 可用后，才读取并注入完整正文。`SKILL.md` 限制在配置根目录内、最大 128 KiB，目录名必须等于 Skill 名；符号链接不能越过根目录。Skill 附带的脚本当前不会被自动执行。
+
+Skill 日志事件：
+
+```text
+skill.discovery.started
+skill.discovery.completed
+skill.selection.started
+skill.selection.completed
+skill.loaded
+skill.skipped
+skill.validation.failed
+skill.injected
+```
+
+## Tool Policy 与文件工具
+
+当前内置 Tool：
+
+```bash
+x-claw tool list
+```
+
+```text
+calculator   allow
+list_files   allow
+read_file    allow
+file_info    allow
+search_text  allow
+write_file   ask
+```
+
+配置示例：
+
+```toml
+# 文件工具只能访问这个目录。相对路径以 config.toml 所在目录为基准。
+tool_workspace = "."
+tool_timeout_seconds = 30.0
+max_tool_result_chars = 20000
+max_file_read_bytes = 1048576
+max_search_results = 100
+
+[tool_policy]
+calculator = "allow"
+list_files = "allow"
+read_file = "allow"
+file_info = "allow"
+search_text = "allow"
+write_file = "ask"
+shell = "deny"
+```
+
+Policy 含义：
+
+- `allow`：允许模型直接调用；
+- `ask`：模型可以看到该 Tool，但执行前需要人工批准；
+- `deny`：不向模型暴露 Schema，即使模型构造同名调用也会拒绝。
+
+交互模式会显示审批提示：
+
+```text
+Tool 请求审批：write_file
+{
+  "path": "notes/demo.md",
+  "content": "..."
+}
+允许执行？[y/N]
+```
+
+单轮、后台或 EOF 环境没有审批处理器，因此 `ask` 默认拒绝。`write_file` 默认不覆盖已有文件；必须显式传入 `overwrite=true`，写入过程使用同目录临时文件进行原子替换。
+
+所有文件路径在解析绝对路径和符号链接后，必须仍位于 `tool_workspace`。`../`、外部绝对路径和指向 Workspace 外的符号链接都会被拒绝。
+
+工具结果超过 `max_tool_result_chars` 时，模型只收到截断内容，完整 JSON 保存到：
+
+```text
+workspace/artifacts/<run-id>/<tool-call-id>.json
+```
+
+相关日志：
+
+```text
+tool.policy.checked
+tool.approval.requested
+tool.approval.granted / tool.approval.denied
+tool.arguments.validated
+tool.execution.started
+tool.execution.completed / tool.execution.failed
+tool.result.truncated
+```
+
+新增的 `project-summary` Skill 使用 `list_files`、`read_file` 和 `search_text` 完成只读项目分析：
+
+```bash
+x-claw skill show project-summary
+x-claw skill match "分析当前项目的架构"
+x-claw chat "分析当前项目的架构" --session project-review
+```
+
+SQLite 数据库存放在 `workspace/x_claw.db`。每次 Query 的结构化日志同时写入：
+
+```text
+workspace/logs/x_claw_YYYY-MM-DD.jsonl
+```
+
+一条 Run 通常包含以下时间线：
+
+```text
+run.started
+query.received
+context.prepared
+model.requested
+model.responded / model.failed
+tool.started
+tool.completed / tool.failed
+query.completed / query.failed
+run.completed / run.failed
+```
+
+每条 JSON 日志都包含带时区时间、`session_id`、`run_id`、执行步骤、事件类型和结果。超过 4000 字符的日志字段会截断，但完整消息仍保存在 SQLite；密钥、Authorization、密码等敏感字段会脱敏。
+
+## 测试
+
+测试不访问真实模型接口，也不消耗 Token：
+
+```bash
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
+## 下一阶段
+
+下一阶段应实现会话摘要和候选长期记忆：先从已持久化的消息中提取稳定事实，经用户确认后写入 Memory，再在新 Session 中按相关度召回。不要先做多 Agent，否则记忆污染和运行问题会更难定位。
