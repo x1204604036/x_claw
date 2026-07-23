@@ -1,8 +1,10 @@
 import asyncio
+import os
 import unittest
+from unittest.mock import patch
 
 from x_claw.config import ProviderConfig
-from x_claw.core.models import Message, ModelResponse
+from x_claw.core.models import Message, ModelResponse, ModelStreamEvent
 from x_claw.core.runtime import AgentRuntime
 from x_claw.providers.errors import (
     ProviderAuthenticationError,
@@ -79,6 +81,115 @@ class ProviderContractTest(unittest.TestCase):
         with self.assertRaises(ProviderAuthenticationError) as caught:
             provider._api_key()
         self.assertFalse(caught.exception.retryable)
+
+
+class ProviderStreamingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_qwen_accumulates_text_usage_and_tool_call_deltas(self) -> None:
+        provider = QwenProvider(
+            ProviderConfig(
+                name="qwen",
+                base_url="https://example.test/v1",
+                model="qwen-test",
+                api_key_env="X_CLAW_STREAM_TEST_KEY",
+            )
+        )
+
+        async def fake_stream(*args, **kwargs):
+            yield {
+                "choices": [
+                    {
+                        "delta": {
+                            "content": "正在",
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call-1",
+                                    "function": {
+                                        "name": "calculator",
+                                        "arguments": '{"expression":',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+            yield {
+                "choices": [
+                    {
+                        "delta": {
+                            "content": "计算",
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "function": {"arguments": '"2+2"}'},
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            }
+            yield {
+                "choices": [],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 3},
+            }
+
+        with (
+            patch.dict(os.environ, {"X_CLAW_STREAM_TEST_KEY": "test"}),
+            patch(
+                "x_claw.providers.openai_compatible.stream_json",
+                fake_stream,
+            ),
+        ):
+            events = [
+                event
+                async for event in provider.stream(
+                    [Message(role="user", content="2+2")],
+                    [],
+                )
+            ]
+
+        self.assertEqual([event.delta for event in events[:-1]], ["正在", "计算"])
+        response = events[-1].response
+        self.assertIsNotNone(response)
+        self.assertEqual(response.message.content, "正在计算")
+        self.assertEqual(response.message.tool_calls[0].arguments, {"expression": "2+2"})
+        self.assertEqual(response.usage.input_tokens, 8)
+        self.assertEqual(response.finish_reason, "tool_calls")
+
+    async def test_ollama_accumulates_ndjson_chunks(self) -> None:
+        provider = OllamaProvider(
+            ProviderConfig(
+                name="ollama",
+                base_url="http://localhost:11434",
+                model="qwen2.5:3b",
+            )
+        )
+
+        async def fake_stream(*args, **kwargs):
+            yield {"message": {"content": "本地"}}
+            yield {"message": {"content": "回答"}}
+            yield {
+                "message": {"content": ""},
+                "done": True,
+                "done_reason": "stop",
+                "prompt_eval_count": 5,
+                "eval_count": 2,
+            }
+
+        with patch("x_claw.providers.ollama.stream_json", fake_stream):
+            events = [
+                event
+                async for event in provider.stream(
+                    [Message(role="user", content="你好")],
+                    [],
+                )
+            ]
+
+        self.assertEqual([event.delta for event in events[:-1]], ["本地", "回答"])
+        self.assertEqual(events[-1].response.message.content, "本地回答")
+        self.assertEqual(events[-1].response.usage.output_tokens, 2)
 
 
 class RetryingProviderTest(unittest.IsolatedAsyncioTestCase):
@@ -195,6 +306,37 @@ class RetryingProviderTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(inner.max_active, 1)
         self.assertGreater(responses[1].queue_wait_ms, 0)
+
+    async def test_stream_retries_only_before_output_is_emitted(self) -> None:
+        class FlakyStream:
+            name = "flaky-stream"
+            model = "test"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def stream(self, messages, tools):
+                self.calls += 1
+                if self.calls == 1:
+                    raise ProviderRateLimitError("slow down", retryable=True)
+                yield ModelStreamEvent(delta="ok")
+                yield ModelStreamEvent(
+                    response=ModelResponse(Message(role="assistant", content="ok"))
+                )
+
+        inner = FlakyStream()
+        provider = RetryingProvider(inner, max_retries=1, base_delay_seconds=0)
+        events = [
+            event
+            async for event in provider.stream(
+                [Message(role="user", content="hi")],
+                [],
+            )
+        ]
+
+        self.assertEqual(inner.calls, 2)
+        self.assertEqual(events[0].delta, "ok")
+        self.assertEqual(events[-1].response.attempts, 2)
 
 
 if __name__ == "__main__":

@@ -61,7 +61,7 @@
       <div class="welcome" id="welcome">
         <div class="welcome-mark">X</div>
         <h1>让 Agent 真正开始工作</h1>
-        <p>支持持久化多轮对话、工具与 Skill，以及 Supervisor 并行调度。每次执行都能追踪 Run、Token 和耗时。</p>
+        <p>支持模型实时流式输出、持久化多轮对话、工具与 Skill，以及 Supervisor 并行调度。每次执行都能追踪 Run、Token 和耗时。</p>
         <div class="suggestions">
           <button class="suggestion">分析当前项目的架构和关键模块</button>
           <button class="suggestion">计算 (128 + 64) / 8 并解释过程</button>
@@ -162,7 +162,7 @@ async function readSse(response){
       if(data.type==="request"){state.requestId=data.request_id;$("sessionLabel").textContent=`Request ${short(data.request_id)}`}
       else if(data.type==="session"){state.sessionId=data.session_id;$("sessionLabel").textContent=`Session ${short(data.session_id)}`}
       else if(data.type==="chunk"){if(!streamEl)streamEl=appendMessage("assistant","");streamEl.dataset.raw=(streamEl.dataset.raw||"")+data.content;streamEl.querySelector(".bubble").innerHTML=formatText(streamEl.dataset.raw);scrollBottom()}
-      else if(data.type==="done"){state.lastRunId=data.run_id;state.requestId=null;$("lastRun").innerHTML=`<span class="run-link">Run ${short(data.run_id)}</span>`;$("lastRun").onclick=()=>openRun(data.run_id);renderMetricNote(streamEl,data.metrics)}
+      else if(data.type==="done"){if(!streamEl&&data.answer)streamEl=appendMessage("assistant",data.answer);state.lastRunId=data.run_id;state.requestId=null;$("lastRun").innerHTML=`<span class="run-link">Run ${short(data.run_id)}</span>`;$("lastRun").onclick=()=>openRun(data.run_id);renderMetricNote(streamEl,data.metrics)}
       else if(data.type==="cancelled"){toast("请求已取消")}
       else if(data.type==="error"){throw new Error(data.message||data.error)}
     }

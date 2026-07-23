@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from ..core.models import Message
 from ..core.protocols import LLMProvider
+from ..core.streaming import StreamHandler, generate_with_stream
 from ..observability.recorder import RunRecorder
 from ..storage.tasks import AgentTaskStore
 from .registry import AgentRegistry
@@ -39,6 +40,7 @@ class MultiAgentSupervisor:
         max_tasks: int = 3,
         max_concurrency: int = 3,
         worker_timeout_seconds: float = 180.0,
+        stream_handler: StreamHandler | None = None,
     ) -> None:
         self.provider = provider
         self.registry = registry
@@ -50,6 +52,7 @@ class MultiAgentSupervisor:
         self.max_tasks = max(1, max_tasks)
         self.max_concurrency = max(1, max_concurrency)
         self.worker_timeout_seconds = worker_timeout_seconds
+        self.stream_handler = stream_handler
         for name in self.worker_names:
             self.registry.get(name)
 
@@ -277,7 +280,8 @@ class MultiAgentSupervisor:
         ]
         try:
             model_started_at = time.monotonic()
-            response = await self.provider.generate(
+            response = await generate_with_stream(
+                self.provider,
                 [
                     Message(
                         role="system",
@@ -292,6 +296,7 @@ class MultiAgentSupervisor:
                     ),
                 ],
                 [],
+                self.stream_handler,
             )
             self.recorder.emit(
                 "agent.synthesis.model.responded",

@@ -5,7 +5,10 @@ import json
 import socket
 import urllib.error
 import urllib.request
+from collections.abc import AsyncIterator
 from typing import Any
+
+import httpx
 
 
 from .errors import (
@@ -30,6 +33,76 @@ async def post_json(
         payload,
         headers or {},
         timeout,
+    )
+
+
+async def stream_json(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 120.0,
+) -> AsyncIterator[dict[str, Any]]:
+    """Read OpenAI SSE or Ollama NDJSON without buffering the response."""
+    request_headers = {"Content-Type": "application/json", **(headers or {})}
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream(
+                "POST",
+                url,
+                json=payload,
+                headers=request_headers,
+            ) as response:
+                await _raise_for_stream_status(response)
+                async for line in response.aiter_lines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if line.startswith("data:"):
+                        line = line[5:].strip()
+                    if line == "[DONE]":
+                        break
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise ProviderResponseError(
+                            f"模型流返回了非法 JSON: {line[:200]}"
+                        ) from exc
+                    if isinstance(item, dict):
+                        yield item
+    except httpx.TimeoutException as exc:
+        raise ProviderTimeoutError(
+            f"模型服务请求超时: {exc}", retryable=True
+        ) from exc
+    except httpx.ConnectError as exc:
+        raise ProviderConnectionError(
+            f"连接模型服务失败: {exc}", retryable=True
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise ProviderConnectionError(
+            f"读取模型流失败: {exc}", retryable=True
+        ) from exc
+
+
+async def _raise_for_stream_status(response: httpx.Response) -> None:
+    if response.status_code < 400:
+        return
+    detail = (await response.aread())[:2048].decode("utf-8", errors="replace")
+    message = f"HTTP {response.status_code}: {detail}"
+    if response.status_code in {401, 403}:
+        raise ProviderAuthenticationError(message, status_code=response.status_code)
+    if response.status_code == 429:
+        raise ProviderRateLimitError(
+            message, retryable=True, status_code=response.status_code
+        )
+    if response.status_code in {408, 504}:
+        raise ProviderTimeoutError(
+            message, retryable=True, status_code=response.status_code
+        )
+    raise ProviderResponseError(
+        message,
+        retryable=response.status_code >= 500,
+        status_code=response.status_code,
     )
 
 

@@ -226,7 +226,11 @@ def create_app(
             "events": services.runs.events(run_id),
         }
 
-    async def execute_chat(body: ChatRequest, request_id: str):
+    async def execute_chat(
+        body: ChatRequest,
+        request_id: str,
+        stream_handler=None,
+    ):
         spec = services.agents.get(body.agent or config.default_agent)
         provider_name = body.provider or spec.provider
         provider = services.provider(
@@ -249,6 +253,7 @@ def create_app(
             summary_store=services.summaries,
             agent_spec=spec,
             request_id=request_id,
+            stream_handler=stream_handler,
         )
 
     @app.post("/v1/chat")
@@ -271,8 +276,28 @@ def create_app(
 
         async def events():
             yield _sse({"type": "request", "request_id": request_id})
-            task = services.track(request_id, execute_chat(body, request_id))
+            session_id = services.sessions.ensure(
+                body.session_id,
+                title=body.message[:80],
+            )
+            yield _sse({"type": "session", "session_id": session_id})
+            streamed_body = body.model_copy(update={"session_id": session_id})
+            chunks: asyncio.Queue[str] = asyncio.Queue()
+
+            async def handle_delta(delta: str) -> None:
+                await chunks.put(delta)
+
+            task = services.track(
+                request_id,
+                execute_chat(streamed_body, request_id, handle_delta),
+            )
             try:
+                while not task.done() or not chunks.empty():
+                    try:
+                        chunk = await asyncio.wait_for(chunks.get(), timeout=0.1)
+                    except TimeoutError:
+                        continue
+                    yield _sse({"type": "chunk", "content": chunk})
                 result = await task
             except asyncio.CancelledError:
                 yield _sse({"type": "cancelled", "request_id": request_id})
@@ -288,8 +313,6 @@ def create_app(
                 )
                 return
             payload = _turn_payload(services, result, request_id)
-            yield _sse({"type": "session", "session_id": result.session_id})
-            yield _sse({"type": "chunk", "content": result.answer})
             yield _sse({"type": "done", **payload})
 
         return StreamingResponse(
@@ -336,6 +359,17 @@ def create_app(
 
         async def events():
             yield _sse({"type": "request", "request_id": request_id})
+            session_id = services.sessions.ensure(
+                body.session_id,
+                title=f"multi: {body.message[:72]}",
+            )
+            yield _sse({"type": "session", "session_id": session_id})
+            streamed_body = body.model_copy(update={"session_id": session_id})
+            chunks: asyncio.Queue[str] = asyncio.Queue()
+
+            async def handle_delta(delta: str) -> None:
+                await chunks.put(delta)
+
             task = services.track(
                 request_id,
                 _multi_run(
@@ -346,16 +380,23 @@ def create_app(
                     services.summaries,
                     services.tasks,
                     services.agents,
-                    body.message,
-                    body.session_id,
-                    body.supervisor,
-                    body.workers,
+                    streamed_body.message,
+                    streamed_body.session_id,
+                    streamed_body.supervisor,
+                    streamed_body.workers,
                     services.provider,
                     request_id=request_id,
                     print_output=False,
+                    stream_handler=handle_delta,
                 ),
             )
             try:
+                while not task.done() or not chunks.empty():
+                    try:
+                        chunk = await asyncio.wait_for(chunks.get(), timeout=0.1)
+                    except TimeoutError:
+                        continue
+                    yield _sse({"type": "chunk", "content": chunk})
                 result = await task
             except asyncio.CancelledError:
                 yield _sse({"type": "cancelled", "request_id": request_id})
@@ -371,8 +412,6 @@ def create_app(
                 )
                 return
             payload = _turn_payload(services, result, request_id)
-            yield _sse({"type": "session", "session_id": result.session_id})
-            yield _sse({"type": "chunk", "content": result.answer})
             yield _sse({"type": "done", **payload})
 
         return StreamingResponse(

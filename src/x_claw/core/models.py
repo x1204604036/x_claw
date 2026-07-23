@@ -36,3 +36,11 @@ class ModelResponse:
     attempts: int = 1
     retry_count: int = 0
     queue_wait_ms: float = 0.0
+
+
+@dataclass(slots=True)
+class ModelStreamEvent:
+    """A provider stream emits text deltas and one final, complete response."""
+
+    delta: str = ""
+    response: ModelResponse | None = None

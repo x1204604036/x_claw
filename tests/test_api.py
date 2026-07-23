@@ -166,6 +166,35 @@ class WebApiTest(unittest.TestCase):
                 }
                 self.assertEqual(len(request_ids), 1)
 
+    def test_chat_stream_sends_multiple_model_chunks_and_stream_events(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = write_config(root)
+            provider = FakeProvider(
+                [ModelResponse(Message(role="assistant", content="abcdefghij"))]
+            )
+            app = create_app(
+                config,
+                provider_factory=lambda config, name=None, model=None: provider,
+            )
+
+            with TestClient(app) as client:
+                response = client.post(
+                    "/v1/chat/stream",
+                    json={"message": "流式测试"},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertGreaterEqual(response.text.count('"type": "chunk"'), 3)
+                self.assertNotIn(
+                    '"type": "chunk", "content": "abcdefghij"',
+                    response.text,
+                )
+                runs = client.get("/v1/runs").json()["runs"]
+                detail = client.get(f"/v1/runs/{runs[0]['id']}").json()
+                event_names = [item["event_type"] for item in detail["events"]]
+                self.assertIn("model.stream.started", event_names)
+                self.assertIn("model.stream.completed", event_names)
+
     def test_cancel_endpoint_propagates_to_running_chat(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

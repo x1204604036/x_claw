@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from ..config import ProviderConfig
-from ..core.models import Message, ModelResponse, ToolCall, Usage
-from .http import post_json
+from ..core.models import Message, ModelResponse, ModelStreamEvent, ToolCall, Usage
+from .http import post_json, stream_json
 from .errors import ProviderAuthenticationError, ProviderResponseError
 
 
@@ -39,6 +39,85 @@ class OpenAICompatibleProvider:
             timeout=self.config.timeout,
         )
         return self._parse_response(data)
+
+    async def stream(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]],
+    ) -> AsyncIterator[ModelStreamEvent]:
+        payload = self._build_payload(messages, tools)
+        payload["stream"] = True
+        payload["stream_options"] = {"include_usage": True}
+        content_parts: list[str] = []
+        raw_tool_calls: dict[int, dict[str, str]] = {}
+        usage = Usage()
+        finish_reason: str | None = None
+
+        async for data in stream_json(
+            f"{self.config.base_url.rstrip('/')}/chat/completions",
+            payload,
+            headers={"Authorization": f"Bearer {self._api_key()}"},
+            timeout=self.config.timeout,
+        ):
+            raw_usage = data.get("usage") or {}
+            if raw_usage:
+                usage = Usage(
+                    input_tokens=int(raw_usage.get("prompt_tokens", 0)),
+                    output_tokens=int(raw_usage.get("completion_tokens", 0)),
+                )
+            choices = data.get("choices") or []
+            if not choices:
+                continue
+            choice = choices[0]
+            finish_reason = choice.get("finish_reason") or finish_reason
+            delta = choice.get("delta") or {}
+            content = delta.get("content") or ""
+            if content:
+                content_parts.append(content)
+                yield ModelStreamEvent(delta=content)
+            for raw_call in delta.get("tool_calls", []) or []:
+                index = int(raw_call.get("index", len(raw_tool_calls)))
+                accumulated = raw_tool_calls.setdefault(
+                    index,
+                    {"id": "", "name": "", "arguments": ""},
+                )
+                accumulated["id"] += raw_call.get("id") or ""
+                function = raw_call.get("function") or {}
+                accumulated["name"] += function.get("name") or ""
+                arguments = function.get("arguments")
+                if isinstance(arguments, str):
+                    accumulated["arguments"] += arguments
+
+        tool_calls = [
+            ToolCall(
+                id=item["id"],
+                name=item["name"],
+                arguments=self._parse_stream_arguments(item["arguments"]),
+            )
+            for _, item in sorted(raw_tool_calls.items())
+        ]
+        response = ModelResponse(
+            message=Message(
+                role="assistant",
+                content="".join(content_parts),
+                tool_calls=tool_calls,
+            ),
+            usage=usage,
+            finish_reason=finish_reason,
+        )
+        yield ModelStreamEvent(response=response)
+
+    @staticmethod
+    def _parse_stream_arguments(arguments: str) -> dict[str, Any]:
+        if not arguments:
+            return {}
+        try:
+            parsed = json.loads(arguments)
+        except json.JSONDecodeError as exc:
+            raise ProviderResponseError("模型返回了非法工具参数 JSON") from exc
+        if not isinstance(parsed, dict):
+            raise ProviderResponseError("模型工具参数必须是 JSON 对象")
+        return parsed
 
     def _build_payload(
         self,

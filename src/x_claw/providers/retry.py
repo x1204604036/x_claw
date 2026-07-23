@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
-from ..core.models import Message, ModelResponse
+from ..core.models import Message, ModelResponse, ModelStreamEvent
 from ..core.protocols import LLMProvider
 from .errors import ProviderError
 
@@ -53,3 +53,42 @@ class RetryingProvider:
             response.attempts = attempts
             response.retry_count = attempts - 1
             return response
+
+    async def stream(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]],
+    ) -> AsyncIterator[ModelStreamEvent]:
+        attempts = 0
+        while True:
+            attempts += 1
+            emitted = False
+            try:
+                if hasattr(self.provider, "stream"):
+                    iterator = self.provider.stream(messages, tools)
+                else:
+                    response = await self.provider.generate(messages, tools)
+
+                    async def fallback():
+                        yield ModelStreamEvent(delta=response.message.content or "")
+                        yield ModelStreamEvent(response=response)
+
+                    iterator = fallback()
+                async for event in iterator:
+                    if event.delta:
+                        emitted = True
+                    if event.response is not None:
+                        event.response.attempts = attempts
+                        event.response.retry_count = attempts - 1
+                    yield event
+                return
+            except ProviderError as exc:
+                exc.attempts = attempts
+                if emitted or not exc.retryable or attempts > self.max_retries:
+                    raise
+                delay = min(
+                    self.max_delay_seconds,
+                    self.base_delay_seconds * (2 ** (attempts - 1)),
+                )
+                if delay:
+                    await asyncio.sleep(delay)

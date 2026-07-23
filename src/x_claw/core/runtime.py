@@ -9,6 +9,7 @@ from pathlib import Path
 from .events import NullObserver, RuntimeObserver
 from .models import Message
 from .protocols import LLMProvider
+from .streaming import StreamHandler, generate_with_stream
 from ..tools.context import ToolContext
 from ..tools.executor import ToolExecutor
 from ..tools.policy import ToolPolicy
@@ -54,6 +55,7 @@ class AgentRuntime:
         *,
         system_prompt: str = "你是一个可靠的个人 AI 助手。",
         observer: RuntimeObserver | None = None,
+        stream_handler: StreamHandler | None = None,
     ) -> tuple[str, list[Message]]:
         observer = observer or NullObserver()
         started_at = time.monotonic()
@@ -78,8 +80,29 @@ class AgentRuntime:
                 step=step,
             )
             model_started_at = time.monotonic()
+            chunk_count = 0
+            streamed_chars = 0
+
+            async def handle_delta(delta: str) -> None:
+                nonlocal chunk_count, streamed_chars
+                chunk_count += 1
+                streamed_chars += len(delta)
+                if stream_handler is not None:
+                    await stream_handler(delta)
+
             try:
-                response = await self.provider.generate(messages, tool_schemas)
+                if stream_handler is not None:
+                    observer.emit(
+                        "model.stream.started",
+                        {"provider": self.provider.name, "model": self.provider.model},
+                        step=step,
+                    )
+                response = await generate_with_stream(
+                    self.provider,
+                    messages,
+                    tool_schemas,
+                    handle_delta if stream_handler is not None else None,
+                )
             except Exception as exc:
                 failure = {
                     "error": type(exc).__name__,
@@ -105,6 +128,16 @@ class AgentRuntime:
                     step=step,
                 )
                 raise
+            if stream_handler is not None:
+                observer.emit(
+                    "model.stream.completed",
+                    {
+                        "chunk_count": chunk_count,
+                        "output_chars": streamed_chars,
+                        "duration_ms": _elapsed_ms(model_started_at),
+                    },
+                    step=step,
+                )
             assistant_message = response.message
             messages.append(assistant_message)
             observer.emit(

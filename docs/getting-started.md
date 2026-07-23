@@ -436,7 +436,8 @@ x-claw serve --host 127.0.0.1 --port 8000
 
 - 单 Agent 与 Supervisor 多 Agent 模式切换；
 - 选择 Agent、创建和继续 SQLite Session；
-- SSE 对话、运行中停止和取消向 Worker 传播；
+- Qwen / OpenAI-compatible / Ollama 的真实 SSE 流式对话；
+- 运行中停止，以及取消向模型请求和 Worker 传播；
 - 查看工具、长期记忆、Run 指标和事件时间线；
 - 移动端侧边栏和安全的消息文本渲染。
 
@@ -467,7 +468,9 @@ curl -X POST http://127.0.0.1:8000/v1/chat \
 
 每个 HTTP 请求会生成 `request_id`，并写入根 Run、Worker 子 Run、SQLite
 记录及 JSONL 日志。页面点击停止时会调用取消接口，取消会传播到正在等待或执行
-的 Worker。`provider_max_concurrency` 控制同类 Provider 的并发请求数：
+的模型流和 Worker。流式输出不是把完整答案切成一块返回：Provider 会直接消费
+Qwen / OpenAI-compatible 的 SSE 或 Ollama 的 NDJSON，并将文本增量实时传给
+页面。`provider_max_concurrency` 控制同类 Provider 的并发请求数：
 
 ```toml
 provider_max_concurrency = 4
@@ -478,5 +481,5 @@ provider_max_concurrency = 4
 
 ## 下一阶段
 
-下一阶段建议增加 HTTP API、请求级 Trace ID、Provider 并发限流和真实模型
-E2E 测试。真实模型测试应通过显式开关运行，避免日常测试消耗 Token。
+下一阶段建议增加显式开关控制的真实模型 E2E 测试，以及断线重连与流式背压。
+真实模型测试默认关闭，避免日常测试消耗 Token。

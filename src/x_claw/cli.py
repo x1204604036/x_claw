@@ -290,6 +290,7 @@ async def _execute_turn(
     root_run_id: str | None = None,
     task_id: str | None = None,
     request_id: str | None = None,
+    stream_handler=None,
 ) -> TurnResult:
     memory_store = memory_store or MemoryStore(sessions.database)
     summary_store = summary_store or SummaryStore(sessions.database)
@@ -452,6 +453,7 @@ async def _execute_turn(
             selection.messages,
             observer=recorder,
             system_prompt=system_prompt,
+            stream_handler=stream_handler,
         )
     except asyncio.CancelledError:
         recorder.emit("run.cancelled", {"reason": "parent_cancelled"})
@@ -565,6 +567,7 @@ async def _multi_run(
     *,
     request_id: str | None = None,
     print_output: bool = True,
+    stream_handler=None,
 ) -> TurnResult:
     supervisor_spec = agent_registry.get(supervisor_name)
     workers = worker_names or [
@@ -656,6 +659,7 @@ async def _multi_run(
         max_tasks=config.max_worker_tasks,
         max_concurrency=config.max_worker_concurrency,
         worker_timeout_seconds=config.worker_timeout_seconds,
+        stream_handler=stream_handler,
     )
     try:
         result = await supervisor.run(message)
