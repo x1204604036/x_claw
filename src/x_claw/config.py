@@ -18,6 +18,17 @@ class ProviderConfig:
     temperature: float = 0.7
     timeout: float = 120.0
     think: bool = False
+    max_retries: int = 2
+    retry_base_seconds: float = 0.5
+    retry_max_seconds: float = 4.0
+
+    def __post_init__(self) -> None:
+        if self.timeout <= 0:
+            raise ValueError(f"Provider {self.name} timeout 必须大于 0")
+        if self.max_retries < 0:
+            raise ValueError(f"Provider {self.name} max_retries 不能小于 0")
+        if self.retry_base_seconds < 0 or self.retry_max_seconds < 0:
+            raise ValueError(f"Provider {self.name} 重试等待时间不能小于 0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +152,9 @@ def _default_provider_data() -> dict[str, dict[str, Any]]:
             "temperature": 0.7,
             "timeout": 120.0,
             "think": False,
+            "max_retries": 2,
+            "retry_base_seconds": 0.5,
+            "retry_max_seconds": 4.0,
         },
         "openai": {
             "base_url": "https://api.openai.com/v1",
@@ -149,6 +163,9 @@ def _default_provider_data() -> dict[str, dict[str, Any]]:
             "temperature": 0.7,
             "timeout": 120.0,
             "think": False,
+            "max_retries": 2,
+            "retry_base_seconds": 0.5,
+            "retry_max_seconds": 4.0,
         },
         "ollama": {
             "base_url": "http://localhost:11434",
@@ -157,6 +174,9 @@ def _default_provider_data() -> dict[str, dict[str, Any]]:
             "temperature": 0.7,
             "timeout": 120.0,
             "think": False,
+            "max_retries": 2,
+            "retry_base_seconds": 0.5,
+            "retry_max_seconds": 4.0,
         },
     }
 

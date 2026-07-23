@@ -8,6 +8,7 @@ from typing import Any
 from ..config import ProviderConfig
 from ..core.models import Message, ModelResponse, ToolCall, Usage
 from .http import post_json
+from .errors import ProviderAuthenticationError, ProviderResponseError
 
 
 class OpenAICompatibleProvider:
@@ -21,7 +22,9 @@ class OpenAICompatibleProvider:
         env_name = self.config.api_key_env or "OPENAI_API_KEY"
         value = os.getenv(env_name)
         if not value:
-            raise ValueError(f"缺少 API Key，请设置环境变量 {env_name}")
+            raise ProviderAuthenticationError(
+                f"缺少 API Key，请设置环境变量 {env_name}"
+            )
         return value
 
     async def generate(
@@ -84,6 +87,8 @@ class OpenAICompatibleProvider:
         return item
 
     def _parse_response(self, data: dict[str, Any]) -> ModelResponse:
+        if not isinstance(data.get("choices"), list) or not data["choices"]:
+            raise ProviderResponseError("模型响应缺少 choices")
         choice = data.get("choices", [{}])[0]
         raw_message = choice.get("message", {})
         tool_calls: list[ToolCall] = []
@@ -94,7 +99,9 @@ class OpenAICompatibleProvider:
                 try:
                     arguments = json.loads(arguments)
                 except json.JSONDecodeError as exc:
-                    raise ValueError("模型返回了非法工具参数 JSON") from exc
+                    raise ProviderResponseError(
+                        "模型返回了非法工具参数 JSON"
+                    ) from exc
             tool_calls.append(
                 ToolCall(
                     id=raw_call.get("id", ""),
@@ -115,4 +122,3 @@ class OpenAICompatibleProvider:
             ),
             finish_reason=choice.get("finish_reason"),
         )
-

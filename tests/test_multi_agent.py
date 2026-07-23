@@ -267,7 +267,8 @@ class DatabaseMigrationTest(unittest.TestCase):
     def test_existing_runs_table_receives_multi_agent_columns(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "legacy.db"
-            with sqlite3.connect(path) as connection:
+            connection = sqlite3.connect(path)
+            try:
                 connection.executescript(
                     """
                     CREATE TABLE sessions (
@@ -283,6 +284,8 @@ class DatabaseMigrationTest(unittest.TestCase):
                     );
                     """
                 )
+            finally:
+                connection.close()
             database = Database(path)
             database.initialize()
             with database.connect() as connection:

@@ -7,6 +7,7 @@ from ..core.protocols import LLMProvider
 from .ollama import OllamaProvider
 from .openai_compatible import OpenAICompatibleProvider
 from .qwen import QwenProvider
+from .retry import RetryingProvider
 
 
 def create_provider(
@@ -18,13 +19,31 @@ def create_provider(
     provider_name = (name or config.default_provider).lower()
     if provider_name == "qwen":
         provider_config = config.providers["qwen"]
-        return QwenProvider(replace(provider_config, model=model) if model else provider_config)
+        return _with_retry(
+            QwenProvider(replace(provider_config, model=model) if model else provider_config),
+            provider_config,
+        )
     if provider_name in {"openai", "openai-compatible", "remote"}:
         provider_config = config.providers["openai"]
-        return OpenAICompatibleProvider(
-            replace(provider_config, model=model) if model else provider_config
+        return _with_retry(
+            OpenAICompatibleProvider(
+                replace(provider_config, model=model) if model else provider_config
+            ),
+            provider_config,
         )
     if provider_name == "ollama":
         provider_config = config.providers["ollama"]
-        return OllamaProvider(replace(provider_config, model=model) if model else provider_config)
+        return _with_retry(
+            OllamaProvider(replace(provider_config, model=model) if model else provider_config),
+            provider_config,
+        )
     raise ValueError(f"Provider {provider_name!r} 不能由生产工厂创建")
+
+
+def _with_retry(provider: LLMProvider, config) -> LLMProvider:
+    return RetryingProvider(
+        provider,
+        max_retries=config.max_retries,
+        base_delay_seconds=config.retry_base_seconds,
+        max_delay_seconds=config.retry_max_seconds,
+    )

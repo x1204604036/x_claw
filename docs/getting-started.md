@@ -367,11 +367,52 @@ x-claw run show <root-run-id>
 
 ```text
 agent.planning.started / agent.planning.completed / agent.planning.fallback
+agent.planning.model.responded / agent.planning.model.failed
 agent.task.created / agent.task.started
 agent.task.completed / agent.task.failed
 agent.worker.cancelled
 agent.synthesis.started / agent.synthesis.completed / agent.synthesis.failed
 ```
+
+查看最近 Run、筛选状态或 Agent：
+
+```bash
+x-claw run list
+x-claw run list --status failed --limit 10
+x-claw run list --agent researcher
+```
+
+`run list` 和 `run show` 都会输出聚合指标，包括模型请求次数、输入/输出
+Token、重试次数、模型耗时、工具调用耗时和 Worker 总耗时。多 Agent 根
+Run 的指标会包含所有直接子 Run。
+
+## Provider 错误与重试
+
+Provider 将失败统一分为 `authentication`、`rate_limit`、`timeout`、
+`connection` 和 `response`。认证失败和非法响应默认不重试；限流、超时、
+连接失败及 HTTP 5xx 使用指数退避。每个 Provider 可单独配置：
+
+```toml
+[providers.qwen]
+max_retries = 2
+retry_base_seconds = 0.5
+retry_max_seconds = 4.0
+```
+
+最终成功时，`model.responded` 会记录 `attempts` 和 `retry_count`；最终失败
+时，`model.failed` 会记录错误分类、是否可重试、HTTP 状态和实际尝试次数。
+
+## 多 Agent Benchmark
+
+固定 Benchmark 使用 Fake Provider 和确定性 Worker 延时，不访问真实模型：
+
+```bash
+PYTHONPATH=src python scripts/benchmark_multi_agent.py
+```
+
+输出包含串行耗时、并行耗时、加速比和耗时下降比例。它只用于验证调度开销和
+并发实现；真实模型的网络延时、限流和 Token 成本需要另行测量。简历中只应引用
+在相同机器、相同参数下重复运行后得到的数据。
 
 ## 测试
 
@@ -383,4 +424,5 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 ## 下一阶段
 
-下一阶段建议补齐工程化：增加 HTTP API、Token / 延迟指标、Provider 重试与错误分类，并为多 Agent 增加使用 Fake Provider 的 CLI 端到端 Demo。在简历中描述并发性能前，先用固定 Demo 对串行和并行耗时做可重复测量。
+下一阶段建议增加 HTTP API、请求级 Trace ID、Provider 并发限流和真实模型
+E2E 测试。真实模型测试应通过显式开关运行，避免日常测试消耗 Token。

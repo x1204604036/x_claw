@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime
 from typing import Any
 
 from .database import Database
@@ -86,6 +87,36 @@ class RunStore:
             row = connection.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         return dict(row) if row else None
 
+    def list(
+        self,
+        *,
+        limit: int = 20,
+        status: str | None = None,
+        agent_name: str | None = None,
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(limit, 200))
+        clauses = []
+        values: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            values.append(status)
+        if agent_name:
+            clauses.append("agent_name = ?")
+            values.append(agent_name)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        values.append(limit)
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT * FROM runs
+                {where}
+                ORDER BY started_at DESC
+                LIMIT ?
+                """,
+                values,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def events(self, run_id: str) -> list[dict[str, Any]]:
         with self.database.connect() as connection:
             rows = connection.execute(
@@ -106,3 +137,93 @@ class RunStore:
                 (run_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def metrics(self, run_id: str, *, include_children: bool = False) -> dict[str, Any]:
+        run_ids = [run_id]
+        if include_children:
+            run_ids.extend(item["id"] for item in self.children(run_id))
+        events = [
+            event
+            for current_run_id in run_ids
+            for event in self.events(current_run_id)
+        ]
+        model_events = [
+            event
+            for event in events
+            if event["event_type"]
+            in {
+                "model.responded",
+                "agent.planning.model.responded",
+                "agent.synthesis.model.responded",
+            }
+        ]
+        tool_events = [
+            event for event in events if event["event_type"] == "tool.completed"
+        ]
+        worker_events = [
+            event
+            for event in events
+            if event["event_type"] in {"agent.task.completed", "agent.task.failed"}
+        ]
+        failed_model_events = [
+            event
+            for event in events
+            if event["event_type"]
+            in {
+                "model.failed",
+                "agent.planning.model.failed",
+                "agent.synthesis.failed",
+            }
+        ]
+        run = self.get(run_id)
+        return {
+            "run_count": len(run_ids),
+            "model_requests": len(model_events) + len(failed_model_events),
+            "model_successes": len(model_events),
+            "model_failures": len(failed_model_events),
+            "model_attempts": sum(
+                int(event["payload"].get("attempts", 1)) for event in model_events
+            )
+            + sum(
+                int(event["payload"].get("attempts", 1))
+                for event in failed_model_events
+            ),
+            "input_tokens": sum(
+                int(event["payload"].get("input_tokens", 0)) for event in model_events
+            ),
+            "output_tokens": sum(
+                int(event["payload"].get("output_tokens", 0)) for event in model_events
+            ),
+            "retry_count": sum(
+                int(event["payload"].get("retry_count", 0)) for event in model_events
+            )
+            + sum(
+                int(event["payload"].get("retry_count", 0))
+                for event in failed_model_events
+            ),
+            "model_duration_ms": round(
+                sum(float(event["payload"].get("duration_ms", 0)) for event in model_events),
+                3,
+            ),
+            "tool_calls": len(tool_events),
+            "tool_duration_ms": round(
+                sum(float(event["payload"].get("duration_ms", 0)) for event in tool_events),
+                3,
+            ),
+            "worker_tasks": len(worker_events),
+            "worker_duration_ms": round(
+                sum(float(event["payload"].get("duration_ms", 0)) for event in worker_events),
+                3,
+            ),
+            "wall_duration_ms": _run_duration_ms(run) if run else None,
+        }
+
+
+def _run_duration_ms(run: dict[str, Any]) -> float:
+    started_at = datetime.fromisoformat(run["started_at"])
+    ended_at = (
+        datetime.fromisoformat(run["ended_at"])
+        if run.get("ended_at")
+        else datetime.now().astimezone()
+    )
+    return round((ended_at - started_at).total_seconds() * 1000, 3)

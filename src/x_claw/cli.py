@@ -94,6 +94,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = subparsers.add_parser("run", help="查看 Agent 执行轨迹")
     run_commands = run.add_subparsers(dest="run_command", required=True)
+    run_list = run_commands.add_parser("list", help="列出最近 Run")
+    run_list.add_argument("--limit", type=int, default=20)
+    run_list.add_argument(
+        "--status",
+        choices=["running", "completed", "failed", "cancelled"],
+    )
+    run_list.add_argument("--agent", dest="agent_name")
     run_show = run_commands.add_parser("show", help="显示 Run 及所有事件")
     run_show.add_argument("run_id")
 
@@ -125,8 +132,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
-    args = build_parser().parse_args()
+def main(argv: list[str] | None = None, *, provider_factory=create_provider) -> None:
+    args = build_parser().parse_args(argv)
     config = AppConfig.load(args.config)
     database = Database(config.workspace / "x_claw.db")
     database.initialize()
@@ -149,6 +156,7 @@ def main() -> None:
                     summaries,
                     agent_registry,
                     args.agent,
+                    provider_factory,
                     first_message=args.message,
                 )
             )
@@ -165,6 +173,7 @@ def main() -> None:
                     summaries,
                     agent_registry,
                     args.agent,
+                    provider_factory,
                 )
             )
     elif args.command == "multi-run":
@@ -181,6 +190,7 @@ def main() -> None:
                 args.session,
                 args.supervisor,
                 args.workers,
+                provider_factory,
             )
         )
     elif args.command == "agent":
@@ -191,6 +201,8 @@ def main() -> None:
         _session_show(sessions, args.session_id)
     elif args.command == "run" and args.run_command == "show":
         _run_show(runs, args.run_id)
+    elif args.command == "run" and args.run_command == "list":
+        _run_list(runs, args.limit, args.status, args.agent_name)
     elif args.command == "memory":
         _memory_command(config, memories, args)
     elif args.command == "skill":
@@ -210,9 +222,10 @@ async def _chat(
     summaries: SummaryStore,
     agent_registry: AgentRegistry,
     agent_name: str | None,
+    provider_factory=create_provider,
 ) -> None:
     agent_spec = agent_registry.get(agent_name or config.default_agent)
-    provider = create_provider(
+    provider = provider_factory(
         config,
         provider_name or agent_spec.provider,
         model=(
@@ -456,11 +469,12 @@ async def _interactive_chat(
     summaries: SummaryStore,
     agent_registry: AgentRegistry,
     agent_name: str | None,
+    provider_factory=create_provider,
     *,
     first_message: str | None = None,
 ) -> None:
     agent_spec = agent_registry.get(agent_name or config.default_agent)
-    provider = create_provider(
+    provider = provider_factory(
         config,
         provider_name or agent_spec.provider,
         model=(
@@ -527,6 +541,7 @@ async def _multi_run(
     session_id: str | None,
     supervisor_name: str,
     worker_names: list[str] | None,
+    provider_factory=create_provider,
 ) -> None:
     supervisor_spec = agent_registry.get(supervisor_name)
     workers = worker_names or [
@@ -540,7 +555,7 @@ async def _multi_run(
         agent_registry.get(name)
 
     session_id = sessions.ensure(session_id, title=f"multi: {message[:72]}")
-    provider = create_provider(
+    provider = provider_factory(
         config,
         supervisor_spec.provider,
         model=supervisor_spec.model,
@@ -571,7 +586,7 @@ async def _multi_run(
 
     async def run_worker(task) -> AgentTaskResult:
         worker_spec = agent_registry.get(task.assigned_agent)
-        worker_provider = create_provider(
+        worker_provider = provider_factory(
             config,
             worker_spec.provider,
             model=worker_spec.model,
@@ -1099,19 +1114,53 @@ def _run_show(runs: RunStore, run_id: str) -> None:
     run = runs.get(run_id)
     if not run:
         raise SystemExit(f"Run 不存在: {run_id}")
-    tasks = AgentTaskStore(runs.database).list_for_root(run_id)
+    root_run_id = run.get("root_run_id") or run_id
+    is_root = root_run_id == run_id
+    tasks = AgentTaskStore(runs.database).list_for_root(root_run_id)
     print(
         json.dumps(
             {
                 "run": run,
                 "children": runs.children(run_id),
                 "tasks": tasks,
+                "metrics": runs.metrics(run_id, include_children=is_root),
                 "events": runs.events(run_id),
             },
             ensure_ascii=False,
             indent=2,
         )
     )
+
+
+def _run_list(
+    runs: RunStore,
+    limit: int,
+    status: str | None,
+    agent_name: str | None,
+) -> None:
+    rows = runs.list(limit=limit, status=status, agent_name=agent_name)
+    for row in rows:
+        metrics = runs.metrics(
+            row["id"],
+            include_children=row.get("root_run_id") == row["id"],
+        )
+        print(
+            json.dumps(
+                {
+                    "id": row["id"],
+                    "status": row["status"],
+                    "agent": row["agent_name"],
+                    "provider": row["provider"],
+                    "model": row["model"],
+                    "session_id": row["session_id"],
+                    "parent_run_id": row["parent_run_id"],
+                    "started_at": row["started_at"],
+                    "ended_at": row["ended_at"],
+                    "metrics": metrics,
+                },
+                ensure_ascii=False,
+            )
+        )
 
 
 if __name__ == "__main__":

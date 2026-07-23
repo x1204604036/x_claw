@@ -81,13 +81,27 @@ class AgentRuntime:
             try:
                 response = await self.provider.generate(messages, tool_schemas)
             except Exception as exc:
+                failure = {
+                    "error": type(exc).__name__,
+                    "message": str(exc),
+                    "duration_ms": _elapsed_ms(model_started_at),
+                }
+                for attribute in (
+                    "category",
+                    "retryable",
+                    "status_code",
+                    "attempts",
+                ):
+                    value = getattr(exc, attribute, None)
+                    if value is not None:
+                        failure[attribute] = value
+                failure["retry_count"] = max(
+                    int(failure.get("attempts", 1)) - 1,
+                    0,
+                )
                 observer.emit(
                     "model.failed",
-                    {
-                        "error": type(exc).__name__,
-                        "message": str(exc),
-                        "duration_ms": _elapsed_ms(model_started_at),
-                    },
+                    failure,
                     step=step,
                 )
                 raise
@@ -103,6 +117,8 @@ class AgentRuntime:
                     ],
                     "input_tokens": response.usage.input_tokens,
                     "output_tokens": response.usage.output_tokens,
+                    "attempts": response.attempts,
+                    "retry_count": response.retry_count,
                     "finish_reason": response.finish_reason,
                     "duration_ms": _elapsed_ms(model_started_at),
                 },

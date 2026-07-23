@@ -1,7 +1,14 @@
 import unittest
 
 from x_claw.config import ProviderConfig
-from x_claw.core.models import Message
+from x_claw.core.models import Message, ModelResponse
+from x_claw.core.runtime import AgentRuntime
+from x_claw.providers.errors import (
+    ProviderAuthenticationError,
+    ProviderRateLimitError,
+)
+from x_claw.providers.retry import RetryingProvider
+from x_claw.tools import ToolRegistry
 from x_claw.providers.ollama import OllamaProvider
 from x_claw.providers.qwen import QwenProvider
 
@@ -58,7 +65,107 @@ class ProviderContractTest(unittest.TestCase):
 
         self.assertEqual(response.message.tool_calls[0].name, "calculator")
 
+    def test_missing_api_key_has_non_retryable_category(self) -> None:
+        provider = QwenProvider(
+            ProviderConfig(
+                name="qwen",
+                base_url="https://example.test/v1",
+                model="qwen-test",
+                api_key_env="MISSING_X_CLAW_TEST_KEY",
+            )
+        )
+        with self.assertRaises(ProviderAuthenticationError) as caught:
+            provider._api_key()
+        self.assertFalse(caught.exception.retryable)
+
+
+class RetryingProviderTest(unittest.IsolatedAsyncioTestCase):
+    async def test_retries_retryable_errors_and_records_attempts(self) -> None:
+        class FlakyProvider:
+            name = "flaky"
+            model = "test"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def generate(self, messages, tools):
+                self.calls += 1
+                if self.calls < 3:
+                    raise ProviderRateLimitError("slow down", retryable=True)
+                return ModelResponse(Message(role="assistant", content="ok"))
+
+        inner = FlakyProvider()
+        provider = RetryingProvider(
+            inner,
+            max_retries=2,
+            base_delay_seconds=0,
+        )
+        response = await provider.generate([Message(role="user", content="hi")], [])
+
+        self.assertEqual(inner.calls, 3)
+        self.assertEqual(response.attempts, 3)
+        self.assertEqual(response.retry_count, 2)
+
+    async def test_does_not_retry_authentication_errors(self) -> None:
+        class RejectedProvider:
+            name = "rejected"
+            model = "test"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def generate(self, messages, tools):
+                self.calls += 1
+                raise ProviderAuthenticationError("bad key")
+
+        inner = RejectedProvider()
+        provider = RetryingProvider(
+            inner,
+            max_retries=3,
+            base_delay_seconds=0,
+        )
+        with self.assertRaises(ProviderAuthenticationError) as caught:
+            await provider.generate([Message(role="user", content="hi")], [])
+
+        self.assertEqual(inner.calls, 1)
+        self.assertEqual(caught.exception.attempts, 1)
+
+    async def test_final_failure_is_classified_in_runtime_event(self) -> None:
+        class AlwaysLimited:
+            name = "limited"
+            model = "test"
+
+            async def generate(self, messages, tools):
+                raise ProviderRateLimitError("slow down", retryable=True)
+
+        class Observer:
+            def __init__(self) -> None:
+                self.events = []
+
+            def emit(self, event_type, payload, *, step=None):
+                self.events.append((event_type, payload))
+
+            def record_message(self, message, *, step=None):
+                pass
+
+        provider = RetryingProvider(
+            AlwaysLimited(),
+            max_retries=2,
+            base_delay_seconds=0,
+        )
+        observer = Observer()
+        runtime = AgentRuntime(provider, ToolRegistry())
+        with self.assertRaises(ProviderRateLimitError):
+            await runtime.run("hello", observer=observer)
+
+        failure = next(
+            payload for event, payload in observer.events if event == "model.failed"
+        )
+        self.assertEqual(failure["category"], "rate_limit")
+        self.assertEqual(failure["attempts"], 3)
+        self.assertEqual(failure["retry_count"], 2)
+        self.assertTrue(failure["retryable"])
+
 
 if __name__ == "__main__":
     unittest.main()
-

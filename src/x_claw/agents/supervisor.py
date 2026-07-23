@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -74,6 +75,7 @@ class MultiAgentSupervisor:
         results_by_id: dict[str, AgentTaskResult] = {}
 
         async def run_one(task: AgentTask) -> None:
+            worker_started_at = time.monotonic()
             try:
                 async with semaphore:
                     self.task_store.start(task.id)
@@ -128,6 +130,7 @@ class MultiAgentSupervisor:
                     "status": result.status,
                     "child_run_id": result.child_run_id,
                     "error": result.error,
+                    "duration_ms": _elapsed_ms(worker_started_at),
                 },
             )
 
@@ -167,6 +170,7 @@ class MultiAgentSupervisor:
             f"workers={json.dumps(worker_descriptions, ensure_ascii=False)}\n"
             f"用户任务={objective}"
         )
+        model_started_at = time.monotonic()
         try:
             response = await self.provider.generate(
                 [
@@ -175,13 +179,33 @@ class MultiAgentSupervisor:
                 ],
                 [],
             )
-            tasks = self._parse_plan(response.message.content or "")
         except Exception as exc:
             self.recorder.emit(
+                "agent.planning.model.failed",
+                _model_failure_metrics(exc, model_started_at),
+            )
+            self.recorder.emit(
                 "agent.planning.fallback",
-                {"error": type(exc).__name__, "message": str(exc)},
+                {"reason": "model_failed", "error": type(exc).__name__},
             )
             tasks = self._fallback_plan(objective)
+        else:
+            self.recorder.emit(
+                "agent.planning.model.responded",
+                _model_metrics(response, model_started_at, self.provider),
+            )
+            try:
+                tasks = self._parse_plan(response.message.content or "")
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                self.recorder.emit(
+                    "agent.planning.fallback",
+                    {
+                        "reason": "invalid_plan",
+                        "error": type(exc).__name__,
+                        "message": str(exc),
+                    },
+                )
+                tasks = self._fallback_plan(objective)
         self.recorder.emit(
             "agent.planning.completed",
             {
@@ -252,6 +276,7 @@ class MultiAgentSupervisor:
             for item in results
         ]
         try:
+            model_started_at = time.monotonic()
             response = await self.provider.generate(
                 [
                     Message(
@@ -268,11 +293,15 @@ class MultiAgentSupervisor:
                 ],
                 [],
             )
+            self.recorder.emit(
+                "agent.synthesis.model.responded",
+                _model_metrics(response, model_started_at, self.provider),
+            )
             answer = response.message.content or self._fallback_synthesis(results)
         except Exception as exc:
             self.recorder.emit(
                 "agent.synthesis.failed",
-                {"error": type(exc).__name__, "message": str(exc)},
+                _model_failure_metrics(exc, model_started_at),
             )
             answer = self._fallback_synthesis(results)
         self.recorder.emit(
@@ -290,3 +319,33 @@ class MultiAgentSupervisor:
             else:
                 lines.append(f"[{result.assigned_agent}] 失败：{result.error}")
         return "\n\n".join(lines)
+
+
+def _elapsed_ms(started_at: float) -> float:
+    return round((time.monotonic() - started_at) * 1000, 3)
+
+
+def _model_metrics(response, started_at: float, provider) -> dict[str, object]:
+    return {
+        "provider": provider.name,
+        "model": provider.model,
+        "input_tokens": response.usage.input_tokens,
+        "output_tokens": response.usage.output_tokens,
+        "attempts": response.attempts,
+        "retry_count": response.retry_count,
+        "duration_ms": _elapsed_ms(started_at),
+    }
+
+
+def _model_failure_metrics(exc: Exception, started_at: float) -> dict[str, object]:
+    attempts = getattr(exc, "attempts", 1)
+    return {
+        "error": type(exc).__name__,
+        "message": str(exc),
+        "duration_ms": _elapsed_ms(started_at),
+        "attempts": attempts,
+        "retry_count": max(attempts - 1, 0),
+        "category": getattr(exc, "category", None),
+        "retryable": getattr(exc, "retryable", None),
+        "status_code": getattr(exc, "status_code", None),
+    }

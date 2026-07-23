@@ -33,4 +33,5 @@ class ModelResponse:
     message: Message
     usage: Usage = field(default_factory=Usage)
     finish_reason: str | None = None
-
+    attempts: int = 1
+    retry_count: int = 0
