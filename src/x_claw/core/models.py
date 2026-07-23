@@ -35,3 +35,4 @@ class ModelResponse:
     finish_reason: str | None = None
     attempts: int = 1
     retry_count: int = 0
+    queue_wait_ms: float = 0.0

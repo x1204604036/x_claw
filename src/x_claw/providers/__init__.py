@@ -5,9 +5,11 @@ from .openai_compatible import OpenAICompatibleProvider
 from .qwen import QwenProvider
 from .errors import ProviderError
 from .retry import RetryingProvider
+from .concurrency import ConcurrencyLimitedProvider
 
 __all__ = [
     "FakeProvider",
+    "ConcurrencyLimitedProvider",
     "OllamaProvider",
     "OpenAICompatibleProvider",
     "ProviderError",

@@ -296,7 +296,14 @@ class DatabaseMigrationTest(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type='table' AND name='agent_tasks'"
                 ).fetchone()
             self.assertTrue(
-                {"parent_run_id", "root_run_id", "task_id", "agent_name"} <= columns
+                {
+                    "parent_run_id",
+                    "root_run_id",
+                    "task_id",
+                    "agent_name",
+                    "request_id",
+                }
+                <= columns
             )
             self.assertIsNotNone(task_table)
 

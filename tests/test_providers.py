@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 
 from x_claw.config import ProviderConfig
@@ -8,6 +9,7 @@ from x_claw.providers.errors import (
     ProviderRateLimitError,
 )
 from x_claw.providers.retry import RetryingProvider
+from x_claw.providers.concurrency import ConcurrencyLimitedProvider
 from x_claw.tools import ToolRegistry
 from x_claw.providers.ollama import OllamaProvider
 from x_claw.providers.qwen import QwenProvider
@@ -165,6 +167,34 @@ class RetryingProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failure["attempts"], 3)
         self.assertEqual(failure["retry_count"], 2)
         self.assertTrue(failure["retryable"])
+
+    async def test_concurrency_gate_limits_parallel_requests(self) -> None:
+        class MeasuredProvider:
+            name = "measured"
+            model = "test"
+
+            def __init__(self) -> None:
+                self.active = 0
+                self.max_active = 0
+
+            async def generate(self, messages, tools):
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+                await asyncio.sleep(0.02)
+                self.active -= 1
+                return ModelResponse(Message(role="assistant", content="ok"))
+
+        inner = MeasuredProvider()
+        gate = asyncio.Semaphore(1)
+        first = ConcurrencyLimitedProvider(inner, gate)
+        second = ConcurrencyLimitedProvider(inner, gate)
+        responses = await asyncio.gather(
+            first.generate([Message(role="user", content="one")], []),
+            second.generate([Message(role="user", content="two")], []),
+        )
+
+        self.assertEqual(inner.max_active, 1)
+        self.assertGreater(responses[1].queue_wait_ms, 0)
 
 
 if __name__ == "__main__":

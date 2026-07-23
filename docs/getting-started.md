@@ -422,6 +422,60 @@ PYTHONPATH=src python scripts/benchmark_multi_agent.py
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
+## HTTP API 与 Web 对话页面
+
+启动本地服务：
+
+```bash
+source .venv/bin/activate
+x-claw serve --host 127.0.0.1 --port 8000
+```
+
+然后访问 [http://127.0.0.1:8000](http://127.0.0.1:8000)。页面参考了原
+`py_code/x_claw` 的侧边栏聊天布局，并接入当前 Runtime，支持：
+
+- 单 Agent 与 Supervisor 多 Agent 模式切换；
+- 选择 Agent、创建和继续 SQLite Session；
+- SSE 对话、运行中停止和取消向 Worker 传播；
+- 查看工具、长期记忆、Run 指标和事件时间线；
+- 移动端侧边栏和安全的消息文本渲染。
+
+主要接口：
+
+```text
+POST   /v1/chat
+POST   /v1/chat/stream
+POST   /v1/multi-run
+POST   /v1/multi-run/stream
+DELETE /v1/requests/{request_id}
+GET    /v1/sessions
+GET    /v1/sessions/{session_id}
+GET    /v1/runs
+GET    /v1/runs/{run_id}
+GET    /v1/agents
+GET    /v1/tools
+GET    /v1/memories
+```
+
+非流式调用示例：
+
+```bash
+curl -X POST http://127.0.0.1:8000/v1/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"分析当前项目结构","agent":"assistant"}'
+```
+
+每个 HTTP 请求会生成 `request_id`，并写入根 Run、Worker 子 Run、SQLite
+记录及 JSONL 日志。页面点击停止时会调用取消接口，取消会传播到正在等待或执行
+的 Worker。`provider_max_concurrency` 控制同类 Provider 的并发请求数：
+
+```toml
+provider_max_concurrency = 4
+```
+
+本地服务默认只监听 `127.0.0.1`。如果改为 `0.0.0.0` 暴露给局域网，应先增加
+身份认证和来源限制。
+
 ## 下一阶段
 
 下一阶段建议增加 HTTP API、请求级 Trace ID、Provider 并发限流和真实模型

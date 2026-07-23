@@ -18,11 +18,15 @@ class Database:
             _ensure_column(connection, "runs", "root_run_id", "TEXT")
             _ensure_column(connection, "runs", "task_id", "TEXT")
             _ensure_column(connection, "runs", "agent_name", "TEXT")
+            _ensure_column(connection, "runs", "request_id", "TEXT")
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_run_id)"
             )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_runs_root ON runs(root_run_id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_request ON runs(request_id)"
             )
 
     @contextmanager
@@ -60,6 +64,7 @@ CREATE TABLE IF NOT EXISTS runs (
     root_run_id TEXT,
     task_id TEXT,
     agent_name TEXT,
+    request_id TEXT,
     started_at TEXT NOT NULL,
     ended_at TEXT
 );

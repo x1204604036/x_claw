@@ -23,6 +23,7 @@ class RunStore:
         root_run_id: str | None = None,
         task_id: str | None = None,
         agent_name: str | None = None,
+        request_id: str | None = None,
     ) -> str:
         run_id = uuid.uuid4().hex
         root_run_id = root_run_id or run_id
@@ -31,8 +32,8 @@ class RunStore:
                 """
                 INSERT INTO runs(
                     id, session_id, provider, model, status, started_at,
-                    parent_run_id, root_run_id, task_id, agent_name
-                ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)
+                    parent_run_id, root_run_id, task_id, agent_name, request_id
+                ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -44,6 +45,7 @@ class RunStore:
                     root_run_id,
                     task_id,
                     agent_name,
+                    request_id,
                 ),
             )
         return run_id
@@ -203,6 +205,13 @@ class RunStore:
             ),
             "model_duration_ms": round(
                 sum(float(event["payload"].get("duration_ms", 0)) for event in model_events),
+                3,
+            ),
+            "model_queue_wait_ms": round(
+                sum(
+                    float(event["payload"].get("queue_wait_ms", 0))
+                    for event in model_events
+                ),
                 3,
             ),
             "tool_calls": len(tool_events),

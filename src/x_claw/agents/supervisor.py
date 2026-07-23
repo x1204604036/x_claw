@@ -333,6 +333,7 @@ def _model_metrics(response, started_at: float, provider) -> dict[str, object]:
         "output_tokens": response.usage.output_tokens,
         "attempts": response.attempts,
         "retry_count": response.retry_count,
+        "queue_wait_ms": response.queue_wait_ms,
         "duration_ms": _elapsed_ms(started_at),
     }
 

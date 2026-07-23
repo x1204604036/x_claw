@@ -19,11 +19,13 @@ class RunRecorder:
         session_store: SessionStore,
         run_store: RunStore,
         log_dir: Path,
+        request_id: str | None = None,
     ) -> None:
         self.session_id = session_id
         self.run_id = run_id
         self.session_store = session_store
         self.run_store = run_store
+        self.request_id = request_id
         day = datetime.now().astimezone().date().isoformat()
         self.log_path = log_dir / f"x_claw_{day}.jsonl"
         self.logger = JsonlLogger(self.log_path)
@@ -37,6 +39,8 @@ class RunRecorder:
     ) -> None:
         created_at = utc_now()
         safe_payload = _sanitize(payload)
+        if self.request_id:
+            safe_payload = {"request_id": self.request_id, **safe_payload}
         self.run_store.add_event(
             self.run_id,
             self.session_id,
@@ -51,6 +55,7 @@ class RunRecorder:
                 "event": event_type,
                 "session_id": self.session_id,
                 "run_id": self.run_id,
+                "request_id": self.request_id,
                 "step": step,
                 "payload": safe_payload,
             }

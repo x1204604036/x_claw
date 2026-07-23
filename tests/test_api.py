@@ -1,0 +1,210 @@
+import asyncio
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from x_claw.api import create_app
+from x_claw.core.models import Message, ModelResponse, Usage
+from x_claw.providers.fake import FakeProvider
+
+
+def write_config(root: Path, *, multi: bool = False) -> Path:
+    extra = """
+[agents.supervisor]
+provider = "fake"
+model = "supervisor-test"
+
+[agents.researcher]
+provider = "fake"
+model = "researcher-test"
+
+[agents.reviewer]
+provider = "fake"
+model = "reviewer-test"
+""" if multi else ""
+    path = root / "config.toml"
+    path.write_text(
+        f"""
+workspace = "{(root / "workspace").as_posix()}"
+tool_workspace = "{root.as_posix()}"
+provider_max_concurrency = 2
+
+[agents.assistant]
+provider = "fake"
+model = "assistant-test"
+{extra}
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+class WebApiTest(unittest.TestCase):
+    def test_page_and_multi_turn_chat_share_session(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = write_config(root)
+            assistant = FakeProvider(
+                [
+                    ModelResponse(
+                        Message(role="assistant", content="第一轮回答"),
+                        usage=Usage(10, 4),
+                    ),
+                    ModelResponse(
+                        Message(role="assistant", content="第二轮回答"),
+                        usage=Usage(14, 5),
+                    ),
+                ]
+            )
+
+            def factory(config, name=None, *, model=None):
+                self.assertEqual(model, "assistant-test")
+                return assistant
+
+            app = create_app(config, provider_factory=factory)
+            with TestClient(app) as client:
+                page = client.get("/")
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("x_claw", page.text)
+                self.assertIn("/v1/chat/stream", page.text)
+
+                first = client.post("/v1/chat", json={"message": "我叫小林"})
+                self.assertEqual(first.status_code, 200)
+                first_data = first.json()
+                self.assertEqual(first_data["answer"], "第一轮回答")
+                self.assertEqual(first_data["metrics"]["input_tokens"], 10)
+                self.assertTrue(first_data["request_id"])
+
+                second = client.post(
+                    "/v1/chat",
+                    json={
+                        "message": "我叫什么？",
+                        "session_id": first_data["session_id"],
+                    },
+                )
+                self.assertEqual(second.status_code, 200)
+                self.assertEqual(second.json()["answer"], "第二轮回答")
+                prior = [
+                    message.content
+                    for message in assistant.requests[1]
+                    if message.role in {"user", "assistant"}
+                ]
+                self.assertIn("我叫小林", prior)
+                self.assertIn("第一轮回答", prior)
+
+                session = client.get(
+                    f"/v1/sessions/{first_data['session_id']}"
+                ).json()
+                self.assertEqual(len(session["messages"]), 4)
+                run = client.get(f"/v1/runs/{second.json()['run_id']}").json()
+                self.assertEqual(
+                    run["run"]["request_id"],
+                    second.json()["request_id"],
+                )
+
+    def test_multi_agent_stream_returns_trace(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = write_config(root, multi=True)
+            providers = {
+                "supervisor-test": FakeProvider(
+                    [
+                        ModelResponse(
+                            Message(
+                                role="assistant",
+                                content=(
+                                    '{"tasks":['
+                                    '{"agent":"researcher","objective":"分析架构"},'
+                                    '{"agent":"reviewer","objective":"分析风险"}'
+                                    "]}"
+                                ),
+                            ),
+                            usage=Usage(20, 8),
+                        ),
+                        ModelResponse(
+                            Message(role="assistant", content="综合报告"),
+                            usage=Usage(24, 10),
+                        ),
+                    ]
+                ),
+                "researcher-test": FakeProvider(
+                    [ModelResponse(Message(role="assistant", content="架构结论"))]
+                ),
+                "reviewer-test": FakeProvider(
+                    [ModelResponse(Message(role="assistant", content="风险结论"))]
+                ),
+            }
+
+            def factory(config, name=None, *, model=None):
+                return providers[model]
+
+            app = create_app(config, provider_factory=factory)
+            with TestClient(app) as client:
+                response = client.post(
+                    "/v1/multi-run/stream",
+                    json={"message": "审查项目"},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('"type": "request"', response.text)
+                self.assertIn('"type": "chunk"', response.text)
+                self.assertIn("综合报告", response.text)
+                self.assertIn('"type": "done"', response.text)
+
+                runs = client.get("/v1/runs?agent=supervisor").json()["runs"]
+                self.assertEqual(len(runs), 1)
+                detail = client.get(f"/v1/runs/{runs[0]['id']}").json()
+                self.assertEqual(len(detail["children"]), 2)
+                self.assertEqual(len(detail["tasks"]), 2)
+                self.assertEqual(detail["metrics"]["model_requests"], 4)
+                request_ids = {
+                    detail["run"]["request_id"],
+                    *(child["request_id"] for child in detail["children"]),
+                }
+                self.assertEqual(len(request_ids), 1)
+
+    def test_cancel_endpoint_propagates_to_running_chat(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = write_config(root)
+
+            class SlowProvider:
+                name = "fake"
+                model = "slow"
+
+                async def generate(self, messages, tools):
+                    await asyncio.Event().wait()
+
+            app = create_app(
+                config,
+                provider_factory=lambda config, name=None, model=None: SlowProvider(),
+            )
+            response_box = {}
+            with TestClient(app) as client:
+                thread = threading.Thread(
+                    target=lambda: response_box.setdefault(
+                        "response",
+                        client.post("/v1/chat", json={"message": "慢任务"}),
+                    )
+                )
+                thread.start()
+                request_id = None
+                for _ in range(100):
+                    active = list(app.state.services.active_requests)
+                    if active:
+                        request_id = active[0]
+                        break
+                    time.sleep(0.01)
+                self.assertIsNotNone(request_id)
+                cancelled = client.delete(f"/v1/requests/{request_id}")
+                self.assertEqual(cancelled.status_code, 200)
+                thread.join(timeout=3)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(response_box["response"].status_code, 409)
+
+
+if __name__ == "__main__":
+    unittest.main()

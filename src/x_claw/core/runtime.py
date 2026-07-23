@@ -119,6 +119,7 @@ class AgentRuntime:
                     "output_tokens": response.usage.output_tokens,
                     "attempts": response.attempts,
                     "retry_count": response.retry_count,
+                    "queue_wait_ms": response.queue_wait_ms,
                     "finish_reason": response.finish_reason,
                     "duration_ms": _elapsed_ms(model_started_at),
                 },

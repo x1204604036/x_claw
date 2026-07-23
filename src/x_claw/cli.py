@@ -15,6 +15,7 @@ from .agents import (
 )
 from .config import AppConfig
 from .core.context import ContextWindow
+from .core.models import Message
 from .core.runtime import AgentRuntime
 from .memory import (
     ExtractiveSummarizer,
@@ -129,11 +130,26 @@ def build_parser() -> argparse.ArgumentParser:
     tool = subparsers.add_parser("tool", help="查看 Tool 与权限策略")
     tool_commands = tool.add_subparsers(dest="tool_command", required=True)
     tool_commands.add_parser("list", help="列出已注册 Tool、Policy 与可见性")
+    serve = subparsers.add_parser("serve", help="启动 HTTP API 和 Web 对话页面")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
     return parser
 
 
 def main(argv: list[str] | None = None, *, provider_factory=create_provider) -> None:
     args = build_parser().parse_args(argv)
+    if args.command == "serve":
+        from .api import create_app
+
+        import uvicorn
+
+        uvicorn.run(
+            create_app(args.config, provider_factory=provider_factory),
+            host=args.host,
+            port=args.port,
+            log_level="info",
+        )
+        return
     config = AppConfig.load(args.config)
     database = Database(config.workspace / "x_claw.db")
     database.initialize()
@@ -273,6 +289,7 @@ async def _execute_turn(
     parent_run_id: str | None = None,
     root_run_id: str | None = None,
     task_id: str | None = None,
+    request_id: str | None = None,
 ) -> TurnResult:
     memory_store = memory_store or MemoryStore(sessions.database)
     summary_store = summary_store or SummaryStore(sessions.database)
@@ -284,6 +301,7 @@ async def _execute_turn(
         root_run_id=root_run_id,
         task_id=task_id,
         agent_name=agent_spec.name if agent_spec else None,
+        request_id=request_id,
     )
     recorder = RunRecorder(
         session_id,
@@ -291,6 +309,7 @@ async def _execute_turn(
         sessions,
         runs,
         config.workspace / "logs",
+        request_id=request_id,
     )
     recorder.emit(
         "run.started",
@@ -301,6 +320,7 @@ async def _execute_turn(
             "parent_run_id": parent_run_id,
             "root_run_id": root_run_id or run_id,
             "task_id": task_id,
+            "request_id": request_id,
         },
     )
     tools = _build_tool_registry()
@@ -542,7 +562,10 @@ async def _multi_run(
     supervisor_name: str,
     worker_names: list[str] | None,
     provider_factory=create_provider,
-) -> None:
+    *,
+    request_id: str | None = None,
+    print_output: bool = True,
+) -> TurnResult:
     supervisor_spec = agent_registry.get(supervisor_name)
     workers = worker_names or [
         name
@@ -565,6 +588,7 @@ async def _multi_run(
         provider.name,
         provider.model,
         agent_name=supervisor_spec.name,
+        request_id=request_id,
     )
     recorder = RunRecorder(
         session_id,
@@ -572,6 +596,7 @@ async def _multi_run(
         sessions,
         runs,
         config.workspace / "logs",
+        request_id=request_id,
     )
     recorder.emit(
         "run.started",
@@ -581,8 +606,10 @@ async def _multi_run(
             "agent": supervisor_spec.name,
             "root_run_id": root_run_id,
             "mode": "multi_agent",
+            "request_id": request_id,
         },
     )
+    recorder.record_message(Message(role="user", content=message))
 
     async def run_worker(task) -> AgentTaskResult:
         worker_spec = agent_registry.get(task.assigned_agent)
@@ -608,6 +635,7 @@ async def _multi_run(
             parent_run_id=root_run_id,
             root_run_id=root_run_id,
             task_id=task.id,
+            request_id=request_id,
         )
         return AgentTaskResult(
             task_id=task.id,
@@ -647,11 +675,13 @@ async def _multi_run(
         )
         raise
     recorder.emit("run.completed", {"result": result.answer})
+    recorder.record_message(Message(role="assistant", content=result.answer))
     runs.finish(root_run_id, status="completed")
-    print(result.answer)
-    _print_turn_metadata(
-        TurnResult(result.answer, session_id, root_run_id, recorder.log_path)
-    )
+    turn = TurnResult(result.answer, session_id, root_run_id, recorder.log_path)
+    if print_output:
+        print(result.answer)
+        _print_turn_metadata(turn)
+    return turn
 
 
 def _print_turn_metadata(result: TurnResult) -> None:
