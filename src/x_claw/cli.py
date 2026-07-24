@@ -14,6 +14,7 @@ from .agents import (
     MultiAgentSupervisor,
 )
 from .config import AppConfig
+from .core.budget import BudgetLimits
 from .core.context import ContextWindow
 from .core.models import Message
 from .core.runtime import AgentRuntime
@@ -349,11 +350,25 @@ async def _execute_turn(
             approval_handler=approval_handler,
         ),
     )
+    provider_config = config.providers.get(provider.name)
     runtime = AgentRuntime(
         provider,
         tools,
         max_steps=agent_spec.max_steps if agent_spec else config.max_steps,
         tool_executor=tool_executor,
+        budget_limits=BudgetLimits(
+            max_duration_seconds=config.run_timeout_seconds,
+            max_model_requests=config.max_model_requests_per_run,
+            max_tool_calls=config.max_tool_calls_per_run,
+            max_total_tokens=config.max_total_tokens_per_run,
+            max_estimated_cost_usd=config.max_estimated_cost_usd,
+            input_cost_per_million=(
+                provider_config.input_cost_per_million if provider_config else 0
+            ),
+            output_cost_per_million=(
+                provider_config.output_cost_per_million if provider_config else 0
+            ),
+        ),
     )
     selected_skills = _select_skills(
         config,
@@ -450,13 +465,29 @@ async def _execute_turn(
         skills=selected_skills,
     )
     try:
-        answer, _history = await runtime.run(
-            message,
-            selection.messages,
-            observer=recorder,
-            system_prompt=system_prompt,
-            stream_handler=stream_handler,
+        async with asyncio.timeout(config.run_timeout_seconds):
+            answer, _history = await runtime.run(
+                message,
+                selection.messages,
+                observer=recorder,
+                system_prompt=system_prompt,
+                stream_handler=stream_handler,
+            )
+    except TimeoutError as exc:
+        recorder.emit(
+            "budget.exceeded",
+            {
+                "dimension": "duration_seconds",
+                "limit": config.run_timeout_seconds,
+                "actual": config.run_timeout_seconds,
+            },
         )
+        recorder.emit(
+            "run.failed",
+            {"error": "BudgetExceeded", "message": "Run 超过最大执行时间"},
+        )
+        runs.finish(run_id, status="failed", error="BudgetExceeded: duration_seconds")
+        raise RuntimeError("Run 超过最大执行时间") from exc
     except asyncio.CancelledError:
         recorder.emit(
             "run.cancelled",

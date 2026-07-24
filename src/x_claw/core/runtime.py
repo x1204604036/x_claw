@@ -7,6 +7,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from .budget import BudgetExceeded, BudgetLimits, BudgetTracker
 from .events import NullObserver, RuntimeObserver
 from .models import Message
 from .protocols import LLMProvider
@@ -30,6 +31,7 @@ class AgentRuntime:
         max_steps: int = 10,
         tool_timeout: float = 30.0,
         tool_executor: ToolExecutor | None = None,
+        budget_limits: BudgetLimits | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps 必须大于 0")
@@ -37,6 +39,9 @@ class AgentRuntime:
         self.tools = tools
         self.max_steps = max_steps
         self.tool_timeout = tool_timeout
+        self.budget_limits = budget_limits or BudgetLimits(
+            max_model_requests=max_steps
+        )
         self.tool_executor = tool_executor or ToolExecutor(
             tools,
             ToolPolicy({name: "allow" for name in tools.names()}),
@@ -67,6 +72,17 @@ class AgentRuntime:
         messages.append(user_message)
         observer.emit("query.received", {"query": user_input})
         observer.record_message(user_message)
+        budget = BudgetTracker(self.budget_limits)
+        observer.emit(
+            "budget.prepared",
+            {
+                "max_duration_seconds": self.budget_limits.max_duration_seconds,
+                "max_model_requests": self.budget_limits.max_model_requests,
+                "max_tool_calls": self.budget_limits.max_tool_calls,
+                "max_total_tokens": self.budget_limits.max_total_tokens,
+                "max_estimated_cost_usd": self.budget_limits.max_estimated_cost_usd,
+            },
+        )
 
         for step in range(1, self.max_steps + 1):
             tool_schemas = self.tools.schemas(self.tool_executor.available_tools)
@@ -95,6 +111,7 @@ class AgentRuntime:
                     await stream_handler(delta)
 
             try:
+                budget.before_model()
                 if stream_handler is not None:
                     observer.emit(
                         "model.stream.started",
@@ -107,6 +124,20 @@ class AgentRuntime:
                     tool_schemas,
                     handle_delta if stream_handler is not None else None,
                 )
+                budget.after_model(response.usage)
+                observer.emit("budget.usage", budget.snapshot(), step=step)
+            except BudgetExceeded as exc:
+                observer.emit(
+                    "budget.exceeded",
+                    {
+                        "dimension": exc.dimension,
+                        "limit": exc.limit,
+                        "actual": exc.actual,
+                        **budget.snapshot(),
+                    },
+                    step=step,
+                )
+                raise
             except asyncio.CancelledError:
                 if stream_handler is not None:
                     observer.emit(
@@ -213,6 +244,20 @@ class AgentRuntime:
                 return assistant_message.content or "", messages
 
             for call in assistant_message.tool_calls:
+                try:
+                    budget.before_tool()
+                except BudgetExceeded as exc:
+                    observer.emit(
+                        "budget.exceeded",
+                        {
+                            "dimension": exc.dimension,
+                            "limit": exc.limit,
+                            "actual": exc.actual,
+                            **budget.snapshot(),
+                        },
+                        step=step,
+                    )
+                    raise
                 observer.emit(
                     "tool.started",
                     {"tool_call_id": call.id, "name": call.name, "arguments": call.arguments},

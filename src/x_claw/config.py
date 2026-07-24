@@ -21,6 +21,8 @@ class ProviderConfig:
     max_retries: int = 2
     retry_base_seconds: float = 0.5
     retry_max_seconds: float = 4.0
+    input_cost_per_million: float = 0.0
+    output_cost_per_million: float = 0.0
 
     def __post_init__(self) -> None:
         if self.timeout <= 0:
@@ -29,6 +31,8 @@ class ProviderConfig:
             raise ValueError(f"Provider {self.name} max_retries 不能小于 0")
         if self.retry_base_seconds < 0 or self.retry_max_seconds < 0:
             raise ValueError(f"Provider {self.name} 重试等待时间不能小于 0")
+        if self.input_cost_per_million < 0 or self.output_cost_per_million < 0:
+            raise ValueError(f"Provider {self.name} Token 价格不能小于 0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +70,11 @@ class AppConfig:
     provider_max_concurrency: int = 4
     stream_queue_maxsize: int = 64
     approval_timeout_seconds: float = 300.0
+    run_timeout_seconds: float = 300.0
+    max_model_requests_per_run: int = 10
+    max_tool_calls_per_run: int = 20
+    max_total_tokens_per_run: int = 100_000
+    max_estimated_cost_usd: float = 0.0
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -75,6 +84,14 @@ class AppConfig:
             raise ValueError("stream_queue_maxsize 必须大于 0")
         if self.approval_timeout_seconds <= 0:
             raise ValueError("approval_timeout_seconds 必须大于 0")
+        if self.run_timeout_seconds <= 0:
+            raise ValueError("run_timeout_seconds 必须大于 0")
+        if min(
+            self.max_model_requests_per_run,
+            self.max_tool_calls_per_run,
+            self.max_total_tokens_per_run,
+        ) < 1:
+            raise ValueError("Run 请求、工具和 Token 预算必须大于 0")
         if self.max_worker_concurrency < 1 or self.max_worker_tasks < 1:
             raise ValueError("Worker 并发数和任务数必须大于 0")
         if self.worker_timeout_seconds <= 0:
@@ -159,6 +176,13 @@ class AppConfig:
             approval_timeout_seconds=float(
                 raw.get("approval_timeout_seconds", 300.0)
             ),
+            run_timeout_seconds=float(raw.get("run_timeout_seconds", 300.0)),
+            max_model_requests_per_run=int(
+                raw.get("max_model_requests_per_run", 10)
+            ),
+            max_tool_calls_per_run=int(raw.get("max_tool_calls_per_run", 20)),
+            max_total_tokens_per_run=int(raw.get("max_total_tokens_per_run", 100_000)),
+            max_estimated_cost_usd=float(raw.get("max_estimated_cost_usd", 0.0)),
             providers=providers,
         )
 
@@ -175,6 +199,8 @@ def _default_provider_data() -> dict[str, dict[str, Any]]:
             "max_retries": 2,
             "retry_base_seconds": 0.5,
             "retry_max_seconds": 4.0,
+            "input_cost_per_million": 0.0,
+            "output_cost_per_million": 0.0,
         },
         "openai": {
             "base_url": "https://api.openai.com/v1",
@@ -186,6 +212,8 @@ def _default_provider_data() -> dict[str, dict[str, Any]]:
             "max_retries": 2,
             "retry_base_seconds": 0.5,
             "retry_max_seconds": 4.0,
+            "input_cost_per_million": 0.0,
+            "output_cost_per_million": 0.0,
         },
         "ollama": {
             "base_url": "http://localhost:11434",
@@ -197,6 +225,8 @@ def _default_provider_data() -> dict[str, dict[str, Any]]:
             "max_retries": 2,
             "retry_base_seconds": 0.5,
             "retry_max_seconds": 4.0,
+            "input_cost_per_million": 0.0,
+            "output_cost_per_million": 0.0,
         },
     }
 

@@ -12,6 +12,7 @@ class ConfigTest(unittest.TestCase):
 
         self.assertEqual(config.default_provider, "qwen")
         self.assertEqual(config.stream_queue_maxsize, 64)
+        self.assertEqual(config.max_total_tokens_per_run, 100_000)
         self.assertEqual(config.providers["qwen"].api_key_env, "DASHSCOPE_API_KEY")
         self.assertIn("dashscope.aliyuncs.com", config.providers["qwen"].base_url)
 

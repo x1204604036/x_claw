@@ -188,6 +188,15 @@ class RunStore:
             for event in stream_events
             if event["payload"].get("time_to_first_token_ms") is not None
         ]
+        latest_budget_events = []
+        for current_run_id in run_ids:
+            current = [
+                event
+                for event in self.events(current_run_id)
+                if event["event_type"] == "budget.usage"
+            ]
+            if current:
+                latest_budget_events.append(current[-1])
         run = self.get(run_id)
         return {
             "run_count": len(run_ids),
@@ -245,6 +254,16 @@ class RunStore:
                     for event in stream_events
                 ),
                 3,
+            ),
+            "estimated_cost_usd": round(
+                sum(
+                    float(event["payload"].get("estimated_cost_usd", 0))
+                    for event in latest_budget_events
+                ),
+                8,
+            ),
+            "budget_exceeded": sum(
+                event["event_type"] == "budget.exceeded" for event in events
             ),
             "tool_calls": len(tool_events),
             "tool_duration_ms": round(

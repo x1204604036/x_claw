@@ -62,6 +62,9 @@ _LIVE_EVENT_TYPES = {
     "run.completed",
     "run.cancelled",
     "run.failed",
+    "budget.prepared",
+    "budget.usage",
+    "budget.exceeded",
 }
 
 

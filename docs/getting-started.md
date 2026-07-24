@@ -487,12 +487,23 @@ Qwen / OpenAI-compatible 的 SSE 或 Ollama 的 NDJSON，并将文本增量实�
 provider_max_concurrency = 4
 stream_queue_maxsize = 64
 approval_timeout_seconds = 300
+run_timeout_seconds = 300
+max_model_requests_per_run = 10
+max_tool_calls_per_run = 20
+max_total_tokens_per_run = 100000
+max_estimated_cost_usd = 0
 ```
 
 当模型请求执行 `write_file` 等 `ask` 工具时，页面会弹出参数审批框。选择“允许
 一次”只批准当前 `tool_call_id`；选择“拒绝”或等待超时后，工具不会执行，但
 Agent 会收到结构化失败结果并继续生成回答。审批记录保存在 SQLite 的
 `tool_approvals` 表中，重复审批会返回冲突，不会导致工具重复执行。
+
+每个 Run 同时受到时间、模型请求、工具调用、Token 和预估费用预算约束。费用预算
+默认关闭，因为不同账号和模型的单价不同；需要时在对应 Provider 中配置
+`input_cost_per_million`、`output_cost_per_million`，再设置
+`max_estimated_cost_usd`。超过预算会写入 `budget.exceeded`，Run 安全结束，页面
+Trace 会展示累计 Token、预估费用及超限维度。
 
 Run 日志会记录 `time_to_first_token_ms`、`stream_duration_ms`、
 `chunk_count`、`output_chars` 和取消发生阶段。模型在尚未输出文本前失败时可以

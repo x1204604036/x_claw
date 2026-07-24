@@ -1,0 +1,75 @@
+import unittest
+
+from x_claw.core.budget import BudgetExceeded, BudgetLimits, BudgetTracker
+from x_claw.core.models import Message, ModelResponse, Usage
+from x_claw.core.runtime import AgentRuntime
+from x_claw.providers.fake import FakeProvider
+from x_claw.tools import ToolRegistry
+
+
+class BudgetTrackerTest(unittest.TestCase):
+    def test_counts_tokens_tools_and_estimated_cost(self) -> None:
+        tracker = BudgetTracker(
+            BudgetLimits(
+                max_model_requests=2,
+                max_tool_calls=2,
+                max_total_tokens=100,
+                input_cost_per_million=1,
+                output_cost_per_million=2,
+            )
+        )
+        tracker.before_model()
+        tracker.after_model(Usage(input_tokens=10, output_tokens=5))
+        tracker.before_tool()
+
+        snapshot = tracker.snapshot()
+        self.assertEqual(snapshot["total_tokens"], 15)
+        self.assertEqual(snapshot["tool_calls"], 1)
+        self.assertEqual(snapshot["estimated_cost_usd"], 0.00002)
+
+    def test_rejects_tool_over_budget(self) -> None:
+        tracker = BudgetTracker(BudgetLimits(max_tool_calls=1))
+        tracker.before_tool()
+        with self.assertRaises(BudgetExceeded) as caught:
+            tracker.before_tool()
+        self.assertEqual(caught.exception.dimension, "tool_calls")
+
+
+class RuntimeBudgetTest(unittest.IsolatedAsyncioTestCase):
+    async def test_runtime_stops_when_model_exceeds_token_budget(self) -> None:
+        class Observer:
+            def __init__(self):
+                self.events = []
+
+            def emit(self, event_type, payload, *, step=None):
+                self.events.append((event_type, payload))
+
+            def record_message(self, message, *, step=None):
+                pass
+
+        provider = FakeProvider(
+            [
+                ModelResponse(
+                    Message(role="assistant", content="too many"),
+                    usage=Usage(input_tokens=8, output_tokens=8),
+                )
+            ]
+        )
+        observer = Observer()
+        runtime = AgentRuntime(
+            provider,
+            ToolRegistry(),
+            budget_limits=BudgetLimits(max_total_tokens=10),
+        )
+
+        with self.assertRaises(BudgetExceeded):
+            await runtime.run("hello", observer=observer)
+
+        exceeded = next(
+            payload for event, payload in observer.events if event == "budget.exceeded"
+        )
+        self.assertEqual(exceeded["dimension"], "total_tokens")
+
+
+if __name__ == "__main__":
+    unittest.main()
