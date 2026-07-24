@@ -22,6 +22,8 @@ from .providers import (
 )
 from .storage import (
     AgentTaskStore,
+    ApprovalNotPending,
+    ApprovalStore,
     Database,
     MemoryStore,
     RunStore,
@@ -42,6 +44,9 @@ _LIVE_EVENT_TYPES = {
     "tool.completed",
     "tool.failed",
     "tool.cancelled",
+    "tool.approval.granted",
+    "tool.approval.denied",
+    "approval.required",
     "agent.planning.started",
     "agent.planning.completed",
     "agent.task.created",
@@ -84,6 +89,7 @@ class RuntimeServices:
         self.memories = MemoryStore(self.database)
         self.summaries = SummaryStore(self.database)
         self.tasks = AgentTaskStore(self.database)
+        self.approvals = ApprovalStore(self.database)
         self.agents = AgentRegistry(config.agents.values())
         self._provider_factory = provider_factory
         self._provider_gates: dict[str, asyncio.Semaphore] = {}
@@ -186,6 +192,33 @@ def create_app(
             "pending": services.memories.pending(),
         }
 
+    @app.get("/v1/approvals")
+    async def list_approvals(
+        status: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        return {"approvals": services.approvals.list(status=status, limit=limit)}
+
+    @app.post("/v1/approvals/{approval_id}/approve")
+    async def approve_tool(approval_id: str) -> dict[str, Any]:
+        try:
+            approval = services.approvals.approve(approval_id)
+        except KeyError as exc:
+            raise HTTPException(404, "审批不存在") from exc
+        except ApprovalNotPending as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"approval": approval}
+
+    @app.post("/v1/approvals/{approval_id}/reject")
+    async def reject_tool(approval_id: str) -> dict[str, Any]:
+        try:
+            approval = services.approvals.reject(approval_id)
+        except KeyError as exc:
+            raise HTTPException(404, "审批不存在") from exc
+        except ApprovalNotPending as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"approval": approval}
+
     @app.get("/v1/sessions")
     async def list_sessions(limit: int = 30) -> dict[str, Any]:
         rows = [
@@ -273,6 +306,12 @@ def create_app(
             body.session_id,
             title=body.message[:80],
         )
+        approval_handler = _web_approval_handler(
+            services,
+            config,
+            request_id,
+            event_listener,
+        )
         return await _execute_turn(
             config,
             services.sessions,
@@ -286,6 +325,7 @@ def create_app(
             request_id=request_id,
             stream_handler=stream_handler,
             event_listener=event_listener,
+            approval_handler=approval_handler,
         )
 
     @app.post("/v1/chat")
@@ -362,6 +402,12 @@ def create_app(
                 services.provider,
                 request_id=request_id,
                 print_output=False,
+                web_approval_handler=_web_approval_handler(
+                    services,
+                    config,
+                    request_id,
+                    None,
+                ),
             ),
         )
         try:
@@ -412,6 +458,12 @@ def create_app(
                     print_output=False,
                     stream_handler=handle_delta,
                     event_listener=event_listener,
+                    web_approval_handler=_web_approval_handler(
+                        services,
+                        config,
+                        request_id,
+                        event_listener,
+                    ),
                 ),
             )
             async for event in _relay_stream(
@@ -478,6 +530,43 @@ def _stream_channel(maxsize: int):
             pass
 
     return channel, handle_delta, event_listener
+
+
+def _web_approval_handler(
+    services: RuntimeServices,
+    config: AppConfig,
+    request_id: str,
+    event_listener,
+):
+    async def handle(tool_name, arguments, context) -> bool:
+        approval = services.approvals.create(
+            request_id=request_id,
+            session_id=context.session_id,
+            run_id=context.run_id,
+            tool_call_id=context.tool_call_id,
+            tool_name=tool_name,
+            arguments=arguments,
+            timeout_seconds=config.approval_timeout_seconds,
+        )
+        if event_listener is not None:
+            event_listener(
+                "approval.required",
+                {
+                    "approval_id": approval["id"],
+                    "tool_call_id": context.tool_call_id,
+                    "tool_name": tool_name,
+                    "arguments": arguments,
+                    "expires_at": approval["expires_at"],
+                },
+                None,
+                context.run_id,
+            )
+        return await services.approvals.wait(
+            approval["id"],
+            config.approval_timeout_seconds,
+        )
+
+    return handle
 
 
 async def _relay_stream(

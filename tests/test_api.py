@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from x_claw.api import _relay_stream, _stream_channel, create_app
-from x_claw.core.models import Message, ModelResponse, Usage
+from x_claw.core.models import Message, ModelResponse, ToolCall, Usage
 from x_claw.providers.fake import FakeProvider
 
 
@@ -199,6 +199,73 @@ class WebApiTest(unittest.TestCase):
                 self.assertIn("model.stream.completed", event_names)
                 self.assertIsNotNone(detail["metrics"]["time_to_first_token_ms"])
                 self.assertGreaterEqual(detail["metrics"]["stream_chunks"], 3)
+
+    def test_web_approval_resumes_tool_loop_and_writes_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = write_config(root)
+            provider = FakeProvider(
+                [
+                    ModelResponse(
+                        Message(
+                            role="assistant",
+                            tool_calls=[
+                                ToolCall(
+                                    id="write-1",
+                                    name="write_file",
+                                    arguments={
+                                        "path": "approved.txt",
+                                        "content": "approved content",
+                                    },
+                                )
+                            ],
+                        )
+                    ),
+                    ModelResponse(
+                        Message(role="assistant", content="文件已经写入")
+                    ),
+                ]
+            )
+            app = create_app(
+                config,
+                provider_factory=lambda config, name=None, model=None: provider,
+            )
+            response_box = {}
+
+            with TestClient(app) as client:
+                thread = threading.Thread(
+                    target=lambda: response_box.setdefault(
+                        "response",
+                        client.post(
+                            "/v1/chat/stream",
+                            json={"message": "写入文件"},
+                        ),
+                    )
+                )
+                thread.start()
+                approval = None
+                for _ in range(100):
+                    pending = client.get(
+                        "/v1/approvals?status=pending"
+                    ).json()["approvals"]
+                    if pending:
+                        approval = pending[0]
+                        break
+                    time.sleep(0.01)
+
+                self.assertIsNotNone(approval)
+                decided = client.post(
+                    f"/v1/approvals/{approval['id']}/approve"
+                )
+                self.assertEqual(decided.status_code, 200)
+                thread.join(timeout=3)
+                self.assertFalse(thread.is_alive())
+                self.assertIn('"event": "approval.required"', response_box["response"].text)
+                self.assertIn("文件已经写入", response_box["response"].text)
+                self.assertEqual(
+                    (root / "approved.txt").read_text(encoding="utf-8"),
+                    "approved content",
+                )
 
     def test_cancel_endpoint_propagates_to_running_chat(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

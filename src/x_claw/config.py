@@ -65,6 +65,7 @@ class AppConfig:
     worker_timeout_seconds: float = 180.0
     provider_max_concurrency: int = 4
     stream_queue_maxsize: int = 64
+    approval_timeout_seconds: float = 300.0
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -72,6 +73,8 @@ class AppConfig:
             raise ValueError("provider_max_concurrency 必须大于 0")
         if self.stream_queue_maxsize < 1:
             raise ValueError("stream_queue_maxsize 必须大于 0")
+        if self.approval_timeout_seconds <= 0:
+            raise ValueError("approval_timeout_seconds 必须大于 0")
         if self.max_worker_concurrency < 1 or self.max_worker_tasks < 1:
             raise ValueError("Worker 并发数和任务数必须大于 0")
         if self.worker_timeout_seconds <= 0:
@@ -153,6 +156,9 @@ class AppConfig:
             worker_timeout_seconds=float(raw.get("worker_timeout_seconds", 180.0)),
             provider_max_concurrency=int(raw.get("provider_max_concurrency", 4)),
             stream_queue_maxsize=int(raw.get("stream_queue_maxsize", 64)),
+            approval_timeout_seconds=float(
+                raw.get("approval_timeout_seconds", 300.0)
+            ),
             providers=providers,
         )
 

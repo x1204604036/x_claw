@@ -55,7 +55,14 @@ class ToolExecutor:
         if action == "deny":
             raise ToolPolicyDenied(f"Tool Policy 禁止执行: {call.name}")
         call_context = self.context.for_call(call.id)
+        validate_arguments(call.arguments, tool.input_schema)
+        observer.emit(
+            "tool.arguments.validated",
+            {"tool_call_id": call.id, "name": call.name},
+            step=step,
+        )
         if action == "ask":
+            approval_started_at = time.monotonic()
             observer.emit(
                 "tool.approval.requested",
                 {"tool_call_id": call.id, "name": call.name, "arguments": call.arguments},
@@ -70,18 +77,16 @@ class ToolExecutor:
                 )
             observer.emit(
                 "tool.approval.granted" if approved else "tool.approval.denied",
-                {"tool_call_id": call.id, "name": call.name},
+                {
+                    "tool_call_id": call.id,
+                    "name": call.name,
+                    "wait_duration_ms": _elapsed_ms(approval_started_at),
+                },
                 step=step,
             )
             if not approved:
                 raise ToolApprovalDenied(f"工具执行未获批准: {call.name}")
 
-        validate_arguments(call.arguments, tool.input_schema)
-        observer.emit(
-            "tool.arguments.validated",
-            {"tool_call_id": call.id, "name": call.name},
-            step=step,
-        )
         started_at = time.monotonic()
         observer.emit(
             "tool.execution.started",
@@ -164,4 +169,3 @@ def _write_artifact(root: Path, run_id: str, call_id: str, content: str) -> Path
 
 def _elapsed_ms(started_at: float) -> float:
     return round((time.monotonic() - started_at) * 1000, 3)
-

@@ -440,6 +440,7 @@ x-claw serve --host 127.0.0.1 --port 8000
 - 运行中停止，以及取消向模型请求和 Worker 传播；
 - 实时展示模型生成、工具执行、Worker 进度和 Supervisor 汇总状态；
 - 展示首字耗时、输出字符数和流式分块数量；
+- 在页面审核 `ask` 权限工具，并从暂停位置继续 Agent Loop；
 - 查看工具、长期记忆、Run 指标和事件时间线；
 - 移动端侧边栏和安全的消息文本渲染。
 
@@ -458,6 +459,9 @@ GET    /v1/runs/{run_id}
 GET    /v1/agents
 GET    /v1/tools
 GET    /v1/memories
+GET    /v1/approvals
+POST   /v1/approvals/{approval_id}/approve
+POST   /v1/approvals/{approval_id}/reject
 ```
 
 非流式调用示例：
@@ -482,7 +486,13 @@ Qwen / OpenAI-compatible 的 SSE 或 Ollama 的 NDJSON，并将文本增量实�
 ```toml
 provider_max_concurrency = 4
 stream_queue_maxsize = 64
+approval_timeout_seconds = 300
 ```
+
+当模型请求执行 `write_file` 等 `ask` 工具时，页面会弹出参数审批框。选择“允许
+一次”只批准当前 `tool_call_id`；选择“拒绝”或等待超时后，工具不会执行，但
+Agent 会收到结构化失败结果并继续生成回答。审批记录保存在 SQLite 的
+`tool_approvals` 表中，重复审批会返回冲突，不会导致工具重复执行。
 
 Run 日志会记录 `time_to_first_token_ms`、`stream_duration_ms`、
 `chunk_count`、`output_chars` 和取消发生阶段。模型在尚未输出文本前失败时可以

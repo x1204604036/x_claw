@@ -574,6 +574,7 @@ async def _multi_run(
     print_output: bool = True,
     stream_handler=None,
     event_listener=None,
+    web_approval_handler: ApprovalHandler | None = None,
 ) -> TurnResult:
     supervisor_spec = agent_registry.get(supervisor_name)
     workers = worker_names or [
@@ -647,6 +648,7 @@ async def _multi_run(
             task_id=task.id,
             request_id=request_id,
             event_listener=event_listener,
+            approval_handler=web_approval_handler,
         )
         return AgentTaskResult(
             task_id=task.id,
