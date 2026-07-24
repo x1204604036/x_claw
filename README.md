@@ -6,7 +6,7 @@
 
 ## 当前进度
 
-目前已经完成可运行的核心链路：Qwen（默认）、OpenAI-compatible、Ollama 三种模型连接与真实流式输出，统一 Provider 错误与指数退避重试、带时间/Token/工具/费用预算的 Agent Loop、SQLite Session/Run 持久化、交互式多轮对话、上下文窗口裁剪、Session 摘要、需人工批准的长期 Memory、按需加载的 `SKILL.md` 系统、带权限策略和 Web 人工审批的 Tool Executor、安全文件工具、Supervisor / Worker 多 Agent 并行调度、FastAPI 服务与 Web 对话工作台、持久化流事件与断线游标恢复、有限队列背压、请求取消和 Provider 并发限制、首字耗时等 Run 指标、实时执行状态，以及按 Query 记录的 JSONL 结构化日志。
+目前已经完成可运行的核心链路：Qwen（默认）、OpenAI-compatible、Ollama 三种模型连接与真实流式输出，统一 Provider 错误与指数退避重试、带时间/Token/工具/费用预算的 Agent Loop、SQLite Session/Run 持久化、交互式多轮对话、上下文窗口裁剪、Session 摘要、需人工批准且支持关键词/向量/重要性/时间混合检索的长期 Memory、按需加载的 `SKILL.md` 系统、带权限策略和 Web 人工审批的 Tool Executor、安全文件工具、Supervisor / Worker 多 Agent 并行调度、FastAPI 服务与 Web 对话工作台、持久化流事件与断线游标恢复、有限队列背压、请求取消和 Provider 并发限制、首字耗时等 Run 指标、实时执行状态，以及按 Query 记录的 JSONL 结构化日志。
 
 启动、切换 Provider、继续会话和查看执行轨迹的方法见 [当前实现与启动方式](docs/getting-started.md)。
 
@@ -35,7 +35,7 @@ OpenClaw 对本项目的主要启发是：Agent Runtime 负责循环与工具装
 - FastAPI：暴露会话、Agent 和运行记录接口；
 - Typer + Rich：构建易演示的 CLI；
 - SQLite：MVP 的会话、消息、记忆和运行记录存储；
-- sqlite-vec 或 Qdrant：第二阶段加入向量检索；
+- SQLite + 本地特征哈希向量：默认零外部依赖的混合检索；
 - Pytest：单元、集成和端到端测试；
 - OpenTelemetry（后期）：Trace、Span 和指标导出。
 
@@ -318,7 +318,7 @@ Tool Executor 负责参数校验、权限判断、超时、重试、并发控制
 3. 每轮结束后，让模型从对话中抽取候选记忆；
 4. 用规则过滤 API Key、密码等敏感信息；
 5. 为候选记忆保存 `kind`、`content`、`source`、`importance`、`created_at`；
-6. 第二阶段才加入 Embedding 和 Top-K 混合检索；
+6. 使用本地 Embedding 和 Top-K 混合检索；
 7. 召回结果必须携带来源，避免 Agent 把旧记忆当成当前事实。
 
 长期记忆写入最好不是全自动。支持 `auto`、`confirm`、`off` 三种模式，并提供：

@@ -43,6 +43,14 @@ class AppConfig:
     max_context_tokens: int = 12000
     summary_max_chars: int = 4000
     memory_search_limit: int = 5
+    memory_keyword_weight: float = 0.35
+    memory_vector_weight: float = 0.35
+    memory_importance_weight: float = 0.20
+    memory_recency_weight: float = 0.10
+    memory_recency_half_life_days: float = 30.0
+    memory_min_score: float = 0.20
+    memory_min_relevance: float = 0.15
+    memory_embedding_dimensions: int = 256
     skill_directories: tuple[Path, ...] = (Path("workspace/skills"),)
     max_selected_skills: int = 3
     workspace: Path = Path("workspace")
@@ -86,6 +94,22 @@ class AppConfig:
             raise ValueError("approval_timeout_seconds 必须大于 0")
         if self.run_timeout_seconds <= 0:
             raise ValueError("run_timeout_seconds 必须大于 0")
+        memory_weights = (
+            self.memory_keyword_weight,
+            self.memory_vector_weight,
+            self.memory_importance_weight,
+            self.memory_recency_weight,
+        )
+        if any(weight < 0 for weight in memory_weights) or sum(memory_weights) <= 0:
+            raise ValueError("Memory 检索权重必须非负且总和大于 0")
+        if self.memory_recency_half_life_days <= 0:
+            raise ValueError("memory_recency_half_life_days 必须大于 0")
+        if self.memory_embedding_dimensions < 32:
+            raise ValueError("memory_embedding_dimensions 不能小于 32")
+        if not 0 <= self.memory_min_score <= 1:
+            raise ValueError("memory_min_score 必须在 0 到 1 之间")
+        if not 0 <= self.memory_min_relevance <= 1:
+            raise ValueError("memory_min_relevance 必须在 0 到 1 之间")
         if min(
             self.max_model_requests_per_run,
             self.max_tool_calls_per_run,
@@ -151,6 +175,20 @@ class AppConfig:
             max_context_tokens=int(raw.get("max_context_tokens", 12000)),
             summary_max_chars=int(raw.get("summary_max_chars", 4000)),
             memory_search_limit=int(raw.get("memory_search_limit", 5)),
+            memory_keyword_weight=float(raw.get("memory_keyword_weight", 0.35)),
+            memory_vector_weight=float(raw.get("memory_vector_weight", 0.35)),
+            memory_importance_weight=float(
+                raw.get("memory_importance_weight", 0.20)
+            ),
+            memory_recency_weight=float(raw.get("memory_recency_weight", 0.10)),
+            memory_recency_half_life_days=float(
+                raw.get("memory_recency_half_life_days", 30.0)
+            ),
+            memory_min_score=float(raw.get("memory_min_score", 0.20)),
+            memory_min_relevance=float(raw.get("memory_min_relevance", 0.15)),
+            memory_embedding_dimensions=int(
+                raw.get("memory_embedding_dimensions", 256)
+            ),
             skill_directories=skill_directories,
             max_selected_skills=int(raw.get("max_selected_skills", 3)),
             workspace=_resolve_from(

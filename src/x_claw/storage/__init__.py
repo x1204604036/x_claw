@@ -1,6 +1,6 @@
 from .approvals import ApprovalNotPending, ApprovalStore
 from .database import Database
-from .memories import MemorySearchResult, MemoryStore
+from .memories import MemorySearchResult, MemoryStore, create_memory_store
 from .runs import RunStore
 from .sessions import SessionStore
 from .summaries import SummaryStore
@@ -12,6 +12,7 @@ __all__ = [
     "ApprovalStore",
     "MemorySearchResult",
     "MemoryStore",
+    "create_memory_store",
     "RunStore",
     "SessionStore",
     "SummaryStore",

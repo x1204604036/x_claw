@@ -29,6 +29,7 @@ from .storage import (
     RunStore,
     SessionStore,
     SummaryStore,
+    create_memory_store,
 )
 from .tools import ToolPolicy
 
@@ -89,7 +90,7 @@ class RuntimeServices:
         self.database.initialize()
         self.sessions = SessionStore(self.database)
         self.runs = RunStore(self.database)
-        self.memories = MemoryStore(self.database)
+        self.memories = create_memory_store(config, self.database)
         self.summaries = SummaryStore(self.database)
         self.tasks = AgentTaskStore(self.database)
         self.approvals = ApprovalStore(self.database)
@@ -193,6 +194,31 @@ def create_app(
         return {
             "memories": services.memories.list(),
             "pending": services.memories.pending(),
+            "search_profile": services.memories.search_profile(),
+        }
+
+    @app.get("/v1/memories/search")
+    async def search_memories(q: str, limit: int = 5) -> dict[str, Any]:
+        results = services.memories.search(q, limit=max(1, min(limit, 50)))
+        return {
+            "query": q,
+            "search_profile": services.memories.search_profile(),
+            "results": [
+                {
+                    "id": item.id,
+                    "kind": item.kind,
+                    "content": item.content,
+                    "importance": item.importance,
+                    "score": item.score,
+                    "keyword_score": item.keyword_score,
+                    "vector_score": item.vector_score,
+                    "importance_score": item.importance_score,
+                    "recency_score": item.recency_score,
+                    "source_session_id": item.source_session_id,
+                    "source_run_id": item.source_run_id,
+                }
+                for item in results
+            ],
         }
 
     @app.get("/v1/approvals")

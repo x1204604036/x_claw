@@ -19,6 +19,8 @@ class Database:
             _ensure_column(connection, "runs", "task_id", "TEXT")
             _ensure_column(connection, "runs", "agent_name", "TEXT")
             _ensure_column(connection, "runs", "request_id", "TEXT")
+            _ensure_column(connection, "memories", "embedding_json", "TEXT")
+            _ensure_column(connection, "memories", "embedding_model", "TEXT")
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_run_id)"
             )
@@ -170,6 +172,8 @@ CREATE TABLE IF NOT EXISTS memories (
     source_message_id INTEGER REFERENCES messages(id),
     created_at TEXT NOT NULL,
     last_used_at TEXT,
+    embedding_json TEXT,
+    embedding_model TEXT,
     deleted_at TEXT
 );
 

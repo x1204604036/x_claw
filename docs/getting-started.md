@@ -141,7 +141,25 @@ x-claw memory forget <memory-id>
 
 ```toml
 memory_search_limit = 5
+memory_keyword_weight = 0.35
+memory_vector_weight = 0.35
+memory_importance_weight = 0.20
+memory_recency_weight = 0.10
+memory_recency_half_life_days = 30
+memory_min_score = 0.20
+memory_min_relevance = 0.15
+memory_embedding_dimensions = 256
 ```
+
+正式记忆在批准时生成并持久化 `feature-hash-v1` 本地向量；旧数据库中的记忆会
+在第一次搜索时自动补齐。该实现不下载模型、不访问网络，适合默认本地运行，也
+可以在以后通过相同边界替换成专用 Embedding Provider。
+
+最终分数由关键词相关度、向量余弦相似度、重要性和指数时间衰减加权得到。搜索
+结果和 `memory.search.completed` 日志会分别展示四项子分数，便于解释为什么某
+条记忆被召回。`last_used_at` 会刷新时间信号，经常被使用的有效记忆不会过快
+衰减。重要性和新鲜度只负责重排已经相关的候选项；低于
+`memory_min_relevance` 的无关记忆不会仅凭“重要且新”被注入上下文。
 
 记忆带有原始 `session_id`、`run_id` 和消息来源。包含密码、密钥、API Key、Access Token、身份证或银行卡等敏感表述时，规则提取器不会生成候选项。
 
@@ -459,6 +477,7 @@ GET    /v1/runs/{run_id}
 GET    /v1/agents
 GET    /v1/tools
 GET    /v1/memories
+GET    /v1/memories/search?q={query}&limit=5
 GET    /v1/approvals
 GET    /v1/requests/{request_id}/events?after_id={cursor}
 POST   /v1/approvals/{approval_id}/approve

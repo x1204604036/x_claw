@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from x_claw.cli import _execute_turn
@@ -154,6 +155,115 @@ class MemoryLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("summary.injected", event_types)
 
 
+class HybridMemorySearchTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.database = Database(Path(self.temporary.name) / "x_claw.db")
+        self.database.initialize()
+        self.sessions = SessionStore(self.database)
+        self.runs = RunStore(self.database)
+        self.session_id = self.sessions.ensure("memory-ranking")
+        self.run_id = self.runs.start(self.session_id, "fake", "fake")
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def add(self, store: MemoryStore, content: str, importance: float) -> dict:
+        candidate = store.add_candidate(
+            session_id=self.session_id,
+            run_id=self.run_id,
+            source_message_id=None,
+            kind="preference",
+            content=content,
+            importance=importance,
+        )
+        return store.approve(candidate["id"])
+
+    def test_embedding_is_persisted_and_scores_are_explainable(self) -> None:
+        store = MemoryStore(self.database)
+        memory = self.add(store, "用户偏好使用 Python 开发 Agent", 0.8)
+
+        with self.database.connect() as connection:
+            stored = dict(
+                connection.execute(
+                    "SELECT * FROM memories WHERE id = ?",
+                    (memory["id"],),
+                ).fetchone()
+            )
+        self.assertIn("feature-hash-v1", stored["embedding_model"])
+        self.assertTrue(stored["embedding_json"])
+        result = store.search("推荐 Python Agent 开发语言")[0]
+        expected = (
+            0.35 * result.keyword_score
+            + 0.35 * result.vector_score
+            + 0.20 * result.importance_score
+            + 0.10 * result.recency_score
+        )
+        self.assertAlmostEqual(result.score, expected, places=3)
+        self.assertGreater(result.vector_score, 0)
+        with self.database.connect() as connection:
+            connection.execute(
+                """
+                UPDATE memories
+                SET embedding_json = NULL, embedding_model = NULL
+                WHERE id = ?
+                """,
+                (memory["id"],),
+            )
+        store.search("Python")
+        with self.database.connect() as connection:
+            backfilled = connection.execute(
+                "SELECT embedding_model FROM memories WHERE id = ?",
+                (memory["id"],),
+            ).fetchone()
+        self.assertIn("feature-hash-v1", backfilled["embedding_model"])
+
+    def test_relevance_beats_unrelated_high_importance_memory(self) -> None:
+        store = MemoryStore(self.database)
+        relevant = self.add(store, "用户使用 Python 编写 Agent", 0.3)
+        self.add(store, "用户喜欢周末烘焙面包", 1.0)
+
+        results = store.search("Python Agent 开发", limit=2)
+        self.assertEqual(results[0].id, relevant["id"])
+        self.assertEqual(len(results), 1)
+
+    def test_importance_can_break_relevance_tie(self) -> None:
+        store = MemoryStore(
+            self.database,
+            keyword_weight=0,
+            vector_weight=0,
+            importance_weight=1,
+            recency_weight=0,
+            min_score=0,
+        )
+        self.add(store, "用户偏好 Python 项目甲", 0.2)
+        high = self.add(store, "用户偏好 Python 项目乙", 0.9)
+
+        self.assertEqual(store.search("Python", limit=2)[0].id, high["id"])
+
+    def test_recency_decay_prefers_recent_memory(self) -> None:
+        store = MemoryStore(
+            self.database,
+            keyword_weight=0,
+            vector_weight=0,
+            importance_weight=0,
+            recency_weight=1,
+            recency_half_life_days=30,
+            min_score=0,
+        )
+        old = self.add(store, "用户偏好 Python 旧项目", 0.8)
+        recent = self.add(store, "用户偏好 Python 新项目", 0.8)
+        old_time = (datetime.now(timezone.utc) - timedelta(days=120)).isoformat()
+        with self.database.connect() as connection:
+            connection.execute(
+                "UPDATE memories SET created_at = ? WHERE id = ?",
+                (old_time, old["id"]),
+            )
+
+        results = store.search("Python", limit=2)
+        self.assertEqual(results[0].id, recent["id"])
+        self.assertGreater(results[0].recency_score, results[1].recency_score)
+
+
 if __name__ == "__main__":
     unittest.main()
-

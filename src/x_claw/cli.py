@@ -33,6 +33,7 @@ from .storage import (
     RunStore,
     SessionStore,
     SummaryStore,
+    create_memory_store,
 )
 from .tools import (
     ApprovalHandler,
@@ -156,7 +157,7 @@ def main(argv: list[str] | None = None, *, provider_factory=create_provider) -> 
     database.initialize()
     sessions = SessionStore(database)
     runs = RunStore(database)
-    memories = MemoryStore(database)
+    memories = create_memory_store(config, database)
     summaries = SummaryStore(database)
     agent_registry = AgentRegistry(config.agents.values())
     agent_tasks = AgentTaskStore(database)
@@ -294,7 +295,7 @@ async def _execute_turn(
     stream_handler=None,
     event_listener=None,
 ) -> TurnResult:
-    memory_store = memory_store or MemoryStore(sessions.database)
+    memory_store = memory_store or create_memory_store(config, sessions.database)
     summary_store = summary_store or SummaryStore(sessions.database)
     run_id = runs.start(
         session_id,
@@ -427,6 +428,7 @@ async def _execute_turn(
             "query": message,
             "limit": config.memory_search_limit,
             "enabled": memory_enabled,
+            **memory_store.search_profile(),
         },
     )
     if memory_enabled:
@@ -444,6 +446,10 @@ async def _execute_turn(
                     "kind": item.kind,
                     "content": item.content,
                     "score": item.score,
+                    "keyword_score": item.keyword_score,
+                    "vector_score": item.vector_score,
+                    "importance_score": item.importance_score,
+                    "recency_score": item.recency_score,
                     "source_session_id": item.source_session_id,
                     "source_run_id": item.source_run_id,
                 }
@@ -864,6 +870,10 @@ def _memory_command(config: AppConfig, memories: MemoryStore, args) -> None:
                     "content": item.content,
                     "importance": item.importance,
                     "score": item.score,
+                    "keyword_score": item.keyword_score,
+                    "vector_score": item.vector_score,
+                    "importance_score": item.importance_score,
+                    "recency_score": item.recency_score,
                     "source_session_id": item.source_session_id,
                     "source_run_id": item.source_run_id,
                 }
