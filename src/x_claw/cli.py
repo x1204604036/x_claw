@@ -291,6 +291,7 @@ async def _execute_turn(
     task_id: str | None = None,
     request_id: str | None = None,
     stream_handler=None,
+    event_listener=None,
 ) -> TurnResult:
     memory_store = memory_store or MemoryStore(sessions.database)
     summary_store = summary_store or SummaryStore(sessions.database)
@@ -311,6 +312,7 @@ async def _execute_turn(
         runs,
         config.workspace / "logs",
         request_id=request_id,
+        event_listener=event_listener,
     )
     recorder.emit(
         "run.started",
@@ -456,7 +458,10 @@ async def _execute_turn(
             stream_handler=stream_handler,
         )
     except asyncio.CancelledError:
-        recorder.emit("run.cancelled", {"reason": "parent_cancelled"})
+        recorder.emit(
+            "run.cancelled",
+            {"reason": "parent_cancelled", "cancelled_at": "agent_runtime"},
+        )
         runs.finish(run_id, status="cancelled", error="parent_cancelled")
         raise
     except Exception as exc:
@@ -568,6 +573,7 @@ async def _multi_run(
     request_id: str | None = None,
     print_output: bool = True,
     stream_handler=None,
+    event_listener=None,
 ) -> TurnResult:
     supervisor_spec = agent_registry.get(supervisor_name)
     workers = worker_names or [
@@ -600,6 +606,7 @@ async def _multi_run(
         runs,
         config.workspace / "logs",
         request_id=request_id,
+        event_listener=event_listener,
     )
     recorder.emit(
         "run.started",
@@ -639,6 +646,7 @@ async def _multi_run(
             root_run_id=root_run_id,
             task_id=task.id,
             request_id=request_id,
+            event_listener=event_listener,
         )
         return AgentTaskResult(
             task_id=task.id,
@@ -664,7 +672,10 @@ async def _multi_run(
     try:
         result = await supervisor.run(message)
     except asyncio.CancelledError:
-        recorder.emit("run.cancelled", {"reason": "user_cancelled"})
+        recorder.emit(
+            "run.cancelled",
+            {"reason": "user_cancelled", "cancelled_at": "multi_agent_runtime"},
+        )
         runs.finish(root_run_id, status="cancelled", error="user_cancelled")
         raise
     except Exception as exc:

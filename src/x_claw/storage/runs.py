@@ -177,6 +177,17 @@ class RunStore:
                 "agent.synthesis.failed",
             }
         ]
+        stream_events = [
+            event
+            for event in events
+            if event["event_type"]
+            in {"model.stream.completed", "agent.synthesis.stream.completed"}
+        ]
+        first_token_values = [
+            float(event["payload"]["time_to_first_token_ms"])
+            for event in stream_events
+            if event["payload"].get("time_to_first_token_ms") is not None
+        ]
         run = self.get(run_id)
         return {
             "run_count": len(run_ids),
@@ -211,6 +222,27 @@ class RunStore:
                 sum(
                     float(event["payload"].get("queue_wait_ms", 0))
                     for event in model_events
+                ),
+                3,
+            ),
+            "stream_requests": len(stream_events),
+            "stream_chunks": sum(
+                int(event["payload"].get("chunk_count", 0))
+                for event in stream_events
+            ),
+            "stream_output_chars": sum(
+                int(event["payload"].get("output_chars", 0))
+                for event in stream_events
+            ),
+            "time_to_first_token_ms": (
+                round(sum(first_token_values) / len(first_token_values), 3)
+                if first_token_values
+                else None
+            ),
+            "stream_duration_ms": round(
+                sum(
+                    float(event["payload"].get("stream_duration_ms", 0))
+                    for event in stream_events
                 ),
                 3,
             ),

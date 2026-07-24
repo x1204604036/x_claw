@@ -11,6 +11,7 @@ class ConfigTest(unittest.TestCase):
             config = AppConfig.load("a-file-that-does-not-exist.toml")
 
         self.assertEqual(config.default_provider, "qwen")
+        self.assertEqual(config.stream_queue_maxsize, 64)
         self.assertEqual(config.providers["qwen"].api_key_env, "DASHSCOPE_API_KEY")
         self.assertIn("dashscope.aliyuncs.com", config.providers["qwen"].base_url)
 
@@ -20,7 +21,10 @@ class ConfigTest(unittest.TestCase):
 
         self.assertEqual(config.default_provider, "ollama")
 
+    def test_stream_queue_must_be_positive(self) -> None:
+        with self.assertRaisesRegex(ValueError, "stream_queue_maxsize"):
+            AppConfig(stream_queue_maxsize=0)
+
 
 if __name__ == "__main__":
     unittest.main()
-

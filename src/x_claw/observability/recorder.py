@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from ..core.models import Message
@@ -9,6 +10,8 @@ from ..storage.runs import RunStore
 from ..storage.sessions import SessionStore
 from ..storage.time import utc_now
 from .jsonl import JsonlLogger
+
+EventListener = Callable[[str, dict[str, Any], int | None, str], None]
 
 
 class RunRecorder:
@@ -20,12 +23,14 @@ class RunRecorder:
         run_store: RunStore,
         log_dir: Path,
         request_id: str | None = None,
+        event_listener: EventListener | None = None,
     ) -> None:
         self.session_id = session_id
         self.run_id = run_id
         self.session_store = session_store
         self.run_store = run_store
         self.request_id = request_id
+        self.event_listener = event_listener
         day = datetime.now().astimezone().date().isoformat()
         self.log_path = log_dir / f"x_claw_{day}.jsonl"
         self.logger = JsonlLogger(self.log_path)
@@ -60,6 +65,12 @@ class RunRecorder:
                 "payload": safe_payload,
             }
         )
+        if self.event_listener is not None:
+            try:
+                self.event_listener(event_type, safe_payload, step, self.run_id)
+            except Exception:
+                # Live UI updates must never make the persisted run fail.
+                pass
 
     def record_message(self, message: Message, *, step: int | None = None) -> None:
         self.session_store.append_message(

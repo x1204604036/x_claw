@@ -438,6 +438,8 @@ x-claw serve --host 127.0.0.1 --port 8000
 - 选择 Agent、创建和继续 SQLite Session；
 - Qwen / OpenAI-compatible / Ollama 的真实 SSE 流式对话；
 - 运行中停止，以及取消向模型请求和 Worker 传播；
+- 实时展示模型生成、工具执行、Worker 进度和 Supervisor 汇总状态；
+- 展示首字耗时、输出字符数和流式分块数量；
 - 查看工具、长期记忆、Run 指标和事件时间线；
 - 移动端侧边栏和安全的消息文本渲染。
 
@@ -470,16 +472,47 @@ curl -X POST http://127.0.0.1:8000/v1/chat \
 记录及 JSONL 日志。页面点击停止时会调用取消接口，取消会传播到正在等待或执行
 的模型流和 Worker。流式输出不是把完整答案切成一块返回：Provider 会直接消费
 Qwen / OpenAI-compatible 的 SSE 或 Ollama 的 NDJSON，并将文本增量实时传给
-页面。`provider_max_concurrency` 控制同类 Provider 的并发请求数：
+页面。模型、工具及多 Agent 状态以 `run_event` SSE 事件发送；聊天文本仍使用
+`chunk` 事件。流式队列具有容量上限，页面消费较慢时会向模型读取链路施加背压。
+浏览器断开连接后，服务端会取消对应模型请求及 Worker。
+
+`provider_max_concurrency` 控制同类 Provider 的并发请求数，
+`stream_queue_maxsize` 控制每个页面请求最多缓存多少个待消费事件：
 
 ```toml
 provider_max_concurrency = 4
+stream_queue_maxsize = 64
 ```
+
+Run 日志会记录 `time_to_first_token_ms`、`stream_duration_ms`、
+`chunk_count`、`output_chars` 和取消发生阶段。模型在尚未输出文本前失败时可以
+安全重试；已经输出部分内容后失败则保留页面内容并显示错误，不自动重试。
+
+### 可选的真实模型 E2E 测试
+
+日常测试不会访问真实模型。验证默认 Qwen：
+
+```bash
+X_CLAW_RUN_LIVE_TESTS=1 \
+X_CLAW_LIVE_PROVIDER=qwen \
+python -m unittest discover -s tests -p "test_live_providers.py" -v
+```
+
+需要先设置 `DASHSCOPE_API_KEY`。验证本机 Ollama：
+
+```bash
+X_CLAW_RUN_LIVE_TESTS=1 \
+X_CLAW_LIVE_PROVIDER=ollama \
+python -m unittest discover -s tests -p "test_live_providers.py" -v
+```
+
+Ollama 测试使用 `config.toml` 中配置的模型，并验证真实分块、完整响应、Token
+用量和第二轮上下文。
 
 本地服务默认只监听 `127.0.0.1`。如果改为 `0.0.0.0` 暴露给局域网，应先增加
 身份认证和来源限制。
 
 ## 下一阶段
 
-下一阶段建议增加显式开关控制的真实模型 E2E 测试，以及断线重连与流式背压。
-真实模型测试默认关闭，避免日常测试消耗 Token。
+下一阶段建议实现断线后的会话级续传、持久化事件游标，以及 WebSocket 双向工具
+审批。当前断线会安全取消后台任务，不会自动恢复未完成的生成。

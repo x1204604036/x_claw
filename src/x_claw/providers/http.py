@@ -70,6 +70,22 @@ async def stream_json(
                         ) from exc
                     if isinstance(item, dict):
                         yield item
+    except httpx.ConnectTimeout as exc:
+        raise ProviderTimeoutError(
+            f"连接模型服务超时: {exc}", retryable=True
+        ) from exc
+    except httpx.ReadTimeout as exc:
+        raise ProviderTimeoutError(
+            f"读取模型流超时: {exc}", retryable=True
+        ) from exc
+    except httpx.WriteTimeout as exc:
+        raise ProviderTimeoutError(
+            f"发送模型请求超时: {exc}", retryable=True
+        ) from exc
+    except httpx.PoolTimeout as exc:
+        raise ProviderTimeoutError(
+            f"等待模型连接池超时: {exc}", retryable=True
+        ) from exc
     except httpx.TimeoutException as exc:
         raise ProviderTimeoutError(
             f"模型服务请求超时: {exc}", retryable=True

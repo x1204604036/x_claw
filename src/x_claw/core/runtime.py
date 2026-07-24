@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
 import time
@@ -82,9 +83,12 @@ class AgentRuntime:
             model_started_at = time.monotonic()
             chunk_count = 0
             streamed_chars = 0
+            first_chunk_at: float | None = None
 
             async def handle_delta(delta: str) -> None:
-                nonlocal chunk_count, streamed_chars
+                nonlocal chunk_count, streamed_chars, first_chunk_at
+                if first_chunk_at is None:
+                    first_chunk_at = time.monotonic()
                 chunk_count += 1
                 streamed_chars += len(delta)
                 if stream_handler is not None:
@@ -103,6 +107,23 @@ class AgentRuntime:
                     tool_schemas,
                     handle_delta if stream_handler is not None else None,
                 )
+            except asyncio.CancelledError:
+                if stream_handler is not None:
+                    observer.emit(
+                        "model.stream.cancelled",
+                        {
+                            "cancelled_at": "model_stream",
+                            "chunk_count": chunk_count,
+                            "output_chars": streamed_chars,
+                            "time_to_first_token_ms": _first_token_ms(
+                                model_started_at,
+                                first_chunk_at,
+                            ),
+                            "stream_duration_ms": _elapsed_ms(model_started_at),
+                        },
+                        step=step,
+                    )
+                raise
             except Exception as exc:
                 failure = {
                     "error": type(exc).__name__,
@@ -127,6 +148,22 @@ class AgentRuntime:
                     failure,
                     step=step,
                 )
+                if stream_handler is not None:
+                    observer.emit(
+                        "model.stream.failed",
+                        {
+                            "error": type(exc).__name__,
+                            "message": str(exc),
+                            "chunk_count": chunk_count,
+                            "output_chars": streamed_chars,
+                            "time_to_first_token_ms": _first_token_ms(
+                                model_started_at,
+                                first_chunk_at,
+                            ),
+                            "stream_duration_ms": _elapsed_ms(model_started_at),
+                        },
+                        step=step,
+                    )
                 raise
             if stream_handler is not None:
                 observer.emit(
@@ -134,7 +171,11 @@ class AgentRuntime:
                     {
                         "chunk_count": chunk_count,
                         "output_chars": streamed_chars,
-                        "duration_ms": _elapsed_ms(model_started_at),
+                        "time_to_first_token_ms": _first_token_ms(
+                            model_started_at,
+                            first_chunk_at,
+                        ),
+                        "stream_duration_ms": _elapsed_ms(model_started_at),
                     },
                     step=step,
                 )
@@ -195,6 +236,18 @@ class AgentRuntime:
                         },
                         step=step,
                     )
+                except asyncio.CancelledError:
+                    observer.emit(
+                        "tool.cancelled",
+                        {
+                            "tool_call_id": call.id,
+                            "name": call.name,
+                            "cancelled_at": "tool_execution",
+                            "duration_ms": _elapsed_ms(tool_started_at),
+                        },
+                        step=step,
+                    )
+                    raise
                 except Exception as exc:
                     payload = {
                         "ok": False,
@@ -236,3 +289,9 @@ class AgentRuntime:
 
 def _elapsed_ms(started_at: float) -> float:
     return round((time.monotonic() - started_at) * 1000, 3)
+
+
+def _first_token_ms(started_at: float, first_chunk_at: float | None) -> float | None:
+    if first_chunk_at is None:
+        return None
+    return round((first_chunk_at - started_at) * 1000, 3)

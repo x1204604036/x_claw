@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from x_claw.api import create_app
+from x_claw.api import _relay_stream, _stream_channel, create_app
 from x_claw.core.models import Message, ModelResponse, Usage
 from x_claw.providers.fake import FakeProvider
 
@@ -160,6 +160,8 @@ class WebApiTest(unittest.TestCase):
                 self.assertEqual(len(detail["children"]), 2)
                 self.assertEqual(len(detail["tasks"]), 2)
                 self.assertEqual(detail["metrics"]["model_requests"], 4)
+                self.assertEqual(detail["metrics"]["stream_requests"], 1)
+                self.assertGreater(detail["metrics"]["stream_chunks"], 0)
                 request_ids = {
                     detail["run"]["request_id"],
                     *(child["request_id"] for child in detail["children"]),
@@ -185,6 +187,7 @@ class WebApiTest(unittest.TestCase):
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertGreaterEqual(response.text.count('"type": "chunk"'), 3)
+                self.assertIn('"type": "run_event"', response.text)
                 self.assertNotIn(
                     '"type": "chunk", "content": "abcdefghij"',
                     response.text,
@@ -194,6 +197,8 @@ class WebApiTest(unittest.TestCase):
                 event_names = [item["event_type"] for item in detail["events"]]
                 self.assertIn("model.stream.started", event_names)
                 self.assertIn("model.stream.completed", event_names)
+                self.assertIsNotNone(detail["metrics"]["time_to_first_token_ms"])
+                self.assertGreaterEqual(detail["metrics"]["stream_chunks"], 3)
 
     def test_cancel_endpoint_propagates_to_running_chat(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -233,6 +238,55 @@ class WebApiTest(unittest.TestCase):
                 thread.join(timeout=3)
                 self.assertFalse(thread.is_alive())
                 self.assertEqual(response_box["response"].status_code, 409)
+                runs = client.get("/v1/runs").json()["runs"]
+                detail = client.get(f"/v1/runs/{runs[0]['id']}").json()
+                cancelled = next(
+                    event
+                    for event in detail["events"]
+                    if event["event_type"] == "run.cancelled"
+                )
+                self.assertEqual(
+                    cancelled["payload"]["cancelled_at"],
+                    "agent_runtime",
+                )
+
+
+class StreamRelayTest(unittest.IsolatedAsyncioTestCase):
+    async def test_bounded_channel_applies_backpressure(self) -> None:
+        channel, handle_delta, event_listener = _stream_channel(1)
+        await handle_delta("first")
+        blocked = asyncio.create_task(handle_delta("second"))
+        await asyncio.sleep(0)
+        self.assertFalse(blocked.done())
+
+        event_listener("model.requested", {}, 1, "run")
+        self.assertEqual((await channel.get())["content"], "first")
+        await blocked
+        self.assertEqual((await channel.get())["content"], "second")
+
+    async def test_client_disconnect_cancels_background_task(self) -> None:
+        class DisconnectedRequest:
+            async def is_disconnected(self):
+                return True
+
+        async def never_finishes():
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(never_finishes())
+        channel: asyncio.Queue[dict] = asyncio.Queue()
+        events = [
+            item
+            async for item in _relay_stream(
+                DisconnectedRequest(),
+                None,
+                "request",
+                task,
+                channel,
+            )
+        ]
+
+        self.assertEqual(events, [])
+        self.assertTrue(task.cancelled())
 
 
 if __name__ == "__main__":

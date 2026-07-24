@@ -4,10 +4,11 @@ import argparse
 import asyncio
 import json
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -28,6 +29,35 @@ from .storage import (
     SummaryStore,
 )
 from .tools import ToolPolicy
+
+_LIVE_EVENT_TYPES = {
+    "run.started",
+    "context.prepared",
+    "model.requested",
+    "model.stream.started",
+    "model.stream.completed",
+    "model.stream.failed",
+    "model.stream.cancelled",
+    "tool.started",
+    "tool.completed",
+    "tool.failed",
+    "tool.cancelled",
+    "agent.planning.started",
+    "agent.planning.completed",
+    "agent.task.created",
+    "agent.task.started",
+    "agent.task.completed",
+    "agent.task.failed",
+    "agent.worker.cancelled",
+    "agent.delegation.completed",
+    "agent.synthesis.started",
+    "agent.synthesis.stream.started",
+    "agent.synthesis.stream.completed",
+    "agent.synthesis.stream.cancelled",
+    "run.completed",
+    "run.cancelled",
+    "run.failed",
+}
 
 
 class ChatRequest(BaseModel):
@@ -230,6 +260,7 @@ def create_app(
         body: ChatRequest,
         request_id: str,
         stream_handler=None,
+        event_listener=None,
     ):
         spec = services.agents.get(body.agent or config.default_agent)
         provider_name = body.provider or spec.provider
@@ -254,6 +285,7 @@ def create_app(
             agent_spec=spec,
             request_id=request_id,
             stream_handler=stream_handler,
+            event_listener=event_listener,
         )
 
     @app.post("/v1/chat")
@@ -271,7 +303,7 @@ def create_app(
         return _turn_payload(services, result, request_id)
 
     @app.post("/v1/chat/stream")
-    async def chat_stream(body: ChatRequest) -> StreamingResponse:
+    async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
         request_id = uuid.uuid4().hex
 
         async def events():
@@ -282,38 +314,27 @@ def create_app(
             )
             yield _sse({"type": "session", "session_id": session_id})
             streamed_body = body.model_copy(update={"session_id": session_id})
-            chunks: asyncio.Queue[str] = asyncio.Queue()
-
-            async def handle_delta(delta: str) -> None:
-                await chunks.put(delta)
+            channel, handle_delta, event_listener = _stream_channel(
+                config.stream_queue_maxsize
+            )
 
             task = services.track(
                 request_id,
-                execute_chat(streamed_body, request_id, handle_delta),
+                execute_chat(
+                    streamed_body,
+                    request_id,
+                    handle_delta,
+                    event_listener,
+                ),
             )
-            try:
-                while not task.done() or not chunks.empty():
-                    try:
-                        chunk = await asyncio.wait_for(chunks.get(), timeout=0.1)
-                    except TimeoutError:
-                        continue
-                    yield _sse({"type": "chunk", "content": chunk})
-                result = await task
-            except asyncio.CancelledError:
-                yield _sse({"type": "cancelled", "request_id": request_id})
-                return
-            except Exception as exc:
-                yield _sse(
-                    {
-                        "type": "error",
-                        "request_id": request_id,
-                        "error": type(exc).__name__,
-                        "message": str(exc),
-                    }
-                )
-                return
-            payload = _turn_payload(services, result, request_id)
-            yield _sse({"type": "done", **payload})
+            async for event in _relay_stream(
+                request,
+                services,
+                request_id,
+                task,
+                channel,
+            ):
+                yield event
 
         return StreamingResponse(
             events(),
@@ -354,7 +375,10 @@ def create_app(
         return _turn_payload(services, result, request_id)
 
     @app.post("/v1/multi-run/stream")
-    async def multi_run_stream(body: MultiRunRequest) -> StreamingResponse:
+    async def multi_run_stream(
+        body: MultiRunRequest,
+        request: Request,
+    ) -> StreamingResponse:
         request_id = uuid.uuid4().hex
 
         async def events():
@@ -365,10 +389,9 @@ def create_app(
             )
             yield _sse({"type": "session", "session_id": session_id})
             streamed_body = body.model_copy(update={"session_id": session_id})
-            chunks: asyncio.Queue[str] = asyncio.Queue()
-
-            async def handle_delta(delta: str) -> None:
-                await chunks.put(delta)
+            channel, handle_delta, event_listener = _stream_channel(
+                config.stream_queue_maxsize
+            )
 
             task = services.track(
                 request_id,
@@ -388,31 +411,17 @@ def create_app(
                     request_id=request_id,
                     print_output=False,
                     stream_handler=handle_delta,
+                    event_listener=event_listener,
                 ),
             )
-            try:
-                while not task.done() or not chunks.empty():
-                    try:
-                        chunk = await asyncio.wait_for(chunks.get(), timeout=0.1)
-                    except TimeoutError:
-                        continue
-                    yield _sse({"type": "chunk", "content": chunk})
-                result = await task
-            except asyncio.CancelledError:
-                yield _sse({"type": "cancelled", "request_id": request_id})
-                return
-            except Exception as exc:
-                yield _sse(
-                    {
-                        "type": "error",
-                        "request_id": request_id,
-                        "error": type(exc).__name__,
-                        "message": str(exc),
-                    }
-                )
-                return
-            payload = _turn_payload(services, result, request_id)
-            yield _sse({"type": "done", **payload})
+            async for event in _relay_stream(
+                request,
+                services,
+                request_id,
+                task,
+                channel,
+            ):
+                yield event
 
         return StreamingResponse(
             events(),
@@ -437,6 +446,85 @@ def _turn_payload(services: RuntimeServices, result, request_id: str) -> dict[st
         "answer": result.answer,
         "metrics": services.runs.metrics(result.run_id, include_children=True),
     }
+
+
+def _stream_channel(maxsize: int):
+    channel: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=maxsize)
+
+    async def handle_delta(delta: str) -> None:
+        # Awaiting a bounded queue applies backpressure to the provider stream.
+        await channel.put({"type": "chunk", "content": delta})
+
+    def event_listener(
+        event_type: str,
+        payload: dict[str, Any],
+        step: int | None,
+        run_id: str,
+    ) -> None:
+        if event_type not in _LIVE_EVENT_TYPES:
+            return
+        try:
+            channel.put_nowait(
+                {
+                    "type": "run_event",
+                    "event": event_type,
+                    "payload": payload,
+                    "step": step,
+                    "run_id": run_id,
+                }
+            )
+        except asyncio.QueueFull:
+            # Text chunks are lossless; transient UI status events may be dropped.
+            pass
+
+    return channel, handle_delta, event_listener
+
+
+async def _relay_stream(
+    request: Request,
+    services: RuntimeServices,
+    request_id: str,
+    task: asyncio.Task,
+    channel: asyncio.Queue[dict[str, Any]],
+):
+    partial_output = False
+    try:
+        while not task.done() or not channel.empty():
+            if await request.is_disconnected():
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+                return
+            try:
+                item = await asyncio.wait_for(channel.get(), timeout=0.1)
+            except TimeoutError:
+                continue
+            partial_output = partial_output or item.get("type") == "chunk"
+            yield _sse(item)
+        result = await task
+    except asyncio.CancelledError:
+        if task.cancelled():
+            yield _sse({"type": "cancelled", "request_id": request_id})
+            return
+        raise
+    except Exception as exc:
+        yield _sse(
+            {
+                "type": "error",
+                "request_id": request_id,
+                "error": type(exc).__name__,
+                "message": str(exc),
+                "partial": partial_output,
+            }
+        )
+        return
+    finally:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+    payload = _turn_payload(services, result, request_id)
+    yield _sse({"type": "done", **payload})
 
 
 def _sse(payload: dict[str, Any]) -> str:

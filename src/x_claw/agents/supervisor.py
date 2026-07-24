@@ -278,8 +278,27 @@ class MultiAgentSupervisor:
             }
             for item in results
         ]
+        stream_started_at = time.monotonic()
+        first_chunk_at: float | None = None
+        chunk_count = 0
+        output_chars = 0
+
+        async def handle_delta(delta: str) -> None:
+            nonlocal first_chunk_at, chunk_count, output_chars
+            if first_chunk_at is None:
+                first_chunk_at = time.monotonic()
+            chunk_count += 1
+            output_chars += len(delta)
+            if self.stream_handler is not None:
+                await self.stream_handler(delta)
+
         try:
             model_started_at = time.monotonic()
+            if self.stream_handler is not None:
+                self.recorder.emit(
+                    "agent.synthesis.stream.started",
+                    {"provider": self.provider.name, "model": self.provider.model},
+                )
             response = await generate_with_stream(
                 self.provider,
                 [
@@ -296,13 +315,42 @@ class MultiAgentSupervisor:
                     ),
                 ],
                 [],
-                self.stream_handler,
+                handle_delta if self.stream_handler is not None else None,
             )
+            if self.stream_handler is not None:
+                self.recorder.emit(
+                    "agent.synthesis.stream.completed",
+                    {
+                        "chunk_count": chunk_count,
+                        "output_chars": output_chars,
+                        "time_to_first_token_ms": _first_token_ms(
+                            stream_started_at,
+                            first_chunk_at,
+                        ),
+                        "stream_duration_ms": _elapsed_ms(stream_started_at),
+                    },
+                )
             self.recorder.emit(
                 "agent.synthesis.model.responded",
                 _model_metrics(response, model_started_at, self.provider),
             )
             answer = response.message.content or self._fallback_synthesis(results)
+        except asyncio.CancelledError:
+            if self.stream_handler is not None:
+                self.recorder.emit(
+                    "agent.synthesis.stream.cancelled",
+                    {
+                        "cancelled_at": "agent_synthesis",
+                        "chunk_count": chunk_count,
+                        "output_chars": output_chars,
+                        "time_to_first_token_ms": _first_token_ms(
+                            stream_started_at,
+                            first_chunk_at,
+                        ),
+                        "stream_duration_ms": _elapsed_ms(stream_started_at),
+                    },
+                )
+            raise
         except Exception as exc:
             self.recorder.emit(
                 "agent.synthesis.failed",
@@ -328,6 +376,12 @@ class MultiAgentSupervisor:
 
 def _elapsed_ms(started_at: float) -> float:
     return round((time.monotonic() - started_at) * 1000, 3)
+
+
+def _first_token_ms(started_at: float, first_chunk_at: float | None) -> float | None:
+    if first_chunk_at is None:
+        return None
+    return round((first_chunk_at - started_at) * 1000, 3)
 
 
 def _model_metrics(response, started_at: float, provider) -> dict[str, object]:
