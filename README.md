@@ -10,6 +10,10 @@
 
 启动、切换 Provider、继续会话和查看执行轨迹的方法见 [当前实现与启动方式](docs/getting-started.md)。
 
+如果要从代码层理解一次 Query 的完整调用链，包括项目目录职责、所有 Prompt、Skill
+发现与延迟加载、Memory 保存触发与混合检索、Tool 审批、数据库、日志、多 Agent
+调度以及 Web SSE 断线恢复，请阅读 [代码级项目手册](docs/codebase-guide.md)。
+
 ## 1. 为什么做这个项目
 
 很多 Agent 项目只是把现成框架的接口串起来，难以体现对 Agent 系统的理解。MiniClaw 刻意不依赖 LangChain、LangGraph、CrewAI 等 Agent 框架，而是自行实现运行时中的关键抽象与执行流程。
