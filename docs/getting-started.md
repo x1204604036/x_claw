@@ -460,6 +460,7 @@ GET    /v1/agents
 GET    /v1/tools
 GET    /v1/memories
 GET    /v1/approvals
+GET    /v1/requests/{request_id}/events?after_id={cursor}
 POST   /v1/approvals/{approval_id}/approve
 POST   /v1/approvals/{approval_id}/reject
 ```
@@ -499,6 +500,11 @@ max_estimated_cost_usd = 0
 Agent 会收到结构化失败结果并继续生成回答。审批记录保存在 SQLite 的
 `tool_approvals` 表中，重复审批会返回冲突，不会导致工具重复执行。
 
+模型文本增量同时以 `model.stream.delta` 写入 Run Event。页面连接意外中断时，
+后台 Run 继续执行，页面使用递增事件 ID 作为游标重放缺失内容；点击“停止”仍会
+显式取消后台任务。恢复接口只返回指定 `request_id` 且大于 `after_id` 的事件，
+因此重复拉取不会重复应用已经确认的事件。
+
 每个 Run 同时受到时间、模型请求、工具调用、Token 和预估费用预算约束。费用预算
 默认关闭，因为不同账号和模型的单价不同；需要时在对应 Provider 中配置
 `input_cost_per_million`、`output_cost_per_million`，再设置
@@ -535,5 +541,5 @@ Ollama 测试使用 `config.toml` 中配置的模型，并验证真实分块、�
 
 ## 下一阶段
 
-下一阶段建议实现断线后的会话级续传、持久化事件游标，以及 WebSocket 双向工具
-审批。当前断线会安全取消后台任务，不会自动恢复未完成的生成。
+下一阶段建议在当前 HTTP 游标重放基础上增加 WebSocket 双向通道，以及跨进程的
+后台任务队列。当前版本可以处理同一服务进程内的页面断线和刷新恢复。

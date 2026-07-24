@@ -96,7 +96,7 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const state={sessionId:null,mode:"chat",running:false,requestId:null,lastRunId:null,controller:null,agents:[],streamStartedAt:null,firstChunkAt:null,outputChars:0,workerTotal:0,workerDone:0,pendingApproval:null};
+const state={sessionId:null,mode:"chat",running:false,requestId:null,lastRunId:null,controller:null,agents:[],streamStartedAt:null,firstChunkAt:null,outputChars:0,workerTotal:0,workerDone:0,pendingApproval:null,streamEl:null};
 const $=id=>document.getElementById(id);
 
 async function api(path,options={}){const r=await fetch(path,options);const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.detail||`HTTP ${r.status}`);return data}
@@ -148,7 +148,7 @@ async function send(){
     if(!response.ok)throw new Error(`HTTP ${response.status}`);
     removeTyping(typing);await readSse(response);
   }catch(e){
-    removeTyping(typing);if(e.name!=="AbortError")appendMessage("assistant",`请求失败：${e.message}`);
+    removeTyping(typing);if(e.name!=="AbortError"){if(state.requestId)await resumeRequest(state.requestId).catch(()=>appendMessage("assistant",`请求失败：${e.message}`));else appendMessage("assistant",`请求失败：${e.message}`)}
   }finally{setRunning(false);state.controller=null;await loadSessions().catch(()=>{});scrollBottom()}
 }
 
@@ -163,12 +163,24 @@ async function readSse(response){
       if(data.type==="request"){state.requestId=data.request_id;state.streamStartedAt=performance.now();$("sessionLabel").textContent=`Request ${short(data.request_id)}`}
       else if(data.type==="session"){state.sessionId=data.session_id;$("sessionLabel").textContent=`Session ${short(data.session_id)}`}
       else if(data.type==="run_event"){handleRunEvent(data)}
-      else if(data.type==="chunk"){if(!state.firstChunkAt)state.firstChunkAt=performance.now();state.outputChars+=data.content.length;renderLiveStats();setPhase(state.mode==="multi"?"Supervisor 正在汇总":"模型正在生成");if(!streamEl)streamEl=appendMessage("assistant","");streamEl.dataset.raw=(streamEl.dataset.raw||"")+data.content;streamEl.querySelector(".bubble").innerHTML=formatText(streamEl.dataset.raw);scrollBottom()}
+      else if(data.type==="chunk"){if(!state.firstChunkAt)state.firstChunkAt=performance.now();state.outputChars+=data.content.length;renderLiveStats();setPhase(state.mode==="multi"?"Supervisor 正在汇总":"模型正在生成");if(!streamEl)streamEl=appendMessage("assistant","");state.streamEl=streamEl;streamEl.dataset.raw=(streamEl.dataset.raw||"")+data.content;streamEl.querySelector(".bubble").innerHTML=formatText(streamEl.dataset.raw);scrollBottom()}
       else if(data.type==="done"){if(!streamEl&&data.answer)streamEl=appendMessage("assistant",data.answer);state.lastRunId=data.run_id;state.requestId=null;setPhase("本轮已完成");renderLiveStats(data.metrics);$("lastRun").innerHTML=`<span class="run-link">Run ${short(data.run_id)}</span>`;$("lastRun").onclick=()=>openRun(data.run_id);renderMetricNote(streamEl,data.metrics)}
       else if(data.type==="cancelled"){state.requestId=null;setPhase("本轮已取消");toast("请求已取消")}
       else if(data.type==="error"){state.requestId=null;markStreamError(streamEl,data.message||data.error);setPhase("流式输出失败");toast(data.message||data.error);return}
     }
   }
+}
+
+async function resumeRequest(requestId){
+  setPhase("连接中断，正在恢复执行记录");let cursor=0,reconstructed="",idle=0;
+  while(idle<600){
+    const data=await api(`/v1/requests/${encodeURIComponent(requestId)}/events?after_id=${cursor}`);
+    cursor=data.cursor;for(const event of data.events){if(event.event_type==="model.stream.delta")reconstructed+=event.payload.content||""}
+    if(reconstructed){if(!state.streamEl)state.streamEl=appendMessage("assistant","");state.streamEl.dataset.raw=reconstructed;state.streamEl.querySelector(".bubble").innerHTML=formatText(reconstructed);state.outputChars=reconstructed.length;renderLiveStats();scrollBottom()}
+    if(!data.running){const root=data.runs.find(r=>r.root_run_id===r.id)||data.runs[0];state.requestId=null;if(root){state.lastRunId=root.id;$("lastRun").innerHTML=`<span class="run-link">Run ${short(root.id)}</span>`;$("lastRun").onclick=()=>openRun(root.id);const detail=await api(`/v1/runs/${root.id}`);renderMetricNote(state.streamEl,detail.metrics)}setPhase("执行记录已恢复");return}
+    idle+=1;await new Promise(resolve=>setTimeout(resolve,500));
+  }
+  throw new Error("恢复执行记录超时");
 }
 
 async function stop(){
@@ -190,7 +202,7 @@ function renderMetricNote(el,m){
   if(!el||!m)return;const time=el.querySelector(".time"),ttft=m.time_to_first_token_ms==null?"":` · 首字 ${Math.round(m.time_to_first_token_ms)} ms`;time.innerHTML+=` · ${m.input_tokens+m.output_tokens} tokens${ttft} · ${Math.round(m.wall_duration_ms||0)} ms`;
 }
 
-function resetLiveState(){state.streamStartedAt=null;state.firstChunkAt=null;state.outputChars=0;state.workerTotal=0;state.workerDone=0;$("streamStats").textContent=""}
+function resetLiveState(){state.streamStartedAt=null;state.firstChunkAt=null;state.outputChars=0;state.workerTotal=0;state.workerDone=0;state.streamEl=null;$("streamStats").textContent=""}
 function setPhase(text){$("modeHint").textContent=text}
 function renderLiveStats(metrics=null){
   const ttft=metrics?.time_to_first_token_ms??(state.firstChunkAt&&state.streamStartedAt?state.firstChunkAt-state.streamStartedAt:null);

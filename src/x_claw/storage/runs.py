@@ -132,6 +132,38 @@ class RunStore:
             events.append(event)
         return events
 
+    def events_for_request(
+        self,
+        request_id: str,
+        *,
+        after_id: int = 0,
+    ) -> list[dict[str, Any]]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT run_events.*
+                FROM run_events
+                JOIN runs ON runs.id = run_events.run_id
+                WHERE runs.request_id = ? AND run_events.id > ?
+                ORDER BY run_events.id
+                """,
+                (request_id, max(0, after_id)),
+            ).fetchall()
+        events = []
+        for row in rows:
+            event = dict(row)
+            event["payload"] = json.loads(event.pop("payload_json"))
+            events.append(event)
+        return events
+
+    def runs_for_request(self, request_id: str) -> list[dict[str, Any]]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM runs WHERE request_id = ? ORDER BY started_at",
+                (request_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def children(self, run_id: str) -> list[dict[str, Any]]:
         with self.database.connect() as connection:
             rows = connection.execute(

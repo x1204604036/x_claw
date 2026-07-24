@@ -1,4 +1,5 @@
 import asyncio
+import json
 import tempfile
 import threading
 import time
@@ -199,6 +200,26 @@ class WebApiTest(unittest.TestCase):
                 self.assertIn("model.stream.completed", event_names)
                 self.assertIsNotNone(detail["metrics"]["time_to_first_token_ms"])
                 self.assertGreaterEqual(detail["metrics"]["stream_chunks"], 3)
+                payloads = [
+                    json.loads(line[6:])
+                    for line in response.text.splitlines()
+                    if line.startswith("data: ")
+                ]
+                request_id = next(
+                    item["request_id"]
+                    for item in payloads
+                    if item["type"] == "request"
+                )
+                replay = client.get(
+                    f"/v1/requests/{request_id}/events"
+                ).json()
+                self.assertTrue(
+                    any(
+                        item["event_type"] == "model.stream.delta"
+                        for item in replay["events"]
+                    )
+                )
+                self.assertFalse(replay["running"])
 
     def test_web_approval_resumes_tool_loop_and_writes_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -320,7 +341,7 @@ class WebApiTest(unittest.TestCase):
 
 class StreamRelayTest(unittest.IsolatedAsyncioTestCase):
     async def test_bounded_channel_applies_backpressure(self) -> None:
-        channel, handle_delta, event_listener = _stream_channel(1)
+        channel, handle_delta, event_listener, _detach = _stream_channel(1)
         await handle_delta("first")
         blocked = asyncio.create_task(handle_delta("second"))
         await asyncio.sleep(0)
@@ -354,6 +375,42 @@ class StreamRelayTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(events, [])
         self.assertTrue(task.cancelled())
+
+    async def test_detached_client_leaves_background_task_running(self) -> None:
+        class DisconnectedRequest:
+            async def is_disconnected(self):
+                return True
+
+        completed = asyncio.Event()
+
+        async def finishes_later():
+            await asyncio.sleep(0.01)
+            completed.set()
+
+        task = asyncio.create_task(finishes_later())
+        channel: asyncio.Queue[dict] = asyncio.Queue()
+        detached = False
+
+        def detach():
+            nonlocal detached
+            detached = True
+
+        events = [
+            item
+            async for item in _relay_stream(
+                DisconnectedRequest(),
+                None,
+                "request",
+                task,
+                channel,
+                detach=detach,
+            )
+        ]
+        await task
+
+        self.assertEqual(events, [])
+        self.assertTrue(detached)
+        self.assertTrue(completed.is_set())
 
 
 if __name__ == "__main__":

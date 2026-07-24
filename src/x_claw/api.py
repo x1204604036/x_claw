@@ -292,6 +292,26 @@ def create_app(
             "events": services.runs.events(run_id),
         }
 
+    @app.get("/v1/requests/{request_id}/events")
+    async def request_events(
+        request_id: str,
+        after_id: int = 0,
+    ) -> dict[str, Any]:
+        runs = services.runs.runs_for_request(request_id)
+        if not runs and request_id not in services.active_requests:
+            raise HTTPException(404, "Request 不存在")
+        events = services.runs.events_for_request(
+            request_id,
+            after_id=after_id,
+        )
+        return {
+            "request_id": request_id,
+            "events": events,
+            "cursor": events[-1]["id"] if events else after_id,
+            "running": request_id in services.active_requests,
+            "runs": runs,
+        }
+
     async def execute_chat(
         body: ChatRequest,
         request_id: str,
@@ -357,7 +377,7 @@ def create_app(
             )
             yield _sse({"type": "session", "session_id": session_id})
             streamed_body = body.model_copy(update={"session_id": session_id})
-            channel, handle_delta, event_listener = _stream_channel(
+            channel, handle_delta, event_listener, detach = _stream_channel(
                 config.stream_queue_maxsize
             )
 
@@ -376,6 +396,7 @@ def create_app(
                 request_id,
                 task,
                 channel,
+                detach=detach,
             ):
                 yield event
 
@@ -438,7 +459,7 @@ def create_app(
             )
             yield _sse({"type": "session", "session_id": session_id})
             streamed_body = body.model_copy(update={"session_id": session_id})
-            channel, handle_delta, event_listener = _stream_channel(
+            channel, handle_delta, event_listener, detach = _stream_channel(
                 config.stream_queue_maxsize
             )
 
@@ -475,6 +496,7 @@ def create_app(
                 request_id,
                 task,
                 channel,
+                detach=detach,
             ):
                 yield event
 
@@ -505,10 +527,12 @@ def _turn_payload(services: RuntimeServices, result, request_id: str) -> dict[st
 
 def _stream_channel(maxsize: int):
     channel: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=maxsize)
+    state = {"detached": False}
 
     async def handle_delta(delta: str) -> None:
         # Awaiting a bounded queue applies backpressure to the provider stream.
-        await channel.put({"type": "chunk", "content": delta})
+        if not state["detached"]:
+            await channel.put({"type": "chunk", "content": delta})
 
     def event_listener(
         event_type: str,
@@ -517,6 +541,8 @@ def _stream_channel(maxsize: int):
         run_id: str,
     ) -> None:
         if event_type not in _LIVE_EVENT_TYPES:
+            return
+        if state["detached"]:
             return
         try:
             channel.put_nowait(
@@ -532,7 +558,10 @@ def _stream_channel(maxsize: int):
             # Text chunks are lossless; transient UI status events may be dropped.
             pass
 
-    return channel, handle_delta, event_listener
+    def detach() -> None:
+        state["detached"] = True
+
+    return channel, handle_delta, event_listener, detach
 
 
 def _web_approval_handler(
@@ -578,14 +607,15 @@ async def _relay_stream(
     request_id: str,
     task: asyncio.Task,
     channel: asyncio.Queue[dict[str, Any]],
+    *,
+    detach=None,
 ):
     partial_output = False
     try:
         while not task.done() or not channel.empty():
             if await request.is_disconnected():
-                task.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await task
+                if detach is not None:
+                    detach()
                 return
             try:
                 item = await asyncio.wait_for(channel.get(), timeout=0.1)
@@ -611,7 +641,7 @@ async def _relay_stream(
         )
         return
     finally:
-        if not task.done():
+        if not task.done() and detach is None:
             task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await task

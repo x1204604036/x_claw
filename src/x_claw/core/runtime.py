@@ -107,6 +107,15 @@ class AgentRuntime:
                     first_chunk_at = time.monotonic()
                 chunk_count += 1
                 streamed_chars += len(delta)
+                observer.emit(
+                    "model.stream.delta",
+                    {
+                        "content": delta,
+                        "chunk_index": chunk_count,
+                        "output_chars": streamed_chars,
+                    },
+                    step=step,
+                )
                 if stream_handler is not None:
                     await stream_handler(delta)
 
