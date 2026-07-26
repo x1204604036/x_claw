@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Protocol
 
 
 @dataclass(frozen=True, slots=True)
@@ -9,6 +10,18 @@ class ExtractedMemory:
     kind: str
     content: str
     importance: float
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryExtractionReport:
+    memories: tuple[ExtractedMemory, ...]
+    skipped: tuple[dict[str, str], ...] = ()
+
+
+class MemoryExtractor(Protocol):
+    def extract(self, user_text: str) -> list[ExtractedMemory]: ...
+
+    def extract_report(self, user_text: str) -> MemoryExtractionReport: ...
 
 
 class RuleBasedMemoryExtractor:
@@ -45,18 +58,29 @@ class RuleBasedMemoryExtractor:
     )
 
     def extract(self, user_text: str) -> list[ExtractedMemory]:
+        return list(self.extract_report(user_text).memories)
+
+    def extract_report(self, user_text: str) -> MemoryExtractionReport:
         lowered = user_text.lower()
         if any(marker in lowered for marker in self._sensitive_markers):
-            return []
+            return MemoryExtractionReport(
+                (),
+                ({"reason": "sensitive_content"},),
+            )
         results: list[ExtractedMemory] = []
         seen: set[str] = set()
+        skipped: list[dict[str, str]] = []
         for kind, pattern, formatter, importance in self._patterns:
             for match in pattern.finditer(user_text):
                 content = formatter(match.group(1).strip())
                 normalized = re.sub(r"\s+", "", content.lower())
                 if normalized in seen:
+                    skipped.append(
+                        {"reason": "duplicate_in_message", "content": content}
+                    )
                     continue
                 seen.add(normalized)
                 results.append(ExtractedMemory(kind, content, importance))
-        return results
-
+        if not results and not skipped:
+            skipped.append({"reason": "no_explicit_memory"})
+        return MemoryExtractionReport(tuple(results), tuple(skipped))

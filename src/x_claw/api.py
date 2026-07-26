@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from .agents import AgentRegistry
 from .cli import _build_tool_registry, _execute_turn, _multi_run
 from .config import AppConfig
+from .observability import write_audit_event
 from .providers import (
     ConcurrencyLimitedProvider,
     RetryingProvider,
@@ -190,18 +191,47 @@ def create_app(
         }
 
     @app.get("/v1/memories")
-    async def list_memories() -> dict[str, Any]:
+    async def list_memories(
+        scope: str | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            memories = services.memories.list(
+                scope=scope,
+                session_id=session_id,
+            )
+            pending = services.memories.pending(
+                scope=scope,
+                session_id=session_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         return {
-            "memories": services.memories.list(),
-            "pending": services.memories.pending(),
+            "memories": memories,
+            "pending": pending,
             "search_profile": services.memories.search_profile(),
         }
 
     @app.get("/v1/memories/search")
-    async def search_memories(q: str, limit: int = 5) -> dict[str, Any]:
-        results = services.memories.search(q, limit=max(1, min(limit, 50)))
+    async def search_memories(
+        q: str,
+        limit: int = 5,
+        scope: str = "shared",
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            results = services.memories.search(
+                q,
+                limit=max(1, min(limit, 50)),
+                scope=scope,
+                session_id=session_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         return {
             "query": q,
+            "scope": scope,
+            "session_id": session_id,
             "search_profile": services.memories.search_profile(),
             "results": [
                 {
@@ -220,6 +250,54 @@ def create_app(
                 for item in results
             ],
         }
+
+    @app.post("/v1/memories/candidates/{candidate_id}/approve")
+    async def approve_memory(candidate_id: str) -> dict[str, Any]:
+        try:
+            memory = services.memories.approve(candidate_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        write_audit_event(
+            config.workspace / "logs",
+            "memory.candidate.approved",
+            {"candidate_id": candidate_id, "memory_id": memory["id"]},
+            session_id=memory["source_session_id"],
+            run_id=memory["source_run_id"],
+        )
+        return {"memory": memory}
+
+    @app.post("/v1/memories/candidates/{candidate_id}/reject")
+    async def reject_memory(candidate_id: str) -> dict[str, Any]:
+        try:
+            candidate = services.memories.reject(candidate_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        write_audit_event(
+            config.workspace / "logs",
+            "memory.candidate.rejected",
+            {"candidate_id": candidate_id},
+            session_id=candidate["session_id"],
+            run_id=candidate["run_id"],
+        )
+        return {"candidate": candidate}
+
+    @app.delete("/v1/memories/{memory_id}")
+    async def forget_memory(memory_id: str) -> dict[str, Any]:
+        try:
+            memory = services.memories.forget(memory_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        write_audit_event(
+            config.workspace / "logs",
+            "memory.forgotten",
+            {"memory_id": memory_id},
+            session_id=memory["source_session_id"],
+            run_id=memory["source_run_id"],
+        )
+        memory.pop("embedding_json", None)
+        return {"memory": memory}
 
     @app.get("/v1/approvals")
     async def list_approvals(

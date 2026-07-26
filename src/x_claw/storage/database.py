@@ -21,6 +21,18 @@ class Database:
             _ensure_column(connection, "runs", "request_id", "TEXT")
             _ensure_column(connection, "memories", "embedding_json", "TEXT")
             _ensure_column(connection, "memories", "embedding_model", "TEXT")
+            _ensure_column(
+                connection,
+                "memory_candidates",
+                "scope",
+                "TEXT NOT NULL DEFAULT 'shared'",
+            )
+            _ensure_column(
+                connection,
+                "memories",
+                "scope",
+                "TEXT NOT NULL DEFAULT 'shared'",
+            )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_run_id)"
             )
@@ -152,6 +164,7 @@ CREATE TABLE IF NOT EXISTS memory_candidates (
     content TEXT NOT NULL,
     normalized_content TEXT NOT NULL UNIQUE,
     importance REAL NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'shared',
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL,
     reviewed_at TEXT
@@ -167,6 +180,7 @@ CREATE TABLE IF NOT EXISTS memories (
     content TEXT NOT NULL,
     normalized_content TEXT NOT NULL UNIQUE,
     importance REAL NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'shared',
     source_session_id TEXT REFERENCES sessions(id),
     source_run_id TEXT REFERENCES runs(id),
     source_message_id INTEGER REFERENCES messages(id),

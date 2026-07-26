@@ -6,7 +6,7 @@
 
 ## 当前进度
 
-目前已经完成可运行的核心链路：Qwen（默认）、OpenAI-compatible、Ollama 三种模型连接与真实流式输出，统一 Provider 错误与指数退避重试、带时间/Token/工具/费用预算的 Agent Loop、SQLite Session/Run 持久化、交互式多轮对话、上下文窗口裁剪、Session 摘要、需人工批准且支持关键词/向量/重要性/时间混合检索的长期 Memory、按需加载的 `SKILL.md` 系统、带权限策略和 Web 人工审批的 Tool Executor、安全文件工具、Supervisor / Worker 多 Agent 并行调度、FastAPI 服务与 Web 对话工作台、持久化流事件与断线游标恢复、有限队列背压、请求取消和 Provider 并发限制、首字耗时等 Run 指标、实时执行状态，以及按 Query 记录的 JSONL 结构化日志。
+目前已经完成可运行的核心链路：Qwen（默认）、OpenAI-compatible、Ollama 三种模型连接与真实流式输出，统一 Provider 错误与指数退避重试、带时间/Token/工具/费用预算的 Agent Loop、SQLite Session/Run 持久化、交互式多轮对话、上下文窗口裁剪、Session 摘要、需人工批准且支持 shared/session/none 作用域和关键词/向量/重要性/时间混合检索的长期 Memory、Web 记忆审批与检索解释、按需加载的 `SKILL.md` 系统、带权限策略和 Web 人工审批的 Tool Executor、安全文件工具、Supervisor / Worker 多 Agent 并行调度、FastAPI 服务与 Web 对话工作台、持久化流事件与断线游标恢复、有限队列背压、请求取消和 Provider 并发限制、首字耗时等 Run 指标、实时执行状态，以及按 Query 记录的 JSONL 结构化日志。
 
 启动、切换 Provider、继续会话和查看执行轨迹的方法见 [当前实现与启动方式](docs/getting-started.md)。
 

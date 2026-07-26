@@ -163,6 +163,21 @@ memory_embedding_dimensions = 256
 
 记忆带有原始 `session_id`、`run_id` 和消息来源。包含密码、密钥、API Key、Access Token、身份证或银行卡等敏感表述时，规则提取器不会生成候选项。
 
+Agent 的 `memory_scope` 现在具有实际隔离语义：
+
+- `shared`：候选批准后成为跨 Session 共享记忆，只检索 shared 记忆；
+- `session`：候选和正式记忆绑定来源 Session，只能在同一 Session 检索；
+- `none`：不检索，也不提取候选。
+
+测试 Session 记忆：
+
+```bash
+x-claw memory search "Python" --scope session --session <session-id>
+```
+
+Web 页面的“记忆”窗口可以直接批准、拒绝、忘记记忆，并用 Query 查看关键词、
+向量、重要性和时间四项分数。
+
 新增日志事件：
 
 ```text
@@ -477,7 +492,10 @@ GET    /v1/runs/{run_id}
 GET    /v1/agents
 GET    /v1/tools
 GET    /v1/memories
-GET    /v1/memories/search?q={query}&limit=5
+GET    /v1/memories/search?q={query}&limit=5&scope=shared
+POST   /v1/memories/candidates/{candidate-id}/approve
+POST   /v1/memories/candidates/{candidate-id}/reject
+DELETE /v1/memories/{memory-id}
 GET    /v1/approvals
 GET    /v1/requests/{request_id}/events?after_id={cursor}
 POST   /v1/approvals/{approval_id}/approve

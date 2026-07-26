@@ -1,9 +1,11 @@
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from x_claw.cli import _execute_turn
+from x_claw.agents import AgentSpec
 from x_claw.config import AppConfig
 from x_claw.core.models import Message, ModelResponse
 from x_claw.memory import RuleBasedMemoryExtractor
@@ -17,6 +19,64 @@ from x_claw.storage import (
 )
 
 
+class MemoryMigrationTest(unittest.TestCase):
+    def test_existing_database_gains_memory_scope_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "old.db"
+            connection = sqlite3.connect(path)
+            connection.executescript(
+                """
+                CREATE TABLE memory_candidates (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    run_id TEXT,
+                    source_message_id INTEGER,
+                    kind TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    normalized_content TEXT NOT NULL UNIQUE,
+                    importance REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at TEXT NOT NULL,
+                    reviewed_at TEXT
+                );
+                CREATE TABLE memories (
+                    id TEXT PRIMARY KEY,
+                    candidate_id TEXT UNIQUE,
+                    kind TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    normalized_content TEXT NOT NULL UNIQUE,
+                    importance REAL NOT NULL,
+                    source_session_id TEXT,
+                    source_run_id TEXT,
+                    source_message_id INTEGER,
+                    created_at TEXT NOT NULL,
+                    last_used_at TEXT,
+                    embedding_json TEXT,
+                    embedding_model TEXT,
+                    deleted_at TEXT
+                );
+                """
+            )
+            connection.close()
+
+            database = Database(path)
+            database.initialize()
+            with database.connect() as current:
+                candidate_columns = {
+                    row["name"]
+                    for row in current.execute(
+                        "PRAGMA table_info(memory_candidates)"
+                    )
+                }
+                memory_columns = {
+                    row["name"]
+                    for row in current.execute("PRAGMA table_info(memories)")
+                }
+
+            self.assertIn("scope", candidate_columns)
+            self.assertIn("scope", memory_columns)
+
+
 class MemoryExtractorTest(unittest.TestCase):
     def test_extracts_explicit_identity_and_preference(self) -> None:
         results = RuleBasedMemoryExtractor().extract(
@@ -28,9 +88,15 @@ class MemoryExtractorTest(unittest.TestCase):
         self.assertIn("Python", results[1].content)
 
     def test_does_not_extract_sensitive_statement(self) -> None:
-        results = RuleBasedMemoryExtractor().extract("我的 API Key 是 abc，我喜欢 Python")
+        extractor = RuleBasedMemoryExtractor()
+        results = extractor.extract("我的 API Key 是 abc，我喜欢 Python")
 
         self.assertEqual(results, [])
+        self.assertEqual(
+            extractor.extract_report("我的 API Key 是 abc，我喜欢 Python")
+            .skipped[0]["reason"],
+            "sensitive_content",
+        )
 
 
 class MemoryLifecycleTest(unittest.IsolatedAsyncioTestCase):
@@ -92,6 +158,129 @@ class MemoryLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(forgotten["deleted_at"])
             self.assertEqual(memories.search("推荐开发语言"), [])
             self.assertEqual(runs.get(first.run_id)["status"], "completed")
+
+    async def test_session_scope_is_recalled_only_inside_source_session(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir)
+            config = AppConfig(workspace=workspace)
+            database = Database(workspace / "x_claw.db")
+            database.initialize()
+            sessions = SessionStore(database)
+            runs = RunStore(database)
+            memories = MemoryStore(database)
+            summaries = SummaryStore(database)
+            session_a = sessions.ensure("session-a")
+            session_b = sessions.ensure("session-b")
+            agent = AgentSpec(
+                name="session-agent",
+                description="Session memory agent",
+                provider="fake",
+                memory_scope="session",
+            )
+            provider = FakeProvider(
+                [
+                    ModelResponse(Message(role="assistant", content="已收到")),
+                    ModelResponse(Message(role="assistant", content="同会话回答")),
+                    ModelResponse(Message(role="assistant", content="跨会话回答")),
+                ]
+            )
+
+            first = await _execute_turn(
+                config,
+                sessions,
+                runs,
+                provider,
+                session_a,
+                "我更喜欢使用 Rust 开发系统工具。",
+                memory_store=memories,
+                summary_store=summaries,
+                agent_spec=agent,
+            )
+            candidate = memories.pending(
+                scope="session",
+                session_id=session_a,
+            )[0]
+            self.assertEqual(candidate["scope"], "session")
+            memories.approve(candidate["id"])
+
+            same_session = await _execute_turn(
+                config,
+                sessions,
+                runs,
+                provider,
+                session_a,
+                "根据我的偏好推荐语言",
+                memory_store=memories,
+                summary_store=summaries,
+                agent_spec=agent,
+            )
+            await _execute_turn(
+                config,
+                sessions,
+                runs,
+                provider,
+                session_b,
+                "根据我的偏好推荐语言",
+                memory_store=memories,
+                summary_store=summaries,
+                agent_spec=agent,
+            )
+
+            self.assertIn("Rust", provider.requests[1][0].content or "")
+            self.assertNotIn("<long_term_memory>", provider.requests[2][0].content or "")
+            started = next(
+                event
+                for event in runs.events(same_session.run_id)
+                if event["event_type"] == "memory.search.started"
+            )
+            self.assertEqual(started["payload"]["scope"], "session")
+            self.assertEqual(started["payload"]["session_id"], session_a)
+            self.assertEqual(runs.get(first.run_id)["status"], "completed")
+
+    async def test_none_scope_neither_searches_nor_extracts(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir)
+            config = AppConfig(workspace=workspace)
+            database = Database(workspace / "x_claw.db")
+            database.initialize()
+            sessions = SessionStore(database)
+            runs = RunStore(database)
+            memories = MemoryStore(database)
+            session_id = sessions.ensure("no-memory")
+            provider = FakeProvider(
+                [ModelResponse(Message(role="assistant", content="好的"))]
+            )
+            agent = AgentSpec(
+                name="stateless",
+                description="No memory",
+                provider="fake",
+                memory_scope="none",
+            )
+
+            result = await _execute_turn(
+                config,
+                sessions,
+                runs,
+                provider,
+                session_id,
+                "我更喜欢使用 Go。",
+                memory_store=memories,
+                agent_spec=agent,
+            )
+
+            self.assertEqual(memories.pending(), [])
+            events = runs.events(result.run_id)
+            search = next(
+                item
+                for item in events
+                if item["event_type"] == "memory.search.started"
+            )
+            self.assertFalse(search["payload"]["enabled"])
+            self.assertEqual(search["payload"]["scope"], "none")
+            self.assertNotIn(
+                "memory.extraction.started",
+                [item["event_type"] for item in events],
+            )
 
     async def test_trimmed_history_creates_and_injects_summary(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -263,6 +452,39 @@ class HybridMemorySearchTest(unittest.TestCase):
         results = store.search("Python", limit=2)
         self.assertEqual(results[0].id, recent["id"])
         self.assertGreater(results[0].recency_score, results[1].recency_score)
+
+    def test_session_candidates_are_isolated_and_can_repeat_between_sessions(self) -> None:
+        store = MemoryStore(self.database)
+        other_session = self.sessions.ensure("other-memory-session")
+        other_run = self.runs.start(other_session, "fake", "fake")
+        first = store.add_candidate(
+            session_id=self.session_id,
+            run_id=self.run_id,
+            source_message_id=None,
+            kind="preference",
+            content="用户偏好使用 Python",
+            importance=0.8,
+            scope="session",
+        )
+        second = store.add_candidate(
+            session_id=other_session,
+            run_id=other_run,
+            source_message_id=None,
+            kind="preference",
+            content="用户偏好使用 Python",
+            importance=0.8,
+            scope="session",
+        )
+        first_memory = store.approve(first["id"])
+        store.approve(second["id"])
+
+        results = store.search(
+            "Python",
+            scope="session",
+            session_id=self.session_id,
+        )
+        self.assertEqual([item.id for item in results], [first_memory["id"]])
+        self.assertEqual(store.search("Python", scope="shared"), [])
 
 
 if __name__ == "__main__":

@@ -195,7 +195,7 @@ x_claw/
 │   └── skills/
 │       ├── calculator-guide/SKILL.md
 │       └── project-summary/SKILL.md
-└── tests/                         # 70 个自动化测试（含可选 Live 测试）
+└── tests/                         # 75 个自动化测试（含可选 Live 测试）
 ```
 
 运行后会生成：
@@ -640,7 +640,14 @@ Memory 分为三类：
 5. 原文不包含敏感标记；
 6. 归一化内容未与已有候选重复。
 
-代码当前将 `memory_scope == "shared"` 视为开启。`none` 关闭。虽然配置模型允许 `session`，但当前执行判断没有实现独立 Session 记忆，因此 `session` 目前等同于关闭长期记忆检索和提取，这是一个明确的待完善点。
+`memory_scope` 有三种实际语义：
+
+- `shared`：提取 shared 候选，只检索跨 Session 共享记忆；
+- `session`：提取带来源 Session 的候选，只检索同一 Session 的 session 记忆；
+- `none`：不检索，也不提取候选。
+
+Session 候选的去重键包含 `session_id`，因此不同 Session 可以分别保存内容相同的
+会话记忆；shared 候选仍在全局范围去重。
 
 提取源仅为本轮 User Message，不读取 Assistant 回答，也不使用 LLM 推断。
 
@@ -653,6 +660,11 @@ Memory 分为三类：
 | `我通常使用/用...` | preference | `用户通常使用 ...` | 0.72 |
 
 只提取明确自述，不猜测隐含事实。
+
+提取层通过 `MemoryExtractor` 协议注入 `_execute_turn()`，默认实现仍是
+`RuleBasedMemoryExtractor`，后续可以替换成返回同一 `MemoryExtractionReport`
+结构的 LLM 提取器。候选还会统一检查允许类型、非空、最大 500 字符和数据库重复
+项；跳过原因写入 `memory.candidate.skipped`。
 
 若原文包含以下任一标记，本轮完全不生成候选：
 
@@ -685,6 +697,7 @@ x-claw memory approve <candidate-id>
 x-claw memory reject <candidate-id>
 x-claw memory list
 x-claw memory forget <memory-id>
+x-claw memory search "Python" --scope session --session <session-id>
 ```
 
 `forget` 设置 `deleted_at`，不物理删除记录；之后不会再被搜索。
@@ -1078,6 +1091,9 @@ Run 指标从事件聚合，包括模型请求/失败/尝试次数、Tool 调用
 | GET | `/v1/tools` | Tool 和策略 |
 | GET | `/v1/memories` | 正式记忆与候选 |
 | GET | `/v1/memories/search?q=` | 记忆检索解释 |
+| POST | `/v1/memories/candidates/{id}/approve` | 批准候选记忆 |
+| POST | `/v1/memories/candidates/{id}/reject` | 拒绝候选记忆 |
+| DELETE | `/v1/memories/{id}` | 软删除正式记忆 |
 | GET | `/v1/approvals` | 审批列表 |
 | POST | `/v1/approvals/{id}/approve` | 批准 Tool |
 | POST | `/v1/approvals/{id}/reject` | 拒绝 Tool |
@@ -1216,7 +1232,6 @@ Live Provider 测试依赖真实环境变量，未配置时会跳过。
 
 以下不是隐藏功能，而是当前版本的边界：
 
-- `memory_scope = "session"` 尚未实现独立 Session 长期记忆语义；
 - 长期记忆提取是规则式，不是 LLM 结构化提取；
 - 特征哈希向量适合零依赖 Demo，不等价于语义 Embedding 模型；
 - Skill 选择是规则打分，不是 Embedding 或模型路由；
@@ -1228,7 +1243,7 @@ Live Provider 测试依赖真实环境变量，未配置时会跳过。
 - Shell Tool 未实现并默认 deny；
 - README 中部分“建议架构”是早期蓝图，不代表当前代码存在对应文件。
 
-这些边界也正好构成后续迭代路线：真实 Embedding、LLM Memory Extractor、Session Memory、统一多 Agent Budget、版本化 Migration、鉴权和更成熟的 Skill 资源系统。
+这些边界也正好构成后续迭代路线：真实 Embedding、LLM Memory Extractor、统一多 Agent Budget、版本化 Migration、鉴权和更成熟的 Skill 资源系统。
 
 ## 20. 一句话讲清项目
 

@@ -45,6 +45,79 @@ model = "assistant-test"
 
 
 class WebApiTest(unittest.TestCase):
+    def test_memory_candidates_can_be_managed_from_web_api(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = write_config(root)
+            provider = FakeProvider(
+                [
+                    ModelResponse(Message(role="assistant", content="记下了")),
+                    ModelResponse(Message(role="assistant", content="也记下了")),
+                ]
+            )
+            app = create_app(
+                config,
+                provider_factory=lambda config, name=None, model=None: provider,
+            )
+
+            with TestClient(app) as client:
+                first = client.post(
+                    "/v1/chat",
+                    json={"message": "我更喜欢使用 Python。"},
+                )
+                second = client.post(
+                    "/v1/chat",
+                    json={
+                        "message": "我叫小林",
+                        "session_id": first.json()["session_id"],
+                    },
+                )
+                self.assertEqual(second.status_code, 200)
+                candidates = client.get("/v1/memories").json()["pending"]
+                preference = next(
+                    item for item in candidates if item["kind"] == "preference"
+                )
+                identity = next(
+                    item for item in candidates if item["kind"] == "identity"
+                )
+
+                approved = client.post(
+                    f"/v1/memories/candidates/{preference['id']}/approve"
+                )
+                self.assertEqual(approved.status_code, 200)
+                memory_id = approved.json()["memory"]["id"]
+                rejected = client.post(
+                    f"/v1/memories/candidates/{identity['id']}/reject"
+                )
+                self.assertEqual(rejected.status_code, 200)
+
+                search = client.get(
+                    "/v1/memories/search",
+                    params={"q": "Python", "scope": "shared"},
+                )
+                self.assertEqual(search.status_code, 200)
+                result = search.json()["results"][0]
+                self.assertEqual(result["id"], memory_id)
+                self.assertIn("vector_score", result)
+                self.assertIn("recency_score", result)
+
+                forgotten = client.delete(f"/v1/memories/{memory_id}")
+                self.assertEqual(forgotten.status_code, 200)
+                self.assertIsNotNone(forgotten.json()["memory"]["deleted_at"])
+                self.assertEqual(
+                    client.get(
+                        "/v1/memories/search",
+                        params={"q": "Python", "scope": "shared"},
+                    ).json()["results"],
+                    [],
+                )
+
+                invalid = client.get(
+                    "/v1/memories/search",
+                    params={"q": "Python", "scope": "session"},
+                )
+                self.assertEqual(invalid.status_code, 400)
+
     def test_page_and_multi_turn_chat_share_session(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

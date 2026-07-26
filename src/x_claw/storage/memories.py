@@ -76,16 +76,23 @@ class MemoryStore:
         kind: str,
         content: str,
         importance: float,
+        scope: str = "shared",
     ) -> dict[str, Any] | None:
+        _validate_scope(scope, session_id=session_id)
         normalized = normalize_memory(content)
+        storage_key = (
+            normalized
+            if scope == "shared"
+            else f"session:{session_id}:{normalized}"
+        )
         candidate_id = uuid.uuid4().hex
         with self.database.connect() as connection:
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO memory_candidates(
                     id, session_id, run_id, source_message_id, kind, content,
-                    normalized_content, importance, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                    normalized_content, importance, scope, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
                 """,
                 (
                     candidate_id,
@@ -94,8 +101,9 @@ class MemoryStore:
                     source_message_id,
                     kind,
                     content,
-                    normalized,
+                    storage_key,
                     max(0.0, min(1.0, importance)),
+                    scope,
                     utc_now(),
                 ),
             )
@@ -107,14 +115,26 @@ class MemoryStore:
             ).fetchone()
         return dict(row)
 
-    def pending(self) -> list[dict[str, Any]]:
+    def pending(
+        self,
+        *,
+        scope: str | None = None,
+        session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        where, values = _scope_filter(
+            "status = 'pending'",
+            scope=scope,
+            session_id=session_id,
+            session_column="session_id",
+        )
         with self.database.connect() as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT * FROM memory_candidates
-                WHERE status = 'pending'
+                WHERE {where}
                 ORDER BY importance DESC, created_at
-                """
+                """,
+                values,
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -138,9 +158,9 @@ class MemoryStore:
                 """
                 INSERT INTO memories(
                     id, candidate_id, kind, content, normalized_content,
-                    importance, source_session_id, source_run_id,
+                    importance, scope, source_session_id, source_run_id,
                     source_message_id, created_at, embedding_json, embedding_model
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     memory_id,
@@ -149,6 +169,7 @@ class MemoryStore:
                     candidate["content"],
                     candidate["normalized_content"],
                     candidate["importance"],
+                    candidate["scope"],
                     candidate["session_id"],
                     candidate["run_id"],
                     candidate["source_message_id"],
@@ -191,20 +212,37 @@ class MemoryStore:
             ).fetchone()
         return dict(row)
 
-    def list(self) -> list[dict[str, Any]]:
-        rows = self._active_rows()
+    def list(
+        self,
+        *,
+        scope: str | None = None,
+        session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        rows = self._active_rows(scope=scope, session_id=session_id)
         for row in rows:
             row.pop("embedding_json", None)
         return rows
 
-    def _active_rows(self) -> list[dict[str, Any]]:
+    def _active_rows(
+        self,
+        *,
+        scope: str | None = None,
+        session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        where, values = _scope_filter(
+            "deleted_at IS NULL",
+            scope=scope,
+            session_id=session_id,
+            session_column="source_session_id",
+        )
         with self.database.connect() as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT * FROM memories
-                WHERE deleted_at IS NULL
+                WHERE {where}
                 ORDER BY importance DESC, created_at DESC
-                """
+                """,
+                values,
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -226,11 +264,19 @@ class MemoryStore:
             ).fetchone()
         return dict(row)
 
-    def search(self, query: str, *, limit: int = 5) -> list[MemorySearchResult]:
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        scope: str = "shared",
+        session_id: str | None = None,
+    ) -> list[MemorySearchResult]:
+        _validate_scope(scope, session_id=session_id)
         query_terms = _terms(query)
         query_embedding = _embedding(query, dimensions=self.embedding_dimensions)
         results: list[MemorySearchResult] = []
-        for row in self._active_rows():
+        for row in self._active_rows(scope=scope, session_id=session_id):
             memory_terms = _terms(row["content"])
             keyword_score = _keyword_score(query_terms, memory_terms)
             memory_embedding = self._row_embedding(row)
@@ -326,6 +372,32 @@ def create_memory_store(config, database: Database) -> MemoryStore:
 
 def normalize_memory(content: str) -> str:
     return re.sub(r"\s+", " ", content.strip().lower())
+
+
+def _validate_scope(scope: str, *, session_id: str | None) -> None:
+    if scope not in {"shared", "session"}:
+        raise ValueError("Memory scope 必须是 shared 或 session")
+    if scope == "session" and not session_id:
+        raise ValueError("session Memory 必须提供 session_id")
+
+
+def _scope_filter(
+    base: str,
+    *,
+    scope: str | None,
+    session_id: str | None,
+    session_column: str,
+) -> tuple[str, list[str]]:
+    clauses = [base]
+    values: list[str] = []
+    if scope is not None:
+        _validate_scope(scope, session_id=session_id)
+        clauses.append("scope = ?")
+        values.append(scope)
+    if session_id is not None:
+        clauses.append(f"{session_column} = ?")
+        values.append(session_id)
+    return " AND ".join(clauses), values
 
 
 def _terms(text: str) -> set[str]:

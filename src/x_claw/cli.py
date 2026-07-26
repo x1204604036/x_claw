@@ -20,6 +20,7 @@ from .core.models import Message
 from .core.runtime import AgentRuntime
 from .memory import (
     ExtractiveSummarizer,
+    MemoryExtractor,
     RuleBasedMemoryExtractor,
     build_augmented_system_prompt,
 )
@@ -119,6 +120,17 @@ def build_parser() -> argparse.ArgumentParser:
     memory_forget.add_argument("memory_id")
     memory_search = memory_commands.add_parser("search", help="测试长期记忆检索")
     memory_search.add_argument("query")
+    memory_search.add_argument(
+        "--scope",
+        choices=["shared", "session"],
+        default="shared",
+        help="检索共享或当前 Session 记忆",
+    )
+    memory_search.add_argument(
+        "--session",
+        dest="memory_session_id",
+        help="scope=session 时必填",
+    )
 
     skill = subparsers.add_parser("skill", help="发现、校验和匹配 Skill")
     skill_commands = skill.add_subparsers(dest="skill_command", required=True)
@@ -294,6 +306,7 @@ async def _execute_turn(
     request_id: str | None = None,
     stream_handler=None,
     event_listener=None,
+    memory_extractor: MemoryExtractor | None = None,
 ) -> TurnResult:
     memory_store = memory_store or create_memory_store(config, sessions.database)
     summary_store = summary_store or SummaryStore(sessions.database)
@@ -420,7 +433,9 @@ async def _execute_turn(
             },
         )
 
-    memory_enabled = agent_spec is None or agent_spec.memory_scope == "shared"
+    memory_scope = agent_spec.memory_scope if agent_spec else "shared"
+    memory_enabled = memory_scope != "none"
+    memory_session_id = session_id if memory_scope == "session" else None
     recalled_memories = []
     recorder.emit(
         "memory.search.started",
@@ -428,6 +443,8 @@ async def _execute_turn(
             "query": message,
             "limit": config.memory_search_limit,
             "enabled": memory_enabled,
+            "scope": memory_scope,
+            "session_id": memory_session_id,
             **memory_store.search_profile(),
         },
     )
@@ -435,11 +452,15 @@ async def _execute_turn(
         recalled_memories = memory_store.search(
             message,
             limit=config.memory_search_limit,
+            scope=memory_scope,
+            session_id=memory_session_id,
         )
     recorder.emit(
         "memory.search.completed",
         {
             "count": len(recalled_memories),
+            "scope": memory_scope,
+            "session_id": memory_session_id,
             "results": [
                 {
                     "memory_id": item.id,
@@ -462,7 +483,10 @@ async def _execute_turn(
     if recalled_memories:
         recorder.emit(
             "memory.injected",
-            {"memory_ids": [item.id for item in recalled_memories]},
+            {
+                "memory_ids": [item.id for item in recalled_memories],
+                "scope": memory_scope,
+            },
         )
     system_prompt = build_augmented_system_prompt(
         agent_spec.system_prompt if agent_spec else "你是一个可靠的个人 AI 助手。",
@@ -517,6 +541,8 @@ async def _execute_turn(
                 session_id,
                 run_id,
                 message,
+                scope=memory_scope,
+                extractor=memory_extractor,
             )
         recorder.emit("run.completed", {"result": answer})
         runs.finish(run_id, status="completed")
@@ -821,21 +847,63 @@ def _extract_memory_candidates(
     session_id: str,
     run_id: str,
     user_text: str,
+    *,
+    scope: str,
+    extractor: MemoryExtractor | None = None,
 ) -> None:
-    recorder.emit("memory.extraction.started", {"source": "user_message"})
+    recorder.emit(
+        "memory.extraction.started",
+        {"source": "user_message", "scope": scope},
+    )
     source_message_id = sessions.last_message_id(run_id, role="user")
-    extracted = RuleBasedMemoryExtractor().extract(user_text)
+    report = (extractor or RuleBasedMemoryExtractor()).extract_report(user_text)
+    for skipped in report.skipped:
+        recorder.emit(
+            "memory.candidate.skipped",
+            {"scope": scope, **skipped},
+        )
     created = 0
-    for item in extracted:
+    filtered = 0
+    for item in report.memories:
+        if item.kind not in {"identity", "preference", "habit", "fact"}:
+            filtered += 1
+            recorder.emit(
+                "memory.candidate.skipped",
+                {"scope": scope, "reason": "unsupported_kind", "kind": item.kind},
+            )
+            continue
+        content = item.content.strip()
+        if not content or len(content) > 500:
+            filtered += 1
+            recorder.emit(
+                "memory.candidate.skipped",
+                {
+                    "scope": scope,
+                    "reason": "invalid_length",
+                    "content_chars": len(content),
+                },
+            )
+            continue
         candidate = memories.add_candidate(
             session_id=session_id,
             run_id=run_id,
             source_message_id=source_message_id,
             kind=item.kind,
-            content=item.content,
+            content=content,
             importance=item.importance,
+            scope=scope,
         )
         if candidate is None:
+            filtered += 1
+            recorder.emit(
+                "memory.candidate.skipped",
+                {
+                    "scope": scope,
+                    "reason": "duplicate_candidate",
+                    "kind": item.kind,
+                    "content": content,
+                },
+            )
             continue
         created += 1
         recorder.emit(
@@ -845,12 +913,18 @@ def _extract_memory_candidates(
                 "kind": candidate["kind"],
                 "content": candidate["content"],
                 "importance": candidate["importance"],
+                "scope": candidate["scope"],
                 "source_message_id": source_message_id,
             },
         )
     recorder.emit(
         "memory.extraction.completed",
-        {"extracted_count": len(extracted), "created_count": created},
+        {
+            "extracted_count": len(report.memories),
+            "created_count": created,
+            "filtered_count": filtered + len(report.skipped),
+            "scope": scope,
+        },
     )
 
 
@@ -863,6 +937,8 @@ def _memory_command(config: AppConfig, memories: MemoryStore, args) -> None:
             _print_json_rows(memories.list())
             return
         if args.memory_command == "search":
+            if args.scope == "session" and not args.memory_session_id:
+                raise SystemExit("memory search --scope session 必须提供 --session")
             results = [
                 {
                     "id": item.id,
@@ -877,7 +953,11 @@ def _memory_command(config: AppConfig, memories: MemoryStore, args) -> None:
                     "source_session_id": item.source_session_id,
                     "source_run_id": item.source_run_id,
                 }
-                for item in memories.search(args.query)
+                for item in memories.search(
+                    args.query,
+                    scope=args.scope,
+                    session_id=args.memory_session_id,
+                )
             ]
             _print_json_rows(results)
             return
