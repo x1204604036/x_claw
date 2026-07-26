@@ -4,7 +4,7 @@ import argparse
 import asyncio
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .agents import (
@@ -14,7 +14,7 @@ from .agents import (
     MultiAgentSupervisor,
 )
 from .config import AppConfig
-from .core.budget import BudgetLimits
+from .core.budget import BudgetExceeded, BudgetLimits, BudgetTracker
 from .core.context import ContextWindow
 from .core.models import Message
 from .core.runtime import AgentRuntime
@@ -102,7 +102,13 @@ def build_parser() -> argparse.ArgumentParser:
     run_list.add_argument("--limit", type=int, default=20)
     run_list.add_argument(
         "--status",
-        choices=["running", "completed", "failed", "cancelled"],
+        choices=[
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "budget_exceeded",
+        ],
     )
     run_list.add_argument("--agent", dest="agent_name")
     run_show = run_commands.add_parser("show", help="显示 Run 及所有事件")
@@ -307,6 +313,10 @@ async def _execute_turn(
     stream_handler=None,
     event_listener=None,
     memory_extractor: MemoryExtractor | None = None,
+    budget_limits: BudgetLimits | None = None,
+    aggregate_budget: BudgetTracker | None = None,
+    aggregate_observer=None,
+    aggregate_context: dict[str, object] | None = None,
 ) -> TurnResult:
     memory_store = memory_store or create_memory_store(config, sessions.database)
     summary_store = summary_store or SummaryStore(sessions.database)
@@ -370,7 +380,8 @@ async def _execute_turn(
         tools,
         max_steps=agent_spec.max_steps if agent_spec else config.max_steps,
         tool_executor=tool_executor,
-        budget_limits=BudgetLimits(
+        budget_limits=budget_limits
+        or BudgetLimits(
             max_duration_seconds=config.run_timeout_seconds,
             max_model_requests=config.max_model_requests_per_run,
             max_tool_calls=config.max_tool_calls_per_run,
@@ -382,6 +393,15 @@ async def _execute_turn(
             output_cost_per_million=(
                 provider_config.output_cost_per_million if provider_config else 0
             ),
+        ),
+        aggregate_budget=aggregate_budget,
+        aggregate_observer=aggregate_observer,
+        aggregate_context=aggregate_context,
+        aggregate_input_cost_per_million=(
+            provider_config.input_cost_per_million if provider_config else 0
+        ),
+        aggregate_output_cost_per_million=(
+            provider_config.output_cost_per_million if provider_config else 0
         ),
     )
     selected_skills = _select_skills(
@@ -510,6 +530,7 @@ async def _execute_turn(
                 "dimension": "duration_seconds",
                 "limit": config.run_timeout_seconds,
                 "actual": config.run_timeout_seconds,
+                **supervisor.budget.snapshot(),
             },
         )
         recorder.emit(
@@ -685,7 +706,11 @@ async def _multi_run(
     )
     recorder.record_message(Message(role="user", content=message))
 
-    async def run_worker(task) -> AgentTaskResult:
+    async def run_worker(
+        task,
+        worker_limits: BudgetLimits,
+        aggregate_budget: BudgetTracker,
+    ) -> AgentTaskResult:
         worker_spec = agent_registry.get(task.assigned_agent)
         worker_provider = provider_factory(
             config,
@@ -695,6 +720,20 @@ async def _multi_run(
         worker_session = sessions.ensure(
             f"{session_id}:task:{task.id}",
             title=f"{worker_spec.name}: {task.objective[:64]}",
+        )
+        worker_provider_config = config.providers.get(worker_provider.name)
+        effective_limits = replace(
+            worker_limits,
+            input_cost_per_million=(
+                worker_provider_config.input_cost_per_million
+                if worker_provider_config
+                else 0
+            ),
+            output_cost_per_million=(
+                worker_provider_config.output_cost_per_million
+                if worker_provider_config
+                else 0
+            ),
         )
         turn = await _execute_turn(
             config,
@@ -712,6 +751,14 @@ async def _multi_run(
             request_id=request_id,
             event_listener=event_listener,
             approval_handler=web_approval_handler,
+            budget_limits=effective_limits,
+            aggregate_budget=aggregate_budget,
+            aggregate_observer=recorder,
+            aggregate_context={
+                "stage": "worker",
+                "task_id": task.id,
+                "assigned_agent": task.assigned_agent,
+            },
         )
         return AgentTaskResult(
             task_id=task.id,
@@ -721,6 +768,7 @@ async def _multi_run(
             child_run_id=turn.run_id,
         )
 
+    supervisor_provider_config = config.providers.get(provider.name)
     supervisor = MultiAgentSupervisor(
         provider,
         agent_registry,
@@ -733,15 +781,68 @@ async def _multi_run(
         max_concurrency=config.max_worker_concurrency,
         worker_timeout_seconds=config.worker_timeout_seconds,
         stream_handler=stream_handler,
+        budget_limits=BudgetLimits(
+            max_duration_seconds=config.run_timeout_seconds,
+            max_model_requests=config.max_model_requests_per_run,
+            max_tool_calls=config.max_tool_calls_per_run,
+            max_total_tokens=config.max_total_tokens_per_run,
+            max_estimated_cost_usd=config.max_estimated_cost_usd,
+            input_cost_per_million=(
+                supervisor_provider_config.input_cost_per_million
+                if supervisor_provider_config
+                else 0
+            ),
+            output_cost_per_million=(
+                supervisor_provider_config.output_cost_per_million
+                if supervisor_provider_config
+                else 0
+            ),
+        ),
     )
     try:
-        result = await supervisor.run(message)
+        async with asyncio.timeout(config.run_timeout_seconds):
+            result = await supervisor.run(message)
+    except TimeoutError as exc:
+        recorder.emit(
+            "multi_agent.budget.exceeded",
+            {
+                "stage": "root",
+                "dimension": "duration_seconds",
+                "limit": config.run_timeout_seconds,
+                "actual": config.run_timeout_seconds,
+            },
+        )
+        recorder.emit(
+            "run.failed",
+            {"error": "BudgetExceeded", "message": "多 Agent 根任务执行超时"},
+        )
+        runs.finish(
+            root_run_id,
+            status="budget_exceeded",
+            error="BudgetExceeded: duration_seconds",
+        )
+        raise RuntimeError("多 Agent 根任务执行超时") from exc
     except asyncio.CancelledError:
         recorder.emit(
             "run.cancelled",
             {"reason": "user_cancelled", "cancelled_at": "multi_agent_runtime"},
         )
         runs.finish(root_run_id, status="cancelled", error="user_cancelled")
+        raise
+    except BudgetExceeded as exc:
+        recorder.emit(
+            "run.failed",
+            {
+                "error": type(exc).__name__,
+                "message": str(exc),
+                "dimension": exc.dimension,
+            },
+        )
+        runs.finish(
+            root_run_id,
+            status="budget_exceeded",
+            error=f"{type(exc).__name__}: {exc}",
+        )
         raise
     except Exception as exc:
         recorder.emit(

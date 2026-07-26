@@ -32,6 +32,11 @@ class AgentRuntime:
         tool_timeout: float = 30.0,
         tool_executor: ToolExecutor | None = None,
         budget_limits: BudgetLimits | None = None,
+        aggregate_budget: BudgetTracker | None = None,
+        aggregate_observer: RuntimeObserver | None = None,
+        aggregate_context: dict[str, object] | None = None,
+        aggregate_input_cost_per_million: float = 0.0,
+        aggregate_output_cost_per_million: float = 0.0,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps 必须大于 0")
@@ -42,6 +47,11 @@ class AgentRuntime:
         self.budget_limits = budget_limits or BudgetLimits(
             max_model_requests=max_steps
         )
+        self.aggregate_budget = aggregate_budget
+        self.aggregate_observer = aggregate_observer
+        self.aggregate_context = aggregate_context or {}
+        self.aggregate_input_cost_per_million = aggregate_input_cost_per_million
+        self.aggregate_output_cost_per_million = aggregate_output_cost_per_million
         self.tool_executor = tool_executor or ToolExecutor(
             tools,
             ToolPolicy({name: "allow" for name in tools.names()}),
@@ -121,6 +131,7 @@ class AgentRuntime:
 
             try:
                 budget.before_model()
+                self._aggregate_before_model()
                 if stream_handler is not None:
                     observer.emit(
                         "model.stream.started",
@@ -133,6 +144,7 @@ class AgentRuntime:
                     tool_schemas,
                     handle_delta if stream_handler is not None else None,
                 )
+                self._aggregate_after_model(response.usage)
                 budget.after_model(response.usage)
                 observer.emit("budget.usage", budget.snapshot(), step=step)
             except BudgetExceeded as exc:
@@ -255,6 +267,7 @@ class AgentRuntime:
             for call in assistant_message.tool_calls:
                 try:
                     budget.before_tool()
+                    self._aggregate_before_tool()
                 except BudgetExceeded as exc:
                     observer.emit(
                         "budget.exceeded",
@@ -339,6 +352,59 @@ class AgentRuntime:
             step=self.max_steps,
         )
         raise error
+
+    def _aggregate_before_model(self) -> None:
+        if self.aggregate_budget is None:
+            return
+        try:
+            self.aggregate_budget.before_model()
+        except BudgetExceeded as exc:
+            self._emit_aggregate_exceeded(exc)
+            raise
+
+    def _aggregate_after_model(self, usage) -> None:
+        if self.aggregate_budget is None:
+            return
+        try:
+            self.aggregate_budget.after_model(
+                usage,
+                input_cost_per_million=self.aggregate_input_cost_per_million,
+                output_cost_per_million=self.aggregate_output_cost_per_million,
+            )
+        except BudgetExceeded as exc:
+            self._emit_aggregate_exceeded(exc)
+            raise
+        self._emit_aggregate_usage()
+
+    def _aggregate_before_tool(self) -> None:
+        if self.aggregate_budget is None:
+            return
+        try:
+            self.aggregate_budget.before_tool()
+        except BudgetExceeded as exc:
+            self._emit_aggregate_exceeded(exc)
+            raise
+        self._emit_aggregate_usage()
+
+    def _emit_aggregate_usage(self) -> None:
+        if self.aggregate_observer is not None and self.aggregate_budget is not None:
+            self.aggregate_observer.emit(
+                "multi_agent.budget.usage",
+                {**self.aggregate_context, **self.aggregate_budget.snapshot()},
+            )
+
+    def _emit_aggregate_exceeded(self, exc: BudgetExceeded) -> None:
+        if self.aggregate_observer is not None and self.aggregate_budget is not None:
+            self.aggregate_observer.emit(
+                "multi_agent.budget.exceeded",
+                {
+                    **self.aggregate_context,
+                    "dimension": exc.dimension,
+                    "limit": exc.limit,
+                    "actual": exc.actual,
+                    **self.aggregate_budget.snapshot(),
+                },
+            )
 
 
 def _elapsed_ms(started_at: float) -> float:

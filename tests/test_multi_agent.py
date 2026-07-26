@@ -12,7 +12,8 @@ from x_claw.agents import (
 )
 from x_claw.cli import _execute_turn
 from x_claw.config import AppConfig
-from x_claw.core.models import Message, ModelResponse
+from x_claw.core.budget import BudgetExceeded, BudgetLimits
+from x_claw.core.models import Message, ModelResponse, Usage
 from x_claw.observability import RunRecorder
 from x_claw.providers.fake import FakeProvider
 from x_claw.storage import AgentTaskStore, Database, RunStore, SessionStore
@@ -70,7 +71,7 @@ class MultiAgentSupervisorTest(unittest.IsolatedAsyncioTestCase):
         max_active = 0
         lock = asyncio.Lock()
 
-        async def runner(task):
+        async def runner(task, _limits, _budget):
             nonlocal active, max_active
             async with lock:
                 active += 1
@@ -101,6 +102,15 @@ class MultiAgentSupervisorTest(unittest.IsolatedAsyncioTestCase):
         event_types = [item["event_type"] for item in self.runs.events(self.root_run_id)]
         self.assertIn("agent.planning.completed", event_types)
         self.assertIn("agent.synthesis.completed", event_types)
+        phases = [
+            item["payload"]["phase"]
+            for item in self.runs.events(self.root_run_id)
+            if item["event_type"] == "agent.phase.changed"
+        ]
+        self.assertEqual(
+            phases,
+            ["planning", "delegating", "worker_running", "synthesizing"],
+        )
 
     async def test_one_worker_failure_does_not_cancel_siblings(self) -> None:
         provider = FakeProvider(
@@ -110,7 +120,7 @@ class MultiAgentSupervisorTest(unittest.IsolatedAsyncioTestCase):
             ]
         )
 
-        async def runner(task):
+        async def runner(task, _limits, _budget):
             if task.assigned_agent == "researcher":
                 raise RuntimeError("研究失败")
             return AgentTaskResult(
@@ -150,7 +160,7 @@ class MultiAgentSupervisorTest(unittest.IsolatedAsyncioTestCase):
             ]
         )
 
-        async def runner(task):
+        async def runner(task, _limits, _budget):
             await asyncio.sleep(0.1)
             return AgentTaskResult(task.id, task.assigned_agent, "completed", "too late")
 
@@ -187,7 +197,7 @@ class MultiAgentSupervisorTest(unittest.IsolatedAsyncioTestCase):
         )
         started = asyncio.Event()
 
-        async def runner(task):
+        async def runner(task, _limits, _budget):
             started.set()
             await asyncio.Event().wait()
 
@@ -215,6 +225,151 @@ class MultiAgentSupervisorTest(unittest.IsolatedAsyncioTestCase):
             if event["event_type"] == "agent.worker.cancelled"
         ]
         self.assertEqual(len(cancelled_events), 2)
+
+    async def test_planning_budget_exceeded_stops_before_workers(self) -> None:
+        provider = FakeProvider(
+            [
+                ModelResponse(
+                    Message(
+                        role="assistant",
+                        content=(
+                            '{"tasks":[{"agent":"researcher",'
+                            '"objective":"不会执行"}]}'
+                        ),
+                    ),
+                    usage=Usage(4, 3),
+                )
+            ]
+        )
+        worker_called = False
+
+        async def runner(task, _limits, _budget):
+            nonlocal worker_called
+            worker_called = True
+            return AgentTaskResult(task.id, task.assigned_agent, "completed", "")
+
+        supervisor = MultiAgentSupervisor(
+            provider,
+            self.registry,
+            self.tasks,
+            self.recorder,
+            root_run_id=self.root_run_id,
+            worker_names=["researcher"],
+            worker_runner=runner,
+            budget_limits=BudgetLimits(max_total_tokens=5),
+        )
+
+        with self.assertRaises(BudgetExceeded):
+            await supervisor.run("测试规划预算")
+
+        self.assertFalse(worker_called)
+        exceeded = next(
+            event
+            for event in self.runs.events(self.root_run_id)
+            if event["event_type"] == "multi_agent.budget.exceeded"
+        )
+        self.assertEqual(exceeded["payload"]["stage"], "planning")
+        self.assertEqual(exceeded["payload"]["dimension"], "total_tokens")
+
+    async def test_synthesis_budget_exceeded_uses_local_fallback(self) -> None:
+        provider = FakeProvider(
+            [
+                ModelResponse(
+                    Message(
+                        role="assistant",
+                        content=(
+                            '{"tasks":[{"agent":"researcher",'
+                            '"objective":"完成研究"}]}'
+                        ),
+                    ),
+                    usage=Usage(1, 1),
+                ),
+                ModelResponse(
+                    Message(role="assistant", content="超预算汇总"),
+                    usage=Usage(10, 10),
+                ),
+            ]
+        )
+
+        async def runner(task, _limits, _budget):
+            return AgentTaskResult(
+                task.id,
+                task.assigned_agent,
+                "completed",
+                "本地可用结论",
+            )
+
+        supervisor = MultiAgentSupervisor(
+            provider,
+            self.registry,
+            self.tasks,
+            self.recorder,
+            root_run_id=self.root_run_id,
+            worker_names=["researcher"],
+            worker_runner=runner,
+            budget_limits=BudgetLimits(max_total_tokens=10),
+        )
+        result = await supervisor.run("测试汇总预算")
+
+        self.assertIn("本地可用结论", result.answer)
+        events = self.runs.events(self.root_run_id)
+        fallback = next(
+            event
+            for event in events
+            if event["event_type"] == "agent.synthesis.fallback"
+        )
+        self.assertEqual(fallback["payload"]["reason"], "budget_exceeded")
+
+    async def test_worker_quotas_are_even_and_reserve_synthesis_request(self) -> None:
+        provider = FakeProvider(
+            [
+                ModelResponse(
+                    Message(
+                        role="assistant",
+                        content=(
+                            '{"tasks":['
+                            '{"agent":"researcher","objective":"研究"},'
+                            '{"agent":"reviewer","objective":"审查"}'
+                            "]}"
+                        ),
+                    )
+                ),
+                ModelResponse(Message(role="assistant", content="汇总")),
+            ]
+        )
+        quotas = {}
+
+        async def runner(task, limits, _budget):
+            quotas[task.assigned_agent] = limits.max_model_requests
+            return AgentTaskResult(
+                task.id,
+                task.assigned_agent,
+                "completed",
+                "完成",
+            )
+
+        supervisor = MultiAgentSupervisor(
+            provider,
+            self.registry,
+            self.tasks,
+            self.recorder,
+            root_run_id=self.root_run_id,
+            worker_names=["researcher", "reviewer"],
+            worker_runner=runner,
+            budget_limits=BudgetLimits(max_model_requests=6),
+        )
+        await supervisor.run("测试配额")
+
+        self.assertEqual(quotas, {"researcher": 2, "reviewer": 2})
+        allocation = next(
+            event
+            for event in self.runs.events(self.root_run_id)
+            if event["event_type"] == "multi_agent.budget.allocated"
+        )
+        self.assertEqual(
+            sum(item["max_model_requests"] for item in allocation["payload"]["workers"]),
+            4,
+        )
 
 
 class AgentIsolationTest(unittest.IsolatedAsyncioTestCase):
@@ -302,6 +457,7 @@ class DatabaseMigrationTest(unittest.TestCase):
                     "task_id",
                     "agent_name",
                     "request_id",
+                    "phase",
                 }
                 <= columns
             )

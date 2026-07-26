@@ -19,6 +19,12 @@ class Database:
             _ensure_column(connection, "runs", "task_id", "TEXT")
             _ensure_column(connection, "runs", "agent_name", "TEXT")
             _ensure_column(connection, "runs", "request_id", "TEXT")
+            _ensure_column(
+                connection,
+                "runs",
+                "phase",
+                "TEXT NOT NULL DEFAULT 'running'",
+            )
             _ensure_column(connection, "memories", "embedding_json", "TEXT")
             _ensure_column(connection, "memories", "embedding_model", "TEXT")
             _ensure_column(
@@ -73,6 +79,7 @@ CREATE TABLE IF NOT EXISTS runs (
     provider TEXT NOT NULL,
     model TEXT NOT NULL,
     status TEXT NOT NULL,
+    phase TEXT NOT NULL DEFAULT 'running',
     error TEXT,
     parent_run_id TEXT,
     root_run_id TEXT,

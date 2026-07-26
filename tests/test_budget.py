@@ -70,6 +70,49 @@ class RuntimeBudgetTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(exceeded["dimension"], "total_tokens")
 
+    async def test_runtime_enforces_shared_multi_agent_budget(self) -> None:
+        class Observer:
+            def __init__(self):
+                self.events = []
+
+            def emit(self, event_type, payload, *, step=None):
+                self.events.append((event_type, payload))
+
+            def record_message(self, message, *, step=None):
+                pass
+
+        provider = FakeProvider(
+            [
+                ModelResponse(
+                    Message(role="assistant", content="worker output"),
+                    usage=Usage(input_tokens=8, output_tokens=8),
+                )
+            ]
+        )
+        root_observer = Observer()
+        root_budget = BudgetTracker(BudgetLimits(max_total_tokens=10))
+        runtime = AgentRuntime(
+            provider,
+            ToolRegistry(),
+            budget_limits=BudgetLimits(max_total_tokens=100),
+            aggregate_budget=root_budget,
+            aggregate_observer=root_observer,
+            aggregate_context={"stage": "worker", "task_id": "task-1"},
+        )
+
+        with self.assertRaises(BudgetExceeded):
+            await runtime.run("hello")
+
+        event, payload = next(
+            item
+            for item in root_observer.events
+            if item[0] == "multi_agent.budget.exceeded"
+        )
+        self.assertEqual(event, "multi_agent.budget.exceeded")
+        self.assertEqual(payload["stage"], "worker")
+        self.assertEqual(payload["task_id"], "task-1")
+        self.assertEqual(payload["total_tokens"], 16)
+
 
 if __name__ == "__main__":
     unittest.main()

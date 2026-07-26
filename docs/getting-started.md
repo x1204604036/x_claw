@@ -390,6 +390,21 @@ x-claw multi-run "审查项目" --worker researcher --worker reviewer
 
 实现边界：委派深度固定为 1，Supervisor 最多生成 `max_worker_tasks` 个任务；Worker 拥有独立 Session 和子 Run，并受并发数、超时、Tool / Skill 白名单限制。一个 Worker 失败时，其他 Worker 仍可完成，Supervisor 会带失败信息进行降级汇总。
 
+多 Agent 根 Run 统一统计规划、所有 Worker 和最终汇总的模型请求、Token、工具
+次数、费用与总时间。规划完成后会保留一次汇总请求和一部分汇总 Token，再把余额
+尽量平均分给 Worker。Worker 同时受到自己的子配额和根任务总预算约束；未使用的
+子配额不会计入消耗，仍留在根预算中。汇总预算不足或模型失败时使用本地 Worker
+结果降级汇总。
+
+根 Run 的 `phase` 会依次变为：
+
+```text
+planning → delegating → worker_running → synthesizing → completed
+```
+
+还可能以 `failed`、`cancelled` 或 `budget_exceeded` 结束。Web Run Trace 会展示
+根预算累计值和每个 Worker 的 Token、模型请求、工具、耗时与错误。
+
 根 Run 中会记录任务规划、委派、Worker 状态和汇总事件；子 Run 保留各自的模型、Tool、Skill 轨迹：
 
 ```bash
@@ -405,6 +420,9 @@ agent.task.created / agent.task.started
 agent.task.completed / agent.task.failed
 agent.worker.cancelled
 agent.synthesis.started / agent.synthesis.completed / agent.synthesis.failed
+agent.phase.changed
+multi_agent.budget.prepared / multi_agent.budget.allocated
+multi_agent.budget.usage / multi_agent.budget.exceeded
 ```
 
 查看最近 Run、筛选状态或 Agent：
@@ -547,6 +565,9 @@ Agent 会收到结构化失败结果并继续生成回答。审批记录保存�
 `input_cost_per_million`、`output_cost_per_million`，再设置
 `max_estimated_cost_usd`。超过预算会写入 `budget.exceeded`，Run 安全结束，页面
 Trace 会展示累计 Token、预估费用及超限维度。
+
+对 `multi-run`，同一组配置同时作为根任务聚合上限；Worker 再从根预算余额中获得
+子配额。根级超限事件为 `multi_agent.budget.exceeded`。
 
 Run 日志会记录 `time_to_first_token_ms`、`stream_duration_ms`、
 `chunk_count`、`output_chars` 和取消发生阶段。模型在尚未输出文本前失败时可以

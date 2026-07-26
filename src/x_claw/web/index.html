@@ -214,6 +214,8 @@ function handleRunEvent(data){
   const e=data.event,p=data.payload||{};
   if(e==="approval.required")showApproval(p);
   else if(e==="budget.exceeded")setPhase(`执行预算已超限：${p.dimension||""}`);
+  else if(e==="multi_agent.budget.exceeded")setPhase(`根任务预算超限：${p.stage||""} / ${p.dimension||""}`);
+  else if(e==="agent.phase.changed")setPhase({planning:"Supervisor 正在规划",delegating:"正在分配 Worker 配额",worker_running:"Worker 正在执行",synthesizing:"Supervisor 正在汇总"}[p.phase]||`阶段：${p.phase||""}`);
   else if(e==="context.prepared")setPhase("正在组装上下文");
   else if(e==="model.requested"||e==="model.stream.started")setPhase(state.mode==="multi"?"Worker 模型处理中":"模型正在生成");
   else if(e==="tool.started")setPhase(`工具 ${p.name||""} 执行中`);
@@ -258,11 +260,12 @@ function resizeInput(){const el=$("input");el.style.height="auto";el.style.heigh
 async function openRun(id){
   $("drawer").classList.add("open");$("drawerBody").innerHTML="<p style='color:var(--muted)'>加载 Trace…</p>";
   try{
-    const d=await api(`/v1/runs/${id}`),m=d.metrics;
+    const d=await api(`/v1/runs/${id}`),m=d.metrics,aggregate=m.aggregate_budget;
+    const workers=(d.worker_metrics||[]).map(w=>{const x=w.metrics||{};return `<div class="item"><strong>${escapeHtml(w.assigned_agent)}</strong><span class="badge">${escapeHtml(w.status)}</span><div class="memory-score">Token ${(x.input_tokens||0)+(x.output_tokens||0)} · 模型 ${x.model_requests||0} · 工具 ${x.tool_calls||0} · ${Math.round(x.wall_duration_ms||0)} ms</div>${w.error?`<div style="color:var(--bad)">${escapeHtml(w.error)}</div>`:""}</div>`}).join("");
     $("drawerBody").innerHTML=`<div class="metric-grid">
-      ${metric("状态",d.run.status)}${metric("Agent",d.run.agent_name||"-")}${metric("模型请求",m.model_requests)}${metric("Token",m.input_tokens+m.output_tokens)}
+      ${metric("状态",d.run.status)}${metric("阶段",d.run.phase||"-")}${metric("Agent",d.run.agent_name||"-")}${metric("模型请求",m.model_requests)}${metric("Token",m.input_tokens+m.output_tokens)}
       ${metric("首字耗时",m.time_to_first_token_ms==null?"-":Math.round(m.time_to_first_token_ms)+" ms")}${metric("流分块",m.stream_chunks||0)}${metric("预估费用","$"+(m.estimated_cost_usd||0).toFixed(6))}${metric("预算超限",m.budget_exceeded||0)}${metric("重试",m.retry_count)}${metric("总耗时",Math.round(m.wall_duration_ms||0)+" ms")}${metric("工具调用",m.tool_calls)}${metric("Worker",m.worker_tasks)}
-    </div><h3>事件时间线</h3>${d.events.map(e=>`<div class="event"><div class="event-name">${escapeHtml(e.event_type)}</div><div class="event-data">${escapeHtml(JSON.stringify(e.payload,null,2))}</div></div>`).join("")}`;
+    </div>${aggregate?`<h3>根任务预算</h3><div class="metric-grid">${metric("总模型请求",aggregate.model_requests||0)}${metric("总 Token",aggregate.total_tokens||0)}${metric("总工具调用",aggregate.tool_calls||0)}${metric("总费用","$"+Number(aggregate.estimated_cost_usd||0).toFixed(6))}</div>`:""}${workers?`<h3>Worker 明细</h3>${workers}`:""}<h3>事件时间线</h3>${d.events.map(e=>`<div class="event"><div class="event-name">${escapeHtml(e.event_type)}</div><div class="event-data">${escapeHtml(JSON.stringify(e.payload,null,2))}</div></div>`).join("")}`;
   }catch(e){$("drawerBody").textContent=e.message}
 }
 function metric(label,value){return `<div class="metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`}

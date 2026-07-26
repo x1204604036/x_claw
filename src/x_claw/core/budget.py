@@ -40,14 +40,30 @@ class BudgetTracker:
         self.model_requests += 1
         self._check("model_requests", self.limits.max_model_requests, self.model_requests)
 
-    def after_model(self, usage: Usage) -> None:
+    def after_model(
+        self,
+        usage: Usage,
+        *,
+        input_cost_per_million: float | None = None,
+        output_cost_per_million: float | None = None,
+    ) -> None:
         self.input_tokens += usage.input_tokens
         self.output_tokens += usage.output_tokens
         total = self.input_tokens + self.output_tokens
         self._check("total_tokens", self.limits.max_total_tokens, total)
-        self.estimated_cost_usd = (
-            self.input_tokens * self.limits.input_cost_per_million
-            + self.output_tokens * self.limits.output_cost_per_million
+        input_rate = (
+            self.limits.input_cost_per_million
+            if input_cost_per_million is None
+            else input_cost_per_million
+        )
+        output_rate = (
+            self.limits.output_cost_per_million
+            if output_cost_per_million is None
+            else output_cost_per_million
+        )
+        self.estimated_cost_usd += (
+            usage.input_tokens * input_rate
+            + usage.output_tokens * output_rate
         ) / 1_000_000
         if self.limits.max_estimated_cost_usd > 0:
             self._check(
@@ -70,6 +86,39 @@ class BudgetTracker:
             "total_tokens": self.input_tokens + self.output_tokens,
             "estimated_cost_usd": round(self.estimated_cost_usd, 8),
             "elapsed_seconds": round(time.monotonic() - self.started_at, 3),
+        }
+
+    def remaining(self) -> dict[str, int | float]:
+        snapshot = self.snapshot()
+        cost_remaining = (
+            max(
+                0.0,
+                self.limits.max_estimated_cost_usd
+                - float(snapshot["estimated_cost_usd"]),
+            )
+            if self.limits.max_estimated_cost_usd > 0
+            else 0.0
+        )
+        return {
+            "duration_seconds": max(
+                0.0,
+                self.limits.max_duration_seconds
+                - float(snapshot["elapsed_seconds"]),
+            ),
+            "model_requests": max(
+                0,
+                self.limits.max_model_requests
+                - int(snapshot["model_requests"]),
+            ),
+            "tool_calls": max(
+                0,
+                self.limits.max_tool_calls - int(snapshot["tool_calls"]),
+            ),
+            "total_tokens": max(
+                0,
+                self.limits.max_total_tokens - int(snapshot["total_tokens"]),
+            ),
+            "estimated_cost_usd": cost_remaining,
         }
 
     def _check_duration(self) -> None:

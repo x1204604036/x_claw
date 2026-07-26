@@ -195,7 +195,7 @@ x_claw/
 │   └── skills/
 │       ├── calculator-guide/SKILL.md
 │       └── project-summary/SKILL.md
-└── tests/                         # 75 个自动化测试（含可选 Live 测试）
+└── tests/                         # 80 个自动化测试（含可选 Live 测试）
 ```
 
 运行后会生成：
@@ -931,12 +931,29 @@ x-claw multi-run "分析项目" \
 - 使用自己的 Provider、System Prompt、Tool、Skill、max_steps；
 - 默认并行执行，受 `max_worker_concurrency` 限制；
 - 受 `worker_timeout_seconds` 限制。
+- 同时检查 Worker 子配额和根任务聚合预算。
 
 任一 Worker 失败不会阻止其他 Worker。失败信息也会进入最终汇总。
 
-规划模型失败或返回非法 JSON 时使用规则回退。汇总模型失败或返回空文本时使用本地回退汇总。
+规划模型失败或返回非法 JSON 时使用规则回退。汇总模型失败、返回空文本或预算
+不足时使用本地回退汇总。
 
-当前规划和汇总调用没有接入 `BudgetTracker`，根 Run 的预算指标主要来自 Worker 的标准 Agent Runtime；这是后续统一预算边界时需要补齐的点。
+根级 `BudgetTracker` 覆盖规划、所有并发 Worker 和汇总。规划完成后会为汇总预留
+一次模型请求和最多 2000 Token（或剩余 Token 的 20%），其余模型请求、Token、
+工具次数和启用时的费用额度尽量平均分给 Worker。Worker Runtime 每次调用模型或
+工具时先检查自己的配额，再同步扣减根预算；因此并发不会绕过总上限。
+
+根 Run 的持久化 `phase` 为 `planning`、`delegating`、`worker_running`、
+`synthesizing`，最终
+随状态变为 `completed`、`failed`、`cancelled` 或 `budget_exceeded`。关键事件：
+
+```text
+agent.phase.changed
+multi_agent.budget.prepared
+multi_agent.budget.allocated
+multi_agent.budget.usage
+multi_agent.budget.exceeded
+```
 
 ## 13. 配置说明
 
@@ -1237,13 +1254,12 @@ Live Provider 测试依赖真实环境变量，未配置时会跳过。
 - Skill 选择是规则打分，不是 Embedding 或模型路由；
 - Skill 的 references/scripts 不会自动加载或执行；
 - ToolCall 当前逐个执行，不在单个 Agent Step 内并行；
-- Supervisor 规划/汇总未统一纳入标准 `BudgetTracker`；
 - SQLite 迁移是加列式兼容，不是版本化 Migration；
 - 当前没有认证，Web 服务应默认只监听 `127.0.0.1`；
 - Shell Tool 未实现并默认 deny；
 - README 中部分“建议架构”是早期蓝图，不代表当前代码存在对应文件。
 
-这些边界也正好构成后续迭代路线：真实 Embedding、LLM Memory Extractor、统一多 Agent Budget、版本化 Migration、鉴权和更成熟的 Skill 资源系统。
+这些边界也正好构成后续迭代路线：真实 Embedding、LLM Memory Extractor、版本化 Migration、鉴权和更成熟的 Skill 资源系统。
 
 ## 20. 一句话讲清项目
 

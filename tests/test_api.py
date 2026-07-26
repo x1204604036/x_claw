@@ -233,7 +233,15 @@ class WebApiTest(unittest.TestCase):
                 detail = client.get(f"/v1/runs/{runs[0]['id']}").json()
                 self.assertEqual(len(detail["children"]), 2)
                 self.assertEqual(len(detail["tasks"]), 2)
+                self.assertEqual(len(detail["worker_metrics"]), 2)
+                self.assertTrue(
+                    all(item["metrics"] for item in detail["worker_metrics"])
+                )
                 self.assertEqual(detail["metrics"]["model_requests"], 4)
+                self.assertEqual(
+                    detail["metrics"]["aggregate_budget"]["model_requests"],
+                    4,
+                )
                 self.assertEqual(detail["metrics"]["stream_requests"], 1)
                 self.assertGreater(detail["metrics"]["stream_chunks"], 0)
                 request_ids = {

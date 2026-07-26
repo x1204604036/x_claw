@@ -6,8 +6,9 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from ..core.budget import BudgetExceeded, BudgetLimits, BudgetTracker
 from ..core.models import Message
 from ..core.protocols import LLMProvider
 from ..core.streaming import StreamHandler, generate_with_stream
@@ -16,7 +17,10 @@ from ..storage.tasks import AgentTaskStore
 from .registry import AgentRegistry
 from .tasks import AgentTask, AgentTaskResult
 
-WorkerRunner = Callable[[AgentTask], Awaitable[AgentTaskResult]]
+WorkerRunner = Callable[
+    [AgentTask, BudgetLimits, BudgetTracker],
+    Awaitable[AgentTaskResult],
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +45,7 @@ class MultiAgentSupervisor:
         max_concurrency: int = 3,
         worker_timeout_seconds: float = 180.0,
         stream_handler: StreamHandler | None = None,
+        budget_limits: BudgetLimits | None = None,
     ) -> None:
         self.provider = provider
         self.registry = registry
@@ -53,15 +58,30 @@ class MultiAgentSupervisor:
         self.max_concurrency = max(1, max_concurrency)
         self.worker_timeout_seconds = worker_timeout_seconds
         self.stream_handler = stream_handler
+        self.budget_limits = budget_limits or BudgetLimits()
+        self.budget = BudgetTracker(self.budget_limits)
         for name in self.worker_names:
             self.registry.get(name)
 
     async def run(self, objective: str) -> MultiAgentResult:
         self.recorder.emit(
+            "multi_agent.budget.prepared",
+            {
+                "max_duration_seconds": self.budget_limits.max_duration_seconds,
+                "max_model_requests": self.budget_limits.max_model_requests,
+                "max_tool_calls": self.budget_limits.max_tool_calls,
+                "max_total_tokens": self.budget_limits.max_total_tokens,
+                "max_estimated_cost_usd": self.budget_limits.max_estimated_cost_usd,
+            },
+        )
+        self._set_phase("planning")
+        self.recorder.emit(
             "agent.delegation.started",
             {"objective": objective, "workers": self.worker_names},
         )
         tasks = await self._plan(objective)
+        self._set_phase("delegating")
+        worker_limits = self._allocate_worker_limits(tasks)
         for task in tasks:
             self.task_store.create(task, self.root_run_id, self.root_run_id)
             self.recorder.emit(
@@ -74,20 +94,39 @@ class MultiAgentSupervisor:
                 },
             )
 
+        self._set_phase("worker_running")
         semaphore = asyncio.Semaphore(self.max_concurrency)
         results_by_id: dict[str, AgentTaskResult] = {}
 
         async def run_one(task: AgentTask) -> None:
             worker_started_at = time.monotonic()
+            limits = worker_limits.get(task.id)
             try:
                 async with semaphore:
                     self.task_store.start(task.id)
                     self.recorder.emit(
                         "agent.task.started",
-                        {"task_id": task.id, "assigned_agent": task.assigned_agent},
+                        {
+                            "task_id": task.id,
+                            "assigned_agent": task.assigned_agent,
+                            "budget": (
+                                {
+                                    "max_model_requests": limits.max_model_requests,
+                                    "max_tool_calls": limits.max_tool_calls,
+                                    "max_total_tokens": limits.max_total_tokens,
+                                    "max_estimated_cost_usd": (
+                                        limits.max_estimated_cost_usd
+                                    ),
+                                }
+                                if limits is not None
+                                else None
+                            ),
+                        },
                     )
+                    if limits is None:
+                        raise BudgetExceeded("worker_quota", 1, 0)
                     async with asyncio.timeout(self.worker_timeout_seconds):
-                        result = await self.worker_runner(task)
+                        result = await self.worker_runner(task, limits, self.budget)
             except TimeoutError:
                 result = AgentTaskResult(
                     task_id=task.id,
@@ -104,12 +143,26 @@ class MultiAgentSupervisor:
                     summary="",
                     error="父任务取消",
                 )
+                child_run = self.recorder.run_store.for_task(task.id)
+                if child_run:
+                    cancelled = replace(
+                        cancelled,
+                        child_run_id=child_run["id"],
+                    )
                 self.task_store.finish(cancelled)
                 self.recorder.emit(
                     "agent.worker.cancelled",
                     {"task_id": task.id, "assigned_agent": task.assigned_agent},
                 )
                 raise
+            except BudgetExceeded as exc:
+                result = AgentTaskResult(
+                    task_id=task.id,
+                    assigned_agent=task.assigned_agent,
+                    status="budget_exceeded",
+                    summary="",
+                    error=str(exc),
+                )
             except Exception as exc:
                 result = AgentTaskResult(
                     task_id=task.id,
@@ -118,6 +171,9 @@ class MultiAgentSupervisor:
                     summary="",
                     error=f"{type(exc).__name__}: {exc}",
                 )
+            child_run = self.recorder.run_store.for_task(task.id)
+            if child_run and result.child_run_id is None:
+                result = replace(result, child_run_id=child_run["id"])
             self.task_store.finish(result)
             results_by_id[task.id] = result
             event = (
@@ -150,6 +206,7 @@ class MultiAgentSupervisor:
                 "failed": sum(item.status != "completed" for item in results),
             },
         )
+        self._set_phase("synthesizing")
         answer = await self._synthesize(objective, results)
         return MultiAgentResult(answer=answer, tasks=tuple(tasks), results=results)
 
@@ -175,6 +232,7 @@ class MultiAgentSupervisor:
         )
         model_started_at = time.monotonic()
         try:
+            self._budget_before_model("planning")
             response = await self.provider.generate(
                 [
                     Message(role="system", content="你是多 Agent 任务规划器。"),
@@ -182,6 +240,9 @@ class MultiAgentSupervisor:
                 ],
                 [],
             )
+            self._budget_after_model("planning", response)
+        except BudgetExceeded:
+            raise
         except Exception as exc:
             self.recorder.emit(
                 "agent.planning.model.failed",
@@ -294,6 +355,7 @@ class MultiAgentSupervisor:
 
         try:
             model_started_at = time.monotonic()
+            self._budget_before_model("synthesis")
             if self.stream_handler is not None:
                 self.recorder.emit(
                     "agent.synthesis.stream.started",
@@ -317,6 +379,7 @@ class MultiAgentSupervisor:
                 [],
                 handle_delta if self.stream_handler is not None else None,
             )
+            self._budget_after_model("synthesis", response)
             if self.stream_handler is not None:
                 self.recorder.emit(
                     "agent.synthesis.stream.completed",
@@ -335,6 +398,16 @@ class MultiAgentSupervisor:
                 _model_metrics(response, model_started_at, self.provider),
             )
             answer = response.message.content or self._fallback_synthesis(results)
+        except BudgetExceeded as exc:
+            self.recorder.emit(
+                "agent.synthesis.fallback",
+                {
+                    "reason": "budget_exceeded",
+                    "dimension": exc.dimension,
+                    "message": str(exc),
+                },
+            )
+            answer = self._fallback_synthesis(results)
         except asyncio.CancelledError:
             if self.stream_handler is not None:
                 self.recorder.emit(
@@ -362,6 +435,114 @@ class MultiAgentSupervisor:
             {"result": answer},
         )
         return answer
+
+    def _set_phase(self, phase: str) -> None:
+        self.recorder.run_store.set_phase(self.root_run_id, phase)
+        self.recorder.emit("agent.phase.changed", {"phase": phase})
+
+    def _budget_before_model(self, stage: str) -> None:
+        try:
+            self.budget.before_model()
+        except BudgetExceeded as exc:
+            self._emit_budget_exceeded(stage, exc)
+            raise
+
+    def _budget_after_model(self, stage: str, response) -> None:
+        try:
+            self.budget.after_model(response.usage)
+        except BudgetExceeded as exc:
+            self._emit_budget_exceeded(stage, exc)
+            raise
+        self.recorder.emit(
+            "multi_agent.budget.usage",
+            {"stage": stage, **self.budget.snapshot()},
+        )
+
+    def _emit_budget_exceeded(self, stage: str, exc: BudgetExceeded) -> None:
+        self.recorder.emit(
+            "multi_agent.budget.exceeded",
+            {
+                "stage": stage,
+                "dimension": exc.dimension,
+                "limit": exc.limit,
+                "actual": exc.actual,
+                **self.budget.snapshot(),
+            },
+        )
+
+    def _allocate_worker_limits(
+        self,
+        tasks: Sequence[AgentTask],
+    ) -> dict[str, BudgetLimits | None]:
+        if not tasks:
+            return {}
+        remaining = self.budget.remaining()
+        task_count = len(tasks)
+        model_total = max(0, int(remaining["model_requests"]) - 1)
+        token_remaining = int(remaining["total_tokens"])
+        synthesis_token_reserve = min(2000, max(1, token_remaining // 5))
+        token_total = max(0, token_remaining - synthesis_token_reserve)
+        tool_total = int(remaining["tool_calls"])
+        cost_remaining = float(remaining["estimated_cost_usd"])
+        worker_cost_total = (
+            cost_remaining * 0.8
+            if self.budget_limits.max_estimated_cost_usd > 0
+            else 0.0
+        )
+
+        model_shares = _integer_shares(model_total, task_count)
+        token_shares = _integer_shares(token_total, task_count)
+        tool_shares = _integer_shares(tool_total, task_count)
+        cost_share = worker_cost_total / task_count if task_count else 0.0
+        allocated: dict[str, BudgetLimits | None] = {}
+        for index, task in enumerate(tasks):
+            if model_shares[index] < 1 or token_shares[index] < 1:
+                allocated[task.id] = None
+                continue
+            allocated[task.id] = BudgetLimits(
+                max_duration_seconds=min(
+                    self.worker_timeout_seconds,
+                    max(0.001, float(remaining["duration_seconds"])),
+                ),
+                max_model_requests=model_shares[index],
+                max_tool_calls=max(1, tool_shares[index]),
+                max_total_tokens=token_shares[index],
+                max_estimated_cost_usd=cost_share,
+            )
+        self.recorder.emit(
+            "multi_agent.budget.allocated",
+            {
+                "synthesis_token_reserve": synthesis_token_reserve,
+                "workers": [
+                    {
+                        "task_id": task.id,
+                        "assigned_agent": task.assigned_agent,
+                        "max_model_requests": (
+                            allocated[task.id].max_model_requests
+                            if allocated[task.id]
+                            else 0
+                        ),
+                        "max_tool_calls": (
+                            allocated[task.id].max_tool_calls
+                            if allocated[task.id]
+                            else 0
+                        ),
+                        "max_total_tokens": (
+                            allocated[task.id].max_total_tokens
+                            if allocated[task.id]
+                            else 0
+                        ),
+                        "max_estimated_cost_usd": (
+                            allocated[task.id].max_estimated_cost_usd
+                            if allocated[task.id]
+                            else 0
+                        ),
+                    }
+                    for task in tasks
+                ],
+            },
+        )
+        return allocated
 
     @staticmethod
     def _fallback_synthesis(results: Sequence[AgentTaskResult]) -> str:
@@ -409,3 +590,10 @@ def _model_failure_metrics(exc: Exception, started_at: float) -> dict[str, objec
         "retryable": getattr(exc, "retryable", None),
         "status_code": getattr(exc, "status_code", None),
     }
+
+
+def _integer_shares(total: int, count: int) -> list[int]:
+    if count <= 0:
+        return []
+    base, remainder = divmod(max(0, total), count)
+    return [base + (1 if index < remainder else 0) for index in range(count)]

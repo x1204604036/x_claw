@@ -67,6 +67,11 @@ _LIVE_EVENT_TYPES = {
     "budget.prepared",
     "budget.usage",
     "budget.exceeded",
+    "agent.phase.changed",
+    "multi_agent.budget.prepared",
+    "multi_agent.budget.allocated",
+    "multi_agent.budget.usage",
+    "multi_agent.budget.exceeded",
 }
 
 
@@ -385,10 +390,26 @@ def create_app(
         if not run:
             raise HTTPException(404, "Run 不存在")
         root_run_id = run.get("root_run_id") or run_id
+        tasks = services.tasks.list_for_root(root_run_id)
         return {
             "run": run,
             "children": services.runs.children(run_id),
-            "tasks": services.tasks.list_for_root(root_run_id),
+            "tasks": tasks,
+            "worker_metrics": [
+                {
+                    "task_id": task["id"],
+                    "assigned_agent": task["assigned_agent"],
+                    "status": task["status"],
+                    "error": task["error"],
+                    "child_run_id": task["child_run_id"],
+                    "metrics": (
+                        services.runs.metrics(task["child_run_id"])
+                        if task["child_run_id"]
+                        else None
+                    ),
+                }
+                for task in tasks
+            ],
             "metrics": services.runs.metrics(
                 run_id,
                 include_children=root_run_id == run_id,

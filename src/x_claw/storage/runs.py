@@ -31,9 +31,9 @@ class RunStore:
             connection.execute(
                 """
                 INSERT INTO runs(
-                    id, session_id, provider, model, status, started_at,
+                    id, session_id, provider, model, status, phase, started_at,
                     parent_run_id, root_run_id, task_id, agent_name, request_id
-                ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, 'running', 'running', ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -53,8 +53,19 @@ class RunStore:
     def finish(self, run_id: str, *, status: str, error: str | None = None) -> None:
         with self.database.connect() as connection:
             connection.execute(
-                "UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ?",
-                (status, error, utc_now(), run_id),
+                """
+                UPDATE runs
+                SET status = ?, phase = ?, error = ?, ended_at = ?
+                WHERE id = ?
+                """,
+                (status, status, error, utc_now(), run_id),
+            )
+
+    def set_phase(self, run_id: str, phase: str) -> None:
+        with self.database.connect() as connection:
+            connection.execute(
+                "UPDATE runs SET phase = ? WHERE id = ? AND status = 'running'",
+                (phase, run_id),
             )
 
     def add_event(
@@ -172,6 +183,14 @@ class RunStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def for_task(self, task_id: str) -> dict[str, Any] | None:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 1",
+                (task_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
     def metrics(self, run_id: str, *, include_children: bool = False) -> dict[str, Any]:
         run_ids = [run_id]
         if include_children:
@@ -229,6 +248,17 @@ class RunStore:
             ]
             if current:
                 latest_budget_events.append(current[-1])
+        aggregate_budget_events = [
+            event
+            for event in self.events(run_id)
+            if event["event_type"]
+            in {"multi_agent.budget.usage", "multi_agent.budget.exceeded"}
+        ]
+        aggregate_budget = (
+            aggregate_budget_events[-1]["payload"]
+            if aggregate_budget_events
+            else None
+        )
         run = self.get(run_id)
         return {
             "run_count": len(run_ids),
@@ -288,15 +318,22 @@ class RunStore:
                 3,
             ),
             "estimated_cost_usd": round(
-                sum(
-                    float(event["payload"].get("estimated_cost_usd", 0))
-                    for event in latest_budget_events
+                (
+                    float(aggregate_budget.get("estimated_cost_usd", 0))
+                    if aggregate_budget is not None
+                    else sum(
+                        float(event["payload"].get("estimated_cost_usd", 0))
+                        for event in latest_budget_events
+                    )
                 ),
                 8,
             ),
             "budget_exceeded": sum(
-                event["event_type"] == "budget.exceeded" for event in events
+                event["event_type"]
+                in {"budget.exceeded", "multi_agent.budget.exceeded"}
+                for event in events
             ),
+            "aggregate_budget": aggregate_budget,
             "tool_calls": len(tool_events),
             "tool_duration_ms": round(
                 sum(float(event["payload"].get("duration_ms", 0)) for event in tool_events),
