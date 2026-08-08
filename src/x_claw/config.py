@@ -81,7 +81,9 @@ class AppConfig:
         }
     )
     default_agent: str = "assistant"
-    agents: dict[str, AgentSpec] = field(default_factory=lambda: _load_agents({}))
+    agents: dict[str, AgentSpec] = field(
+        default_factory=lambda: _load_agents({}, default_provider="qwen")
+    )
     max_worker_concurrency: int = 3
     max_worker_tasks: int = 3
     worker_timeout_seconds: float = 180.0
@@ -194,7 +196,10 @@ class AppConfig:
             for name, action in tool_policy.items()
         ):
             raise ValueError("tool_policy 必须是工具名到 allow/ask/deny 的映射")
-        agents = _load_agents(raw.get("agents", {}))
+        agents = _load_agents(
+            raw.get("agents", {}),
+            default_provider=default_provider,
+        )
         default_agent = str(raw.get("default_agent", "assistant"))
         if default_agent not in agents:
             raise ValueError(f"default_agent 不存在: {default_agent}")
@@ -334,7 +339,11 @@ def _default_tool_policy() -> dict[str, str]:
     }
 
 
-def _load_agents(raw_agents: Any) -> dict[str, AgentSpec]:
+def _load_agents(
+    raw_agents: Any,
+    *,
+    default_provider: str = "qwen",
+) -> dict[str, AgentSpec]:
     if not isinstance(raw_agents, dict):
         raise ValueError("agents 必须是 TOML 表")
     definitions = _default_agent_data()
@@ -352,7 +361,7 @@ def _load_agents(raw_agents: Any) -> dict[str, AgentSpec]:
         agents[name] = AgentSpec(
             name=name,
             description=str(values.get("description", name)),
-            provider=str(values.get("provider", "qwen")),
+            provider=str(values.get("provider", default_provider)),
             model=str(values["model"]) if values.get("model") else None,
             system_prompt=str(
                 values.get("system_prompt", "你是一个可靠的个人 AI 助手。")
@@ -378,7 +387,6 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
     return {
         "assistant": {
             "description": "通用个人助手",
-            "provider": "qwen",
             "system_prompt": "你是一个可靠的个人 AI 助手。",
             "tools": [
                 "calculator",
@@ -394,7 +402,6 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
         },
         "supervisor": {
             "description": "负责拆解任务、委派 Worker 并汇总结果",
-            "provider": "qwen",
             "system_prompt": "你是多 Agent Supervisor，负责生成有限、清晰、可验证的子任务。",
             "tools": [],
             "skills": [],
@@ -403,7 +410,6 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
         },
         "researcher": {
             "description": "只读分析代码、文档和项目结构",
-            "provider": "qwen",
             "system_prompt": "你是只读研究员。基于文件证据分析问题，不修改任何文件。",
             "tools": ["list_files", "read_file", "file_info", "search_text"],
             "skills": ["project-summary"],
@@ -412,7 +418,6 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
         },
         "reviewer": {
             "description": "审查测试、安全边界和潜在风险",
-            "provider": "qwen",
             "system_prompt": "你是审查员。关注测试、安全、失败路径和可维护性，提供具体依据。",
             "tools": ["list_files", "read_file", "file_info", "search_text"],
             "skills": ["project-summary"],

@@ -28,6 +28,27 @@ class ConfigTest(unittest.TestCase):
             config = AppConfig.load("a-file-that-does-not-exist.toml")
 
         self.assertEqual(config.default_provider, "ollama")
+        self.assertTrue(
+            all(agent.provider == "ollama" for agent in config.agents.values())
+        )
+
+    def test_explicit_agent_provider_overrides_default_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "config.toml"
+            path.write_text(
+                """
+default_provider = "ollama"
+
+[agents.assistant]
+provider = "qwen"
+""",
+                encoding="utf-8",
+            )
+
+            config = AppConfig.load(path)
+
+        self.assertEqual(config.agents["assistant"].provider, "qwen")
+        self.assertEqual(config.agents["supervisor"].provider, "ollama")
 
     def test_stream_queue_must_be_positive(self) -> None:
         with self.assertRaisesRegex(ValueError, "stream_queue_maxsize"):

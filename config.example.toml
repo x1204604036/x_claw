@@ -44,7 +44,6 @@ shell = "deny"
 
 [agents.assistant]
 description = "通用个人助手"
-provider = "qwen"
 tools = ["calculator", "list_files", "read_file", "file_info", "search_text", "write_file"]
 skills = ["calculator-guide", "project-summary"]
 max_steps = 10
@@ -52,7 +51,6 @@ memory_scope = "shared"
 
 [agents.supervisor]
 description = "负责拆解任务、委派 Worker 并汇总结果"
-provider = "qwen"
 tools = []
 skills = []
 max_steps = 4
@@ -60,7 +58,6 @@ memory_scope = "shared"
 
 [agents.researcher]
 description = "只读分析代码、文档和项目结构"
-provider = "qwen"
 tools = ["list_files", "read_file", "file_info", "search_text"]
 skills = ["project-summary"]
 max_steps = 10
@@ -68,7 +65,6 @@ memory_scope = "none"
 
 [agents.reviewer]
 description = "审查测试、安全边界和潜在风险"
-provider = "qwen"
 tools = ["list_files", "read_file", "file_info", "search_text"]
 skills = ["project-summary"]
 max_steps = 10

@@ -12,6 +12,20 @@
 
 项目不会读取或复制其他目录中的真实密钥。
 
+内置的 `assistant`、`supervisor`、`researcher` 和 `reviewer` 默认继承
+`default_provider`。因此把它改成 `ollama` 后，Web、CLI 和多 Agent 都会默认使用
+Ollama。只有在 `[agents.<name>]` 中显式设置 `provider` 时，Agent 才会覆盖全局默认：
+
+```toml
+default_provider = "ollama"
+
+# 可选：只有这个 Agent 仍使用远程 Qwen
+[agents.reviewer]
+provider = "qwen"
+```
+
+修改配置后需要重启 `x-claw serve`。
+
 ## 本地启动
 
 ```bash

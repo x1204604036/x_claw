@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument(
         "--provider",
         choices=["qwen", "openai", "ollama"],
-        help="覆盖默认 Provider（默认是 qwen）",
+        help="覆盖当前 Agent 继承或显式配置的 Provider",
     )
     chat.add_argument("--model", help="覆盖本轮模型；必须出现在 Provider 的 models 中")
     chat.add_argument("--agent", help="使用指定 Agent；默认为 default_agent")

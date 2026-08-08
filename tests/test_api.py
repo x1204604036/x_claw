@@ -45,6 +45,48 @@ model = "assistant-test"
 
 
 class WebApiTest(unittest.TestCase):
+    def test_default_provider_is_inherited_by_builtin_agents_and_web_chat(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "config.toml"
+            config.write_text(
+                f"""
+default_provider = "ollama"
+workspace = "{(root / "workspace").as_posix()}"
+tool_workspace = "{root.as_posix()}"
+
+[providers.ollama]
+model = "local-test-model"
+models = ["local-test-model"]
+""",
+                encoding="utf-8",
+            )
+            selected: list[tuple[str | None, str | None]] = []
+
+            def factory(config, name=None, *, model=None):
+                selected.append((name, model))
+                provider = FakeProvider(
+                    [ModelResponse(Message(role="assistant", content="本地回答"))]
+                )
+                provider.name = name or "ollama"
+                provider.model = model or "local-test-model"
+                return provider
+
+            app = create_app(config, provider_factory=factory)
+            with TestClient(app) as client:
+                agents = client.get("/v1/agents").json()["agents"]
+                self.assertTrue(
+                    all(agent["provider"] == "ollama" for agent in agents)
+                )
+
+                response = client.post("/v1/chat", json={"message": "你好"})
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(selected, [("ollama", "local-test-model")])
+            run = app.state.services.runs.get(response.json()["run_id"])
+            self.assertEqual(run["provider"], "ollama")
+            self.assertEqual(run["model"], "local-test-model")
+
     def test_same_session_can_switch_models_per_request_and_logs_selection(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

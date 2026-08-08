@@ -972,6 +972,10 @@ multi_agent.budget.exceeded
 | memory_scope | shared / session / none |
 | tool_policy | Agent 级策略覆盖 |
 
+内置 Agent 没有写死 Provider，会继承全局 `default_provider`；只有用户在
+`[agents.<name>]` 中显式声明 `provider` 时才覆盖它。这个规则同时作用于 CLI、
+Web 单 Agent 和 Supervisor / Worker 多 Agent 流程。
+
 ### 13.2 重要全局配置
 
 每个 `[providers.<name>]` 使用 `model` 表示默认模型，使用 `models` 表示运行时
