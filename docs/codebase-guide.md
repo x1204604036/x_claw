@@ -187,8 +187,10 @@ x_claw/
 │   │   ├── tasks.py              # 多 Agent Task 状态
 │   │   └── approvals.py          # Web Tool 审批状态机
 │   ├── observability/
-│   │   ├── recorder.py           # SQLite + JSONL 双写
+│   │   ├── recorder.py           # SQLite Trace + 两类文件日志协调器
 │   │   ├── jsonl.py              # JSONL 文件落盘
+│   │   ├── system.py             # Web / CLI / Runtime 系统生命周期日志
+│   │   ├── model_calls.py        # LLM 输入、上下文、输出、Token 与耗时
 │   │   └── audit.py              # 非 Run 管理操作审计
 │   └── web/index.html            # 单页 Web 工作台
 ├── workspace/
@@ -203,7 +205,8 @@ x_claw/
 ```text
 workspace/
 ├── x_claw.db
-├── logs/x_claw_YYYY-MM-DD.jsonl
+├── logs/system/system_YYYY-MM-DD.jsonl
+├── logs/model_calls/model_calls_YYYY-MM-DD.jsonl
 └── artifacts/<run-id>/<tool-call-id>.json
 ```
 
@@ -1025,19 +1028,22 @@ SQLite 使用 WAL 模式并开启外键。
 
 ## 15. 日志、事件和指标
 
-### 15.1 双写
+### 15.1 SQLite Trace 与两类文件日志
 
-`RunRecorder.emit()` 同时写入：
+`RunRecorder.emit()` 继续把完整事件写入 SQLite `run_events`，用于 Web Run Trace、
+指标统计和流式断线恢复。文件日志按职责拆成：
 
-1. SQLite `run_events`；
-2. `workspace/logs/x_claw_YYYY-MM-DD.jsonl`。
+1. `workspace/logs/system/system_YYYY-MM-DD.jsonl`：交互和系统生命周期；
+2. `workspace/logs/model_calls/model_calls_YYYY-MM-DD.jsonl`：每次真实 LLM 调用。
 
-每条 JSONL：
+系统日志示例：
 
 ```json
 {
   "timestamp": "ISO-8601",
-  "event": "model.responded",
+  "category": "system",
+  "event": "response.formatting.started",
+  "source": "web",
   "session_id": "...",
   "run_id": "...",
   "request_id": "...",
@@ -1048,17 +1054,45 @@ SQLite 使用 WAL 模式并开启外键。
 }
 ```
 
+模型日志示例：
+
+```json
+{
+  "timestamp": "ISO-8601",
+  "category": "model_call",
+  "event": "model.call",
+  "status": "completed",
+  "stage": "agent_loop",
+  "session_id": "...",
+  "run_id": "...",
+  "request_id": "...",
+  "provider": "qwen",
+  "model": "qwen3.6-plus",
+  "input": {"role": "user", "content": "..."},
+  "context": [{"role": "system", "content": "..."}],
+  "tool_schemas": [],
+  "output": {"role": "assistant", "content": "..."},
+  "input_tokens": 100,
+  "output_tokens": 30,
+  "total_tokens": 130,
+  "estimated_input_tokens": 105,
+  "duration_ms": 820,
+  "time_to_first_token_ms": 240
+}
+```
+
 消息通过 `record_message()` 写入 `messages`。
 
 ### 15.2 脱敏
 
-Payload Key 包含以下文本时，值改为 `***REDACTED***`：
+Key 或正文包含以下敏感标记时，值改为 `***REDACTED***`：
 
 ```text
-api_key、authorization、password、secret
+api_key、authorization、Bearer、access token、password、secret、sk-...
 ```
 
-单个日志字符串超过 4000 字符会截断。注意这是基于 Key 名的日志脱敏，不是任意文本中的秘密扫描，因此不要主动把密钥放进普通 `content` 字段。
+模型日志单个字符串超过 20000 字符会截断。系统日志不会保存完整模型正文或流式
+delta，只保存字符数、Token、耗时、状态等系统排障信息。
 
 ### 15.3 关键事件顺序
 

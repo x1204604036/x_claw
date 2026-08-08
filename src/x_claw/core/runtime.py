@@ -109,7 +109,10 @@ class AgentRuntime:
             model_started_at = time.monotonic()
             chunk_count = 0
             streamed_chars = 0
+            streamed_parts: list[str] = []
             first_chunk_at: float | None = None
+            model_invoked = False
+            model_call_recorded = False
 
             async def handle_delta(delta: str) -> None:
                 nonlocal chunk_count, streamed_chars, first_chunk_at
@@ -117,6 +120,7 @@ class AgentRuntime:
                     first_chunk_at = time.monotonic()
                 chunk_count += 1
                 streamed_chars += len(delta)
+                streamed_parts.append(delta)
                 observer.emit(
                     "model.stream.delta",
                     {
@@ -138,12 +142,28 @@ class AgentRuntime:
                         {"provider": self.provider.name, "model": self.provider.model},
                         step=step,
                     )
+                model_invoked = True
                 response = await generate_with_stream(
                     self.provider,
                     messages,
                     tool_schemas,
                     handle_delta if stream_handler is not None else None,
                 )
+                _record_model_call(
+                    observer,
+                    messages,
+                    tool_schemas,
+                    status="completed",
+                    step=step,
+                    response=response,
+                    duration_ms=_elapsed_ms(model_started_at),
+                    time_to_first_token_ms=_first_token_ms(
+                        model_started_at,
+                        first_chunk_at,
+                    ),
+                    chunk_count=chunk_count,
+                )
+                model_call_recorded = True
                 self._aggregate_after_model(response.usage)
                 budget.after_model(response.usage)
                 observer.emit("budget.usage", budget.snapshot(), step=step)
@@ -160,6 +180,22 @@ class AgentRuntime:
                 )
                 raise
             except asyncio.CancelledError:
+                if model_invoked and not model_call_recorded:
+                    _record_model_call(
+                        observer,
+                        messages,
+                        tool_schemas,
+                        status="cancelled",
+                        step=step,
+                        error={"error": "CancelledError", "message": "模型调用已取消"},
+                        duration_ms=_elapsed_ms(model_started_at),
+                        time_to_first_token_ms=_first_token_ms(
+                            model_started_at,
+                            first_chunk_at,
+                        ),
+                        chunk_count=chunk_count,
+                        partial_output="".join(streamed_parts),
+                    )
                 if stream_handler is not None:
                     observer.emit(
                         "model.stream.cancelled",
@@ -195,6 +231,22 @@ class AgentRuntime:
                     int(failure.get("attempts", 1)) - 1,
                     0,
                 )
+                if model_invoked and not model_call_recorded:
+                    _record_model_call(
+                        observer,
+                        messages,
+                        tool_schemas,
+                        status="failed",
+                        step=step,
+                        error=failure,
+                        duration_ms=failure["duration_ms"],
+                        time_to_first_token_ms=_first_token_ms(
+                            model_started_at,
+                            first_chunk_at,
+                        ),
+                        chunk_count=chunk_count,
+                        partial_output="".join(streamed_parts),
+                    )
                 observer.emit(
                     "model.failed",
                     failure,
@@ -409,6 +461,17 @@ class AgentRuntime:
 
 def _elapsed_ms(started_at: float) -> float:
     return round((time.monotonic() - started_at) * 1000, 3)
+
+
+def _record_model_call(
+    observer,
+    messages,
+    tools,
+    **kwargs,
+) -> None:
+    recorder = getattr(observer, "record_model_call", None)
+    if recorder is not None:
+        recorder(messages, tools, **kwargs)
 
 
 def _first_token_ms(started_at: float, first_chunk_at: float | None) -> float | None:

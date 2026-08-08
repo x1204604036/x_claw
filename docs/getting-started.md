@@ -384,11 +384,29 @@ x-claw skill match "分析当前项目的架构"
 x-claw chat "分析当前项目的架构" --session project-review
 ```
 
-SQLite 数据库存放在 `workspace/x_claw.db`。每次 Query 的结构化日志同时写入：
+SQLite 数据库存放在 `workspace/x_claw.db`。文件日志按职责拆分：
 
 ```text
-workspace/logs/x_claw_YYYY-MM-DD.jsonl
+workspace/logs/
+├── system/system_YYYY-MM-DD.jsonl
+└── model_calls/model_calls_YYYY-MM-DD.jsonl
 ```
+
+系统日志记录 Web / CLI 请求进入、Runtime 阶段、调用模型前后、工具执行、响应格式化
+和返回完成等过程。它只保留模型正文的字符数等摘要，不写完整 Prompt、回答或流式
+分片，适合排查系统流程。
+
+模型调用日志每次 LLM 请求写一条完整记录，包括：
+
+- `session_id`、`run_id`、`request_id`、Agent 阶段；
+- Provider、模型和调用状态；
+- 当前输入、System Prompt 与历史上下文、完整 messages；
+- 暴露给模型的 Tool Schema；
+- 模型输出或失败时的部分输出；
+- input/output/total Token、估算输入 Token；
+- 调用耗时、首字耗时、分片数、重试次数和结束原因。
+
+Supervisor 规划、Worker Agent Loop 和 Supervisor 汇总也分别写模型调用记录。
 
 一条 Run 通常包含以下时间线：
 
@@ -404,7 +422,9 @@ query.completed / query.failed
 run.completed / run.failed
 ```
 
-每条 JSON 日志都包含带时区时间、`session_id`、`run_id`、执行步骤、事件类型和结果。超过 4000 字符的日志字段会截断，但完整消息仍保存在 SQLite；密钥、Authorization、密码等敏感字段会脱敏。
+两类日志都包含带时区时间和关联 ID。模型日志中的单个正文超过 20000 字符会
+截断；API Key、Authorization、Bearer Token、密码和 Secret 会脱敏。SQLite
+`run_events` 仍保存前端 Run Trace 与断线恢复需要的完整事件，不受文件日志拆分影响。
 
 ## 单 Agent 配置与多 Agent 调度
 

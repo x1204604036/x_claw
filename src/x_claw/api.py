@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from .agents import AgentRegistry
 from .cli import _build_tool_registry, _execute_turn, _multi_run
 from .config import AppConfig
-from .observability import write_audit_event
+from .observability import write_audit_event, write_system_event
 from .providers import (
     ConcurrencyLimitedProvider,
     RetryingProvider,
@@ -506,11 +506,28 @@ def create_app(
             stream_handler=stream_handler,
             event_listener=event_listener,
             approval_handler=approval_handler,
+            interaction_source="web",
         )
 
     @app.post("/v1/chat")
     async def chat(body: ChatRequest) -> dict[str, Any]:
         request_id = uuid.uuid4().hex
+        write_system_event(
+            config.workspace / "logs",
+            "interaction.received",
+            {
+                "endpoint": "/v1/chat",
+                "mode": "single_agent",
+                "streaming": False,
+                "message_chars": len(body.message),
+                "agent": body.agent or config.default_agent,
+            },
+            source="web",
+            session_id=body.session_id,
+            request_id=request_id,
+            provider=body.provider,
+            model=body.model,
+        )
         task = services.track(request_id, execute_chat(body, request_id))
         try:
             result = await task
@@ -522,11 +539,50 @@ def create_app(
             raise HTTPException(409, "请求已取消")
         except Exception as exc:
             raise HTTPException(500, f"{type(exc).__name__}: {exc}") from exc
-        return _turn_payload(services, result, request_id)
+        write_system_event(
+            config.workspace / "logs",
+            "response.formatting.started",
+            {"format": "json", "streaming": False},
+            source="web",
+            session_id=result.session_id,
+            run_id=result.run_id,
+            request_id=request_id,
+        )
+        payload = _turn_payload(services, result, request_id)
+        write_system_event(
+            config.workspace / "logs",
+            "response.returned",
+            {
+                "format": "json",
+                "answer_chars": len(result.answer),
+                "response_keys": list(payload),
+            },
+            source="web",
+            session_id=result.session_id,
+            run_id=result.run_id,
+            request_id=request_id,
+        )
+        return payload
 
     @app.post("/v1/chat/stream")
     async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
         request_id = uuid.uuid4().hex
+        write_system_event(
+            config.workspace / "logs",
+            "interaction.received",
+            {
+                "endpoint": "/v1/chat/stream",
+                "mode": "single_agent",
+                "streaming": True,
+                "message_chars": len(body.message),
+                "agent": body.agent or config.default_agent,
+            },
+            source="web",
+            session_id=body.session_id,
+            request_id=request_id,
+            provider=body.provider,
+            model=body.model,
+        )
 
         async def events():
             yield _sse({"type": "request", "request_id": request_id})
@@ -536,6 +592,14 @@ def create_app(
             )
             yield _sse({"type": "session", "session_id": session_id})
             streamed_body = body.model_copy(update={"session_id": session_id})
+            write_system_event(
+                config.workspace / "logs",
+                "response.streaming.started",
+                {"format": "sse"},
+                source="web",
+                session_id=session_id,
+                request_id=request_id,
+            )
             channel, handle_delta, event_listener, detach = _stream_channel(
                 config.stream_queue_maxsize
             )
@@ -558,6 +622,23 @@ def create_app(
                 detach=detach,
             ):
                 yield event
+            status = (
+                "detached"
+                if not task.done()
+                else "cancelled"
+                if task.cancelled()
+                else "failed"
+                if task.exception() is not None
+                else "completed"
+            )
+            write_system_event(
+                config.workspace / "logs",
+                "response.streaming.closed",
+                {"format": "sse", "status": status},
+                source="web",
+                session_id=session_id,
+                request_id=request_id,
+            )
 
         return StreamingResponse(
             events(),
@@ -568,6 +649,23 @@ def create_app(
     @app.post("/v1/multi-run")
     async def multi_run(body: MultiRunRequest) -> dict[str, Any]:
         request_id = uuid.uuid4().hex
+        write_system_event(
+            config.workspace / "logs",
+            "interaction.received",
+            {
+                "endpoint": "/v1/multi-run",
+                "mode": "multi_agent",
+                "streaming": False,
+                "message_chars": len(body.message),
+                "supervisor": body.supervisor,
+                "worker_count": len(body.workers or []),
+            },
+            source="web",
+            session_id=body.session_id,
+            request_id=request_id,
+            provider=body.provider,
+            model=body.model,
+        )
         task = services.track(
             request_id,
             _multi_run(
@@ -585,6 +683,7 @@ def create_app(
                 services.provider,
                 supervisor_provider=body.provider,
                 supervisor_model=body.model,
+                interaction_source="web",
                 request_id=request_id,
                 print_output=False,
                 web_approval_handler=_web_approval_handler(
@@ -605,7 +704,30 @@ def create_app(
             raise HTTPException(409, "请求已取消")
         except Exception as exc:
             raise HTTPException(500, f"{type(exc).__name__}: {exc}") from exc
-        return _turn_payload(services, result, request_id)
+        write_system_event(
+            config.workspace / "logs",
+            "response.formatting.started",
+            {"format": "json", "streaming": False},
+            source="web",
+            session_id=result.session_id,
+            run_id=result.run_id,
+            request_id=request_id,
+        )
+        payload = _turn_payload(services, result, request_id)
+        write_system_event(
+            config.workspace / "logs",
+            "response.returned",
+            {
+                "format": "json",
+                "answer_chars": len(result.answer),
+                "response_keys": list(payload),
+            },
+            source="web",
+            session_id=result.session_id,
+            run_id=result.run_id,
+            request_id=request_id,
+        )
+        return payload
 
     @app.post("/v1/multi-run/stream")
     async def multi_run_stream(
@@ -613,6 +735,23 @@ def create_app(
         request: Request,
     ) -> StreamingResponse:
         request_id = uuid.uuid4().hex
+        write_system_event(
+            config.workspace / "logs",
+            "interaction.received",
+            {
+                "endpoint": "/v1/multi-run/stream",
+                "mode": "multi_agent",
+                "streaming": True,
+                "message_chars": len(body.message),
+                "supervisor": body.supervisor,
+                "worker_count": len(body.workers or []),
+            },
+            source="web",
+            session_id=body.session_id,
+            request_id=request_id,
+            provider=body.provider,
+            model=body.model,
+        )
 
         async def events():
             yield _sse({"type": "request", "request_id": request_id})
@@ -622,6 +761,14 @@ def create_app(
             )
             yield _sse({"type": "session", "session_id": session_id})
             streamed_body = body.model_copy(update={"session_id": session_id})
+            write_system_event(
+                config.workspace / "logs",
+                "response.streaming.started",
+                {"format": "sse"},
+                source="web",
+                session_id=session_id,
+                request_id=request_id,
+            )
             channel, handle_delta, event_listener, detach = _stream_channel(
                 config.stream_queue_maxsize
             )
@@ -643,6 +790,7 @@ def create_app(
                     services.provider,
                     supervisor_provider=streamed_body.provider,
                     supervisor_model=streamed_body.model,
+                    interaction_source="web",
                     request_id=request_id,
                     print_output=False,
                     stream_handler=handle_delta,
@@ -664,6 +812,23 @@ def create_app(
                 detach=detach,
             ):
                 yield event
+            status = (
+                "detached"
+                if not task.done()
+                else "cancelled"
+                if task.cancelled()
+                else "failed"
+                if task.exception() is not None
+                else "completed"
+            )
+            write_system_event(
+                config.workspace / "logs",
+                "response.streaming.closed",
+                {"format": "sse", "status": status},
+                source="web",
+                session_id=session_id,
+                request_id=request_id,
+            )
 
         return StreamingResponse(
             events(),
@@ -686,6 +851,12 @@ def _turn_payload(services: RuntimeServices, result, request_id: str) -> dict[st
         "session_id": result.session_id,
         "run_id": result.run_id,
         "answer": result.answer,
+        "logs": {
+            "system": str(result.log_path),
+            "model_calls": (
+                str(result.model_log_path) if result.model_log_path else None
+            ),
+        },
         "metrics": services.runs.metrics(result.run_id, include_children=True),
     }
 

@@ -24,7 +24,7 @@ from .memory import (
     RuleBasedMemoryExtractor,
     build_augmented_system_prompt,
 )
-from .observability import RunRecorder, write_audit_event
+from .observability import RunRecorder, write_audit_event, write_system_event
 from .providers import create_provider
 from .skills import SkillContent, SkillRegistry, SkillSelector
 from .storage import (
@@ -280,6 +280,21 @@ async def _chat(
         model=selected_model,
     )
     session_id = sessions.ensure(session_id, title=message[:80])
+    write_system_event(
+        config.workspace / "logs",
+        "interaction.received",
+        {
+            "command": "chat",
+            "mode": "single_agent",
+            "interactive": False,
+            "message_chars": len(message),
+            "agent": agent_spec.name,
+        },
+        source="cli",
+        session_id=session_id,
+        provider=provider.name,
+        model=provider.model,
+    )
     result = await _execute_turn(
         config,
         sessions,
@@ -291,8 +306,28 @@ async def _chat(
         summary_store=summaries,
         agent_spec=agent_spec,
     )
+    write_system_event(
+        config.workspace / "logs",
+        "response.formatting.started",
+        {"format": "terminal_text"},
+        source="cli",
+        session_id=result.session_id,
+        run_id=result.run_id,
+        provider=provider.name,
+        model=provider.model,
+    )
     print(result.answer)
     _print_turn_metadata(result)
+    write_system_event(
+        config.workspace / "logs",
+        "response.returned",
+        {"format": "terminal_text", "answer_chars": len(result.answer)},
+        source="cli",
+        session_id=result.session_id,
+        run_id=result.run_id,
+        provider=provider.name,
+        model=provider.model,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,6 +336,7 @@ class TurnResult:
     session_id: str
     run_id: str
     log_path: Path
+    model_log_path: Path | None = None
 
 
 async def _execute_turn(
@@ -326,6 +362,7 @@ async def _execute_turn(
     aggregate_budget: BudgetTracker | None = None,
     aggregate_observer=None,
     aggregate_context: dict[str, object] | None = None,
+    interaction_source: str = "cli",
 ) -> TurnResult:
     memory_store = memory_store or create_memory_store(config, sessions.database)
     summary_store = summary_store or SummaryStore(sessions.database)
@@ -348,6 +385,8 @@ async def _execute_turn(
         request_id=request_id,
         provider=provider.name,
         model=provider.model,
+        source=interaction_source,
+        agent_name=agent_spec.name if agent_spec else None,
         event_listener=event_listener,
     )
     recorder.emit(
@@ -582,7 +621,13 @@ async def _execute_turn(
             )
         recorder.emit("run.completed", {"result": answer})
         runs.finish(run_id, status="completed")
-        return TurnResult(answer, session_id, run_id, recorder.log_path)
+        return TurnResult(
+            answer,
+            session_id,
+            run_id,
+            recorder.system_log_path,
+            recorder.model_log_path,
+        )
 
 
 async def _interactive_chat(
@@ -652,6 +697,21 @@ async def _interactive_chat(
             print(f"已切换到：{provider.name}/{provider.model}")
             continue
 
+        write_system_event(
+            config.workspace / "logs",
+            "interaction.received",
+            {
+                "command": "chat",
+                "mode": "single_agent",
+                "interactive": True,
+                "message_chars": len(message),
+                "agent": agent_spec.name,
+            },
+            source="cli",
+            session_id=session_id,
+            provider=provider.name,
+            model=provider.model,
+        )
         try:
             result = await _execute_turn(
                 config,
@@ -668,8 +728,28 @@ async def _interactive_chat(
         except Exception as exc:
             print(f"Assistant> [执行失败] {type(exc).__name__}: {exc}")
             continue
+        write_system_event(
+            config.workspace / "logs",
+            "response.formatting.started",
+            {"format": "terminal_text"},
+            source="cli",
+            session_id=result.session_id,
+            run_id=result.run_id,
+            provider=provider.name,
+            model=provider.model,
+        )
         print(f"Assistant> {result.answer}")
         _print_turn_metadata(result)
+        write_system_event(
+            config.workspace / "logs",
+            "response.returned",
+            {"format": "terminal_text", "answer_chars": len(result.answer)},
+            source="cli",
+            session_id=result.session_id,
+            run_id=result.run_id,
+            provider=provider.name,
+            model=provider.model,
+        )
 
 
 async def _multi_run(
@@ -688,6 +768,7 @@ async def _multi_run(
     *,
     supervisor_provider: str | None = None,
     supervisor_model: str | None = None,
+    interaction_source: str = "cli",
     request_id: str | None = None,
     print_output: bool = True,
     stream_handler=None,
@@ -718,6 +799,22 @@ async def _multi_run(
             )
         ),
     )
+    if print_output:
+        write_system_event(
+            config.workspace / "logs",
+            "interaction.received",
+            {
+                "command": "multi-run",
+                "mode": "multi_agent",
+                "message_chars": len(message),
+                "supervisor": supervisor_spec.name,
+                "worker_count": len(workers),
+            },
+            source="cli",
+            session_id=session_id,
+            provider=provider.name,
+            model=provider.model,
+        )
     root_run_id = runs.start(
         session_id,
         provider.name,
@@ -734,6 +831,8 @@ async def _multi_run(
         request_id=request_id,
         provider=provider.name,
         model=provider.model,
+        source=interaction_source,
+        agent_name=supervisor_spec.name,
         event_listener=event_listener,
     )
     recorder.emit(
@@ -806,6 +905,7 @@ async def _multi_run(
                 "task_id": task.id,
                 "assigned_agent": task.assigned_agent,
             },
+            interaction_source="multi_agent_worker",
         )
         return AgentTaskResult(
             task_id=task.id,
@@ -905,16 +1005,44 @@ async def _multi_run(
     recorder.emit("run.completed", {"result": result.answer})
     recorder.record_message(Message(role="assistant", content=result.answer))
     runs.finish(root_run_id, status="completed")
-    turn = TurnResult(result.answer, session_id, root_run_id, recorder.log_path)
+    turn = TurnResult(
+        result.answer,
+        session_id,
+        root_run_id,
+        recorder.system_log_path,
+        recorder.model_log_path,
+    )
     if print_output:
+        write_system_event(
+            config.workspace / "logs",
+            "response.formatting.started",
+            {"format": "terminal_text"},
+            source="cli",
+            session_id=session_id,
+            run_id=root_run_id,
+            provider=provider.name,
+            model=provider.model,
+        )
         print(result.answer)
         _print_turn_metadata(turn)
+        write_system_event(
+            config.workspace / "logs",
+            "response.returned",
+            {"format": "terminal_text", "answer_chars": len(result.answer)},
+            source="cli",
+            session_id=session_id,
+            run_id=root_run_id,
+            provider=provider.name,
+            model=provider.model,
+        )
     return turn
 
 
 def _print_turn_metadata(result: TurnResult) -> None:
     print(f"session={result.session_id} run={result.run_id}", file=sys.stderr)
-    print(f"日志：{result.log_path}", file=sys.stderr)
+    print(f"系统日志：{result.log_path}", file=sys.stderr)
+    if result.model_log_path is not None:
+        print(f"模型日志：{result.model_log_path}", file=sys.stderr)
 
 
 async def _terminal_approval(

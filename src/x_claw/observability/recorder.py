@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from collections.abc import Callable
-from typing import Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
-from ..core.models import Message
-from ..storage.runs import RunStore
-from ..storage.sessions import SessionStore
-from ..storage.time import utc_now
-from .jsonl import JsonlLogger
+from ..core.models import Message, ModelResponse
+from .model_calls import ModelCallLogger
+from .system import system_log_path, write_system_event
+
+if TYPE_CHECKING:
+    from ..storage.runs import RunStore
+    from ..storage.sessions import SessionStore
 
 EventListener = Callable[[str, dict[str, Any], int | None, str], None]
 
@@ -25,6 +28,8 @@ class RunRecorder:
         request_id: str | None = None,
         provider: str | None = None,
         model: str | None = None,
+        source: str = "runtime",
+        agent_name: str | None = None,
         event_listener: EventListener | None = None,
     ) -> None:
         self.session_id = session_id
@@ -34,10 +39,15 @@ class RunRecorder:
         self.request_id = request_id
         self.provider = provider
         self.model = model
+        self.source = source
+        self.agent_name = agent_name
         self.event_listener = event_listener
-        day = datetime.now().astimezone().date().isoformat()
-        self.log_path = log_dir / f"x_claw_{day}.jsonl"
-        self.logger = JsonlLogger(self.log_path)
+        self.log_dir = log_dir
+        self.system_log_path = system_log_path(log_dir)
+        self.model_logger = ModelCallLogger(log_dir)
+        self.model_log_path = self.model_logger.path
+        # Backwards-compatible alias: TurnResult.log_path now points to system logs.
+        self.log_path = self.system_log_path
 
     def emit(
         self,
@@ -46,7 +56,7 @@ class RunRecorder:
         *,
         step: int | None = None,
     ) -> None:
-        created_at = utc_now()
+        created_at = datetime.now(UTC).isoformat()
         safe_payload = _sanitize(payload)
         if self.request_id:
             safe_payload = {"request_id": self.request_id, **safe_payload}
@@ -58,19 +68,20 @@ class RunRecorder:
             step=step,
             created_at=created_at,
         )
-        self.logger.write(
-            {
-                "timestamp": created_at,
-                "event": event_type,
-                "session_id": self.session_id,
-                "run_id": self.run_id,
-                "request_id": self.request_id,
-                "provider": self.provider,
-                "model": self.model,
-                "step": step,
-                "payload": safe_payload,
-            }
-        )
+        if event_type != "model.stream.delta":
+            write_system_event(
+                self.log_dir,
+                event_type,
+                safe_payload,
+                source=self.source,
+                session_id=self.session_id,
+                run_id=self.run_id,
+                request_id=self.request_id,
+                provider=self.provider,
+                model=self.model,
+                step=step,
+                timestamp=created_at,
+            )
         if self.event_listener is not None:
             try:
                 self.event_listener(event_type, safe_payload, step, self.run_id)
@@ -84,6 +95,43 @@ class RunRecorder:
             message,
             run_id=self.run_id,
             step=step,
+        )
+
+    def record_model_call(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]],
+        *,
+        status: str,
+        step: int | None = None,
+        stage: str = "agent_loop",
+        response: ModelResponse | None = None,
+        error: dict[str, Any] | None = None,
+        duration_ms: float | None = None,
+        time_to_first_token_ms: float | None = None,
+        chunk_count: int = 0,
+        partial_output: str = "",
+    ) -> None:
+        if not self.provider or not self.model:
+            return
+        self.model_logger.write(
+            session_id=self.session_id,
+            run_id=self.run_id,
+            request_id=self.request_id,
+            agent_name=self.agent_name,
+            provider=self.provider,
+            model=self.model,
+            messages=messages,
+            tools=tools,
+            status=status,
+            step=step,
+            stage=stage,
+            response=response,
+            error=error,
+            duration_ms=duration_ms,
+            time_to_first_token_ms=time_to_first_token_ms,
+            chunk_count=chunk_count,
+            partial_output=partial_output,
         )
 
 

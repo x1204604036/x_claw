@@ -156,7 +156,9 @@ model = "model-a"
                 )
                 self.assertEqual(invalid.status_code, 400)
 
-            log_path = next((root / "workspace" / "logs").glob("*.jsonl"))
+            log_path = next(
+                (root / "workspace" / "logs" / "system").glob("*.jsonl")
+            )
             events = [
                 json.loads(line)
                 for line in log_path.read_text(encoding="utf-8").splitlines()
@@ -168,6 +170,28 @@ model = "model-a"
                 {(event["provider"], event["model"]) for event in selections},
                 {("qwen", "model-a"), ("qwen", "model-b")},
             )
+            system_event_names = {event["event"] for event in events}
+            self.assertIn("interaction.received", system_event_names)
+            self.assertIn("response.formatting.started", system_event_names)
+            self.assertIn("response.returned", system_event_names)
+            self.assertNotIn("来自 model-a", log_path.read_text(encoding="utf-8"))
+
+            model_log_path = next(
+                (root / "workspace" / "logs" / "model_calls").glob("*.jsonl")
+            )
+            model_calls = [
+                json.loads(line)
+                for line in model_log_path.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(
+                {(event["model"], event["status"]) for event in model_calls},
+                {("model-a", "completed"), ("model-b", "completed")},
+            )
+            self.assertTrue(
+                all(event["session_id"] == first.json()["session_id"] for event in model_calls)
+            )
+            self.assertTrue(all(event["context"] for event in model_calls))
+            self.assertIn("来自 model-a", model_log_path.read_text(encoding="utf-8"))
 
     def test_memory_candidates_can_be_managed_from_web_api(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -373,6 +397,27 @@ model = "model-a"
                     *(child["request_id"] for child in detail["children"]),
                 }
                 self.assertEqual(len(request_ids), 1)
+
+            model_log_path = next(
+                (root / "workspace" / "logs" / "model_calls").glob("*.jsonl")
+            )
+            model_calls = [
+                json.loads(line)
+                for line in model_log_path.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(len(model_calls), 4)
+            self.assertEqual(
+                {event["stage"] for event in model_calls},
+                {
+                    "supervisor.planning",
+                    "agent_loop",
+                    "supervisor.synthesis",
+                },
+            )
+            self.assertEqual(
+                sum(event["stage"] == "agent_loop" for event in model_calls),
+                2,
+            )
 
     def test_chat_stream_sends_multiple_model_chunks_and_stream_events(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

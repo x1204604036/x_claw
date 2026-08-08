@@ -53,7 +53,7 @@ class PersistenceAndLoggingTest(unittest.IsolatedAsyncioTestCase):
             tools.register(CalculatorTool())
 
             answer, _ = await AgentRuntime(provider, tools).run(
-                "计算 6 * 7",
+                "计算 6 * 7，password=top-secret",
                 observer=recorder,
             )
             recorder.emit("run.completed", {"result": answer})
@@ -75,18 +75,43 @@ class PersistenceAndLoggingTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("query.completed", event_types)
             self.assertEqual(event_types[-1], "run.completed")
 
-            lines = recorder.log_path.read_text(encoding="utf-8").splitlines()
-            log_events = [json.loads(line) for line in lines]
-            self.assertEqual(len(log_events), len(events))
-            self.assertTrue(all(event["timestamp"] for event in log_events))
-            self.assertTrue(all(event["provider"] == "fake" for event in log_events))
+            system_lines = recorder.system_log_path.read_text(
+                encoding="utf-8"
+            ).splitlines()
+            system_events = [json.loads(line) for line in system_lines]
+            self.assertLessEqual(len(system_events), len(events))
+            self.assertTrue(all(event["category"] == "system" for event in system_events))
+            self.assertTrue(all(event["timestamp"] for event in system_events))
+            self.assertTrue(all(event["provider"] == "fake" for event in system_events))
             self.assertTrue(
-                all(event["model"] == "scripted-fake" for event in log_events)
+                all(event["model"] == "scripted-fake" for event in system_events)
             )
             tool_event = next(
-                event for event in log_events if event["event"] == "tool.completed"
+                event for event in system_events if event["event"] == "tool.completed"
             )
             self.assertEqual(tool_event["payload"]["result"], 42)
+            self.assertFalse(
+                any(event["event"] == "model.stream.delta" for event in system_events)
+            )
+
+            model_lines = recorder.model_log_path.read_text(
+                encoding="utf-8"
+            ).splitlines()
+            model_calls = [json.loads(line) for line in model_lines]
+            self.assertEqual(len(model_calls), 2)
+            self.assertTrue(
+                all(event["category"] == "model_call" for event in model_calls)
+            )
+            self.assertEqual(model_calls[0]["session_id"], session_id)
+            self.assertEqual(
+                model_calls[0]["input"]["content"],
+                "计算 6 * 7，password=***REDACTED***",
+            )
+            self.assertEqual(model_calls[0]["context"][0]["role"], "system")
+            self.assertEqual(model_calls[-1]["output"]["content"], "42")
+            self.assertIn("estimated_input_tokens", model_calls[0])
+            self.assertIn("input_tokens", model_calls[0])
+            self.assertIn("output_tokens", model_calls[0])
 
     async def test_sessions_do_not_share_messages(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

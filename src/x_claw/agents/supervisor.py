@@ -230,23 +230,54 @@ class MultiAgentSupervisor:
             f"workers={json.dumps(worker_descriptions, ensure_ascii=False)}\n"
             f"用户任务={objective}"
         )
+        planning_messages = [
+            Message(role="system", content="你是多 Agent 任务规划器。"),
+            Message(role="user", content=prompt),
+        ]
         model_started_at = time.monotonic()
+        model_invoked = False
+        model_call_recorded = False
         try:
             self._budget_before_model("planning")
-            response = await self.provider.generate(
-                [
-                    Message(role="system", content="你是多 Agent 任务规划器。"),
-                    Message(role="user", content=prompt),
-                ],
+            model_invoked = True
+            response = await self.provider.generate(planning_messages, [])
+            self.recorder.record_model_call(
+                planning_messages,
                 [],
+                status="completed",
+                stage="supervisor.planning",
+                response=response,
+                duration_ms=_elapsed_ms(model_started_at),
             )
+            model_call_recorded = True
             self._budget_after_model("planning", response)
         except BudgetExceeded:
             raise
+        except asyncio.CancelledError:
+            if model_invoked and not model_call_recorded:
+                self.recorder.record_model_call(
+                    planning_messages,
+                    [],
+                    status="cancelled",
+                    stage="supervisor.planning",
+                    error={"error": "CancelledError", "message": "模型调用已取消"},
+                    duration_ms=_elapsed_ms(model_started_at),
+                )
+            raise
         except Exception as exc:
+            failure = _model_failure_metrics(exc, model_started_at)
+            if model_invoked and not model_call_recorded:
+                self.recorder.record_model_call(
+                    planning_messages,
+                    [],
+                    status="failed",
+                    stage="supervisor.planning",
+                    error=failure,
+                    duration_ms=failure["duration_ms"],
+                )
             self.recorder.emit(
                 "agent.planning.model.failed",
-                _model_failure_metrics(exc, model_started_at),
+                failure,
             )
             self.recorder.emit(
                 "agent.planning.fallback",
@@ -343,6 +374,7 @@ class MultiAgentSupervisor:
         first_chunk_at: float | None = None
         chunk_count = 0
         output_chars = 0
+        streamed_parts: list[str] = []
 
         async def handle_delta(delta: str) -> None:
             nonlocal first_chunk_at, chunk_count, output_chars
@@ -350,9 +382,25 @@ class MultiAgentSupervisor:
                 first_chunk_at = time.monotonic()
             chunk_count += 1
             output_chars += len(delta)
+            streamed_parts.append(delta)
             if self.stream_handler is not None:
                 await self.stream_handler(delta)
 
+        synthesis_messages = [
+            Message(
+                role="system",
+                content="你是 Supervisor。基于 Worker 结果回答原始任务，保留证据并标记失败。",
+            ),
+            Message(
+                role="user",
+                content=(
+                    f"原始任务：{objective}\n"
+                    f"Worker 结果：{json.dumps(payload, ensure_ascii=False)}"
+                ),
+            ),
+        ]
+        model_invoked = False
+        model_call_recorded = False
         try:
             model_started_at = time.monotonic()
             self._budget_before_model("synthesis")
@@ -361,24 +409,27 @@ class MultiAgentSupervisor:
                     "agent.synthesis.stream.started",
                     {"provider": self.provider.name, "model": self.provider.model},
                 )
+            model_invoked = True
             response = await generate_with_stream(
                 self.provider,
-                [
-                    Message(
-                        role="system",
-                        content="你是 Supervisor。基于 Worker 结果回答原始任务，保留证据并标记失败。",
-                    ),
-                    Message(
-                        role="user",
-                        content=(
-                            f"原始任务：{objective}\n"
-                            f"Worker 结果：{json.dumps(payload, ensure_ascii=False)}"
-                        ),
-                    ),
-                ],
+                synthesis_messages,
                 [],
                 handle_delta if self.stream_handler is not None else None,
             )
+            self.recorder.record_model_call(
+                synthesis_messages,
+                [],
+                status="completed",
+                stage="supervisor.synthesis",
+                response=response,
+                duration_ms=_elapsed_ms(model_started_at),
+                time_to_first_token_ms=_first_token_ms(
+                    model_started_at,
+                    first_chunk_at,
+                ),
+                chunk_count=chunk_count,
+            )
+            model_call_recorded = True
             self._budget_after_model("synthesis", response)
             if self.stream_handler is not None:
                 self.recorder.emit(
@@ -409,6 +460,21 @@ class MultiAgentSupervisor:
             )
             answer = self._fallback_synthesis(results)
         except asyncio.CancelledError:
+            if model_invoked and not model_call_recorded:
+                self.recorder.record_model_call(
+                    synthesis_messages,
+                    [],
+                    status="cancelled",
+                    stage="supervisor.synthesis",
+                    error={"error": "CancelledError", "message": "模型调用已取消"},
+                    duration_ms=_elapsed_ms(model_started_at),
+                    time_to_first_token_ms=_first_token_ms(
+                        model_started_at,
+                        first_chunk_at,
+                    ),
+                    chunk_count=chunk_count,
+                    partial_output="".join(streamed_parts),
+                )
             if self.stream_handler is not None:
                 self.recorder.emit(
                     "agent.synthesis.stream.cancelled",
@@ -425,9 +491,25 @@ class MultiAgentSupervisor:
                 )
             raise
         except Exception as exc:
+            failure = _model_failure_metrics(exc, model_started_at)
+            if model_invoked and not model_call_recorded:
+                self.recorder.record_model_call(
+                    synthesis_messages,
+                    [],
+                    status="failed",
+                    stage="supervisor.synthesis",
+                    error=failure,
+                    duration_ms=failure["duration_ms"],
+                    time_to_first_token_ms=_first_token_ms(
+                        model_started_at,
+                        first_chunk_at,
+                    ),
+                    chunk_count=chunk_count,
+                    partial_output="".join(streamed_parts),
+                )
             self.recorder.emit(
                 "agent.synthesis.failed",
-                _model_failure_metrics(exc, model_started_at),
+                failure,
             )
             answer = self._fallback_synthesis(results)
         self.recorder.emit(
