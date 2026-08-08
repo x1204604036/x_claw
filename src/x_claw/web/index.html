@@ -53,6 +53,7 @@
           <button data-mode="multi">多 Agent</button>
         </div>
         <select class="select" id="agentSelect" aria-label="选择 Agent"></select>
+        <select class="select" id="modelSelect" aria-label="选择大模型"></select>
         <button class="ghost optional" id="toolsBtn">工具</button>
         <button class="ghost optional" id="memoryBtn">记忆</button>
       </div>
@@ -97,7 +98,7 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const state={sessionId:null,mode:"chat",running:false,requestId:null,lastRunId:null,controller:null,agents:[],streamStartedAt:null,firstChunkAt:null,outputChars:0,workerTotal:0,workerDone:0,pendingApproval:null,streamEl:null};
+const state={sessionId:null,mode:"chat",running:false,requestId:null,lastRunId:null,controller:null,agents:[],models:[],streamStartedAt:null,firstChunkAt:null,outputChars:0,workerTotal:0,workerDone:0,pendingApproval:null,streamEl:null};
 const $=id=>document.getElementById(id);
 
 async function api(path,options={}){const r=await fetch(path,options);const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.detail||`HTTP ${r.status}`);return data}
@@ -107,10 +108,10 @@ function short(id){return id?id.slice(0,12)+"…":"-"}
 
 async function init(){
   try{
-    const [health,agents]=await Promise.all([api("/health"),api("/v1/agents")]);
-    setStatus(true,"服务在线");$("providerText").textContent=health.default_provider.toUpperCase();
+    const [health,agents,models]=await Promise.all([api("/health"),api("/v1/agents"),api("/v1/models")]);
+    setStatus(true,"服务在线");$("providerText").textContent=`${health.default_provider}/${health.default_model}`;
     state.agents=agents.agents;$("agentSelect").innerHTML=agents.agents.map(a=>`<option value="${escapeAttr(a.name)}">${escapeHtml(a.name)}</option>`).join("");
-    $("agentSelect").value=agents.default;updateModeHint();await loadSessions();
+    state.models=models.providers;$("agentSelect").value=agents.default;renderModelOptions();selectAgentModel();updateModeHint();await loadSessions();
   }catch(e){setStatus(false,"连接失败");toast(e.message)}
 }
 
@@ -143,7 +144,8 @@ async function send(){
   input.value="";resizeInput();$("welcome")?.remove();appendMessage("user",message);scrollBottom();resetLiveState();setRunning(true);setPhase("正在准备上下文");
   const typing=showTyping();state.controller=new AbortController();
   const endpoint=state.mode==="multi"?"/v1/multi-run/stream":"/v1/chat/stream";
-  const body=state.mode==="multi"?{message,session_id:state.sessionId}:{message,session_id:state.sessionId,agent:$("agentSelect").value};
+  const selected=selectedModel();
+  const body=state.mode==="multi"?{message,session_id:state.sessionId,provider:selected.provider,model:selected.model}:{message,session_id:state.sessionId,agent:$("agentSelect").value,provider:selected.provider,model:selected.model};
   try{
     const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:state.controller.signal});
     if(!response.ok)throw new Error(`HTTP ${response.status}`);
@@ -189,7 +191,7 @@ async function stop(){
   state.controller?.abort();toast("正在停止 Agent");
 }
 
-function setRunning(value){state.running=value;$("composer").classList.toggle("running",value);$("sendBtn").disabled=value;$("agentSelect").disabled=value}
+function setRunning(value){state.running=value;$("composer").classList.toggle("running",value);$("sendBtn").disabled=value;$("agentSelect").disabled=value;$("modelSelect").disabled=value}
 function showTyping(){const id="typing-"+Date.now();const el=document.createElement("div");el.id=id;el.className="message assistant";el.innerHTML=`<div class="avatar">X</div><div class="content"><div class="bubble typing"><i></i><i></i><i></i></div></div>`;$("messages").appendChild(el);scrollBottom();return id}
 function removeTyping(id){$(id)?.remove()}
 
@@ -212,7 +214,8 @@ function renderLiveStats(metrics=null){
 }
 function handleRunEvent(data){
   const e=data.event,p=data.payload||{};
-  if(e==="approval.required")showApproval(p);
+  if(e==="model.selected"){$("providerText").textContent=`${p.provider}/${p.model}`;setPhase(`已选择 ${p.provider}/${p.model}`)}
+  else if(e==="approval.required")showApproval(p);
   else if(e==="budget.exceeded")setPhase(`执行预算已超限：${p.dimension||""}`);
   else if(e==="multi_agent.budget.exceeded")setPhase(`根任务预算超限：${p.stage||""} / ${p.dimension||""}`);
   else if(e==="agent.phase.changed")setPhase({planning:"Supervisor 正在规划",delegating:"正在分配 Worker 配额",worker_running:"Worker 正在执行",synthesizing:"Supervisor 正在汇总"}[p.phase]||`阶段：${p.phase||""}`);
@@ -295,15 +298,24 @@ async function searchMemory(){
   }catch(e){toast(e.message)}
 }
 function openModal(title,html){$("modalTitle").textContent=title;$("modalBody").innerHTML=html;$("modal").classList.add("open")}
+function renderModelOptions(){
+  $("modelSelect").innerHTML=state.models.flatMap(provider=>provider.models.map(model=>`<option value="${escapeAttr(provider.name+"::"+model)}">${escapeHtml(provider.name+" / "+model)}</option>`)).join("");
+}
+function selectedModel(){const [provider,...parts]=$("modelSelect").value.split("::");return{provider,model:parts.join("::")}}
+function selectAgentModel(){
+  const agent=state.agents.find(item=>item.name===$("agentSelect").value);if(!agent)return;
+  const provider=state.models.find(item=>item.name===agent.provider),model=agent.model||provider?.default_model,value=`${agent.provider}::${model}`;
+  if(Array.from($("modelSelect").options).some(option=>option.value===value))$("modelSelect").value=value;
+}
 function updateModeHint(){
-  const agent=$("agentSelect").value||"assistant";$("modeHint").textContent=state.mode==="multi"?"Supervisor 将并行委派 researcher / reviewer":`由 ${agent} 处理`;
+  const agent=$("agentSelect").value||"assistant",selected=selectedModel();$("modeHint").textContent=state.mode==="multi"?`Supervisor 使用 ${selected.model} 并行委派 Worker`:`由 ${agent} 使用 ${selected.model} 处理`;
   $("agentSelect").style.display=state.mode==="multi"?"none":"block";
 }
 function closeSidebar(){$("sidebar").classList.remove("open")}
 
 $("sendBtn").onclick=send;$("stopBtn").onclick=stop;$("newChat").onclick=newChat;$("toolsBtn").onclick=showTools;$("memoryBtn").onclick=showMemory;
 $("drawerClose").onclick=()=>$("drawer").classList.remove("open");$("modalClose").onclick=()=>$("modal").classList.remove("open");$("modal").onclick=e=>{if(e.target===$("modal"))$("modal").classList.remove("open")};
-$("menuBtn").onclick=()=>$("sidebar").classList.toggle("open");$("agentSelect").onchange=updateModeHint;
+$("menuBtn").onclick=()=>$("sidebar").classList.toggle("open");$("agentSelect").onchange=()=>{selectAgentModel();updateModeHint()};$("modelSelect").onchange=updateModeHint;
 $("modeSwitch").onclick=e=>{const btn=e.target.closest("button");if(!btn||state.running)return;state.mode=btn.dataset.mode;document.querySelectorAll("#modeSwitch button").forEach(x=>x.classList.toggle("active",x===btn));updateModeHint()};
 $("input").oninput=resizeInput;$("input").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}};
 document.querySelectorAll(".suggestion").forEach(el=>el.onclick=()=>{$("input").value=el.textContent.trim();send()});

@@ -45,6 +45,88 @@ model = "assistant-test"
 
 
 class WebApiTest(unittest.TestCase):
+    def test_same_session_can_switch_models_per_request_and_logs_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "config.toml"
+            config.write_text(
+                f"""
+default_provider = "qwen"
+workspace = "{(root / "workspace").as_posix()}"
+tool_workspace = "{root.as_posix()}"
+
+[providers.qwen]
+model = "model-a"
+models = ["model-a", "model-b"]
+
+[agents.assistant]
+provider = "qwen"
+model = "model-a"
+""",
+                encoding="utf-8",
+            )
+            selected: list[tuple[str | None, str | None]] = []
+
+            def factory(config, name=None, *, model=None):
+                selected.append((name, model))
+                provider = FakeProvider(
+                    [ModelResponse(Message(role="assistant", content=f"来自 {model}"))]
+                )
+                provider.name = name or "qwen"
+                provider.model = model or "model-a"
+                return provider
+
+            app = create_app(config, provider_factory=factory)
+            with TestClient(app) as client:
+                catalog = client.get("/v1/models")
+                self.assertEqual(catalog.status_code, 200)
+                self.assertEqual(
+                    catalog.json()["providers"][0]["models"],
+                    ["model-a", "model-b"],
+                )
+
+                first = client.post(
+                    "/v1/chat",
+                    json={"message": "第一轮", "provider": "qwen", "model": "model-a"},
+                )
+                second = client.post(
+                    "/v1/chat",
+                    json={
+                        "message": "第二轮",
+                        "session_id": first.json()["session_id"],
+                        "provider": "qwen",
+                        "model": "model-b",
+                    },
+                )
+
+                self.assertEqual(first.status_code, 200)
+                self.assertEqual(second.status_code, 200)
+                self.assertEqual(first.json()["session_id"], second.json()["session_id"])
+                self.assertEqual(selected, [("qwen", "model-a"), ("qwen", "model-b")])
+                self.assertEqual(
+                    {row["model"] for row in app.state.services.runs.list()},
+                    {"model-a", "model-b"},
+                )
+
+                invalid = client.post(
+                    "/v1/chat",
+                    json={"message": "非法模型", "provider": "qwen", "model": "model-c"},
+                )
+                self.assertEqual(invalid.status_code, 400)
+
+            log_path = next((root / "workspace" / "logs").glob("*.jsonl"))
+            events = [
+                json.loads(line)
+                for line in log_path.read_text(encoding="utf-8").splitlines()
+            ]
+            selections = [
+                event for event in events if event["event"] == "model.selected"
+            ]
+            self.assertEqual(
+                {(event["provider"], event["model"]) for event in selections},
+                {("qwen", "model-a"), ("qwen", "model-b")},
+            )
+
     def test_memory_candidates_can_be_managed_from_web_api(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

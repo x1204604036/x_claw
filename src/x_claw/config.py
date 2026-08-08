@@ -14,6 +14,7 @@ class ProviderConfig:
     name: str
     base_url: str
     model: str
+    models: tuple[str, ...] = ()
     api_key_env: str | None = None
     temperature: float = 0.7
     timeout: float = 120.0
@@ -25,6 +26,15 @@ class ProviderConfig:
     output_cost_per_million: float = 0.0
 
     def __post_init__(self) -> None:
+        configured_models = self.models or (self.model,)
+        if not all(isinstance(item, str) and item.strip() for item in configured_models):
+            raise ValueError(f"Provider {self.name} models 必须是非空字符串数组")
+        normalized_models = tuple(dict.fromkeys(item.strip() for item in configured_models))
+        if self.model not in normalized_models:
+            raise ValueError(
+                f"Provider {self.name} 默认模型 {self.model!r} 不在 models 中"
+            )
+        object.__setattr__(self, "models", normalized_models)
         if self.timeout <= 0:
             raise ValueError(f"Provider {self.name} timeout 必须大于 0")
         if self.max_retries < 0:
@@ -121,6 +131,25 @@ class AppConfig:
         if self.worker_timeout_seconds <= 0:
             raise ValueError("worker_timeout_seconds 必须大于 0")
 
+    def resolve_model(self, provider_name: str, model: str | None = None) -> str:
+        provider_key = provider_name.lower()
+        if provider_key == "fake":
+            return model or "scripted-fake"
+        try:
+            provider = self.providers[provider_key]
+        except KeyError as exc:
+            supported = ", ".join(self.providers)
+            raise ValueError(
+                f"未知 Provider: {provider_name}；支持: {supported}"
+            ) from exc
+        selected = model or provider.model
+        if selected not in provider.models:
+            supported = ", ".join(provider.models)
+            raise ValueError(
+                f"Provider {provider_key} 未配置模型 {selected!r}；可用: {supported}"
+            )
+        return selected
+
     @classmethod
     def load(cls, path: str | Path | None = None) -> "AppConfig":
         config_path = Path(path or os.getenv("X_CLAW_CONFIG", "config.toml"))
@@ -133,7 +162,14 @@ class AppConfig:
         configured = raw.get("providers", {})
         providers: dict[str, ProviderConfig] = {}
         for name, values in defaults.items():
-            merged = {**values, **configured.get(name, {})}
+            configured_values = configured.get(name, {})
+            if not isinstance(configured_values, dict):
+                raise ValueError(f"providers.{name} 必须是 TOML 表")
+            merged = {**values, **configured_values}
+            raw_models = configured_values.get("models", [merged["model"]])
+            if not isinstance(raw_models, (list, tuple)):
+                raise ValueError(f"providers.{name}.models 必须是字符串数组")
+            merged["models"] = tuple(raw_models)
             providers[name] = ProviderConfig(name=name, **merged)
 
         default_provider = os.getenv(
@@ -167,6 +203,13 @@ class AppConfig:
                 raise ValueError(
                     f"Agent {agent.name} 使用了未知 Provider: {agent.provider}"
                 )
+            if agent.model and agent.provider in providers:
+                configured_models = providers[agent.provider].models
+                if agent.model not in configured_models:
+                    raise ValueError(
+                        f"Agent {agent.name} 使用的模型 {agent.model!r} 未在 "
+                        f"providers.{agent.provider}.models 中配置"
+                    )
 
         return cls(
             default_provider=default_provider,
@@ -230,6 +273,7 @@ def _default_provider_data() -> dict[str, dict[str, Any]]:
         "qwen": {
             "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "model": "qwen3.6-plus",
+            "models": ["qwen3.6-plus"],
             "api_key_env": "DASHSCOPE_API_KEY",
             "temperature": 0.7,
             "timeout": 120.0,
@@ -243,6 +287,7 @@ def _default_provider_data() -> dict[str, dict[str, Any]]:
         "openai": {
             "base_url": "https://api.openai.com/v1",
             "model": "gpt-4o",
+            "models": ["gpt-4o"],
             "api_key_env": "OPENAI_API_KEY",
             "temperature": 0.7,
             "timeout": 120.0,
@@ -256,6 +301,7 @@ def _default_provider_data() -> dict[str, dict[str, Any]]:
         "ollama": {
             "base_url": "http://localhost:11434",
             "model": "qwen2.5:3b",
+            "models": ["qwen2.5:3b"],
             "api_key_env": None,
             "temperature": 0.7,
             "timeout": 120.0,

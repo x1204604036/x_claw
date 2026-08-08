@@ -974,6 +974,11 @@ multi_agent.budget.exceeded
 
 ### 13.2 重要全局配置
 
+每个 `[providers.<name>]` 使用 `model` 表示默认模型，使用 `models` 表示运行时
+允许选择的模型目录。请求中的 `provider` / `model` 只影响当前 Run，不修改
+Session，因此切换后仍会读取同一个 Session 的历史消息、摘要和记忆。旧配置如果
+只有 `model`，加载时会自动把它视为唯一可选模型。
+
 | 配置 | 默认值 | 用途 |
 |---|---:|---|
 | max_context_messages | 40 | 上下文最大历史消息 |
@@ -1032,6 +1037,8 @@ SQLite 使用 WAL 模式并开启外键。
   "session_id": "...",
   "run_id": "...",
   "request_id": "...",
+  "provider": "qwen",
+  "model": "qwen3.6-plus",
   "step": 1,
   "payload": {}
 }
@@ -1055,6 +1062,7 @@ api_key、authorization、password、secret
 
 ```text
 run.started
+model.selected
 skill.discovery.*
 skill.selection.*
 context.history.loaded

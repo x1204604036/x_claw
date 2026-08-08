@@ -72,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["qwen", "openai", "ollama"],
         help="覆盖默认 Provider（默认是 qwen）",
     )
+    chat.add_argument("--model", help="覆盖本轮模型；必须出现在 Provider 的 models 中")
     chat.add_argument("--agent", help="使用指定 Agent；默认为 default_agent")
 
     agent = subparsers.add_parser("agent", help="查看 Agent 定义")
@@ -84,6 +85,8 @@ def build_parser() -> argparse.ArgumentParser:
     multi.add_argument("message", help="需要协作完成的任务")
     multi.add_argument("--session", help="关联的根 Session")
     multi.add_argument("--supervisor", default="supervisor", help="Supervisor Agent")
+    multi.add_argument("--provider", help="覆盖 Supervisor Provider")
+    multi.add_argument("--model", help="覆盖 Supervisor 模型")
     multi.add_argument(
         "--worker",
         action="append",
@@ -187,6 +190,7 @@ def main(argv: list[str] | None = None, *, provider_factory=create_provider) -> 
                     sessions,
                     runs,
                     args.provider,
+                    args.model,
                     args.session,
                     memories,
                     summaries,
@@ -204,6 +208,7 @@ def main(argv: list[str] | None = None, *, provider_factory=create_provider) -> 
                     runs,
                     args.message,
                     args.provider,
+                    args.model,
                     args.session,
                     memories,
                     summaries,
@@ -227,6 +232,8 @@ def main(argv: list[str] | None = None, *, provider_factory=create_provider) -> 
                 args.supervisor,
                 args.workers,
                 provider_factory,
+                supervisor_provider=args.provider,
+                supervisor_model=args.model,
             )
         )
     elif args.command == "agent":
@@ -253,6 +260,7 @@ async def _chat(
     runs: RunStore,
     message: str,
     provider_name: str | None,
+    model_name: str | None,
     session_id: str | None,
     memories: MemoryStore,
     summaries: SummaryStore,
@@ -261,14 +269,15 @@ async def _chat(
     provider_factory=create_provider,
 ) -> None:
     agent_spec = agent_registry.get(agent_name or config.default_agent)
+    selected_model = model_name or (
+        agent_spec.model
+        if provider_name is None or provider_name == agent_spec.provider
+        else None
+    )
     provider = provider_factory(
         config,
         provider_name or agent_spec.provider,
-        model=(
-            agent_spec.model
-            if provider_name is None or provider_name == agent_spec.provider
-            else None
-        ),
+        model=selected_model,
     )
     session_id = sessions.ensure(session_id, title=message[:80])
     result = await _execute_turn(
@@ -337,6 +346,8 @@ async def _execute_turn(
         runs,
         config.workspace / "logs",
         request_id=request_id,
+        provider=provider.name,
+        model=provider.model,
         event_listener=event_listener,
     )
     recorder.emit(
@@ -350,6 +361,10 @@ async def _execute_turn(
             "task_id": task_id,
             "request_id": request_id,
         },
+    )
+    recorder.emit(
+        "model.selected",
+        {"provider": provider.name, "model": provider.model},
     )
     tools = _build_tool_registry()
     policy_rules = dict(config.tool_policy)
@@ -575,6 +590,7 @@ async def _interactive_chat(
     sessions: SessionStore,
     runs: RunStore,
     provider_name: str | None,
+    model_name: str | None,
     session_id: str | None,
     memories: MemoryStore,
     summaries: SummaryStore,
@@ -585,18 +601,19 @@ async def _interactive_chat(
     first_message: str | None = None,
 ) -> None:
     agent_spec = agent_registry.get(agent_name or config.default_agent)
+    selected_model = model_name or (
+        agent_spec.model
+        if provider_name is None or provider_name == agent_spec.provider
+        else None
+    )
     provider = provider_factory(
         config,
         provider_name or agent_spec.provider,
-        model=(
-            agent_spec.model
-            if provider_name is None or provider_name == agent_spec.provider
-            else None
-        ),
+        model=selected_model,
     )
     session_id = sessions.ensure(session_id, title=(first_message or "交互式对话")[:80])
     print(f"进入交互式对话，session={session_id}")
-    print("命令：/history 查看历史，/session 查看 ID，/exit 退出")
+    print("命令：/model 查看模型，/model <provider> <model> 切换，/history 查看历史，/session 查看 ID，/exit 退出")
 
     pending = first_message
     while True:
@@ -618,6 +635,21 @@ async def _interactive_chat(
             continue
         if command == "/history":
             _session_show(sessions, session_id)
+            continue
+        if command == "/model":
+            print(f"当前模型：{provider.name}/{provider.model}")
+            continue
+        if command.startswith("/model "):
+            parts = message.split(maxsplit=2)
+            if len(parts) != 3:
+                print("用法：/model <provider> <model>")
+                continue
+            try:
+                provider = provider_factory(config, parts[1], model=parts[2])
+            except ValueError as exc:
+                print(f"模型切换失败：{exc}")
+                continue
+            print(f"已切换到：{provider.name}/{provider.model}")
             continue
 
         try:
@@ -654,6 +686,8 @@ async def _multi_run(
     worker_names: list[str] | None,
     provider_factory=create_provider,
     *,
+    supervisor_provider: str | None = None,
+    supervisor_model: str | None = None,
     request_id: str | None = None,
     print_output: bool = True,
     stream_handler=None,
@@ -674,8 +708,15 @@ async def _multi_run(
     session_id = sessions.ensure(session_id, title=f"multi: {message[:72]}")
     provider = provider_factory(
         config,
-        supervisor_spec.provider,
-        model=supervisor_spec.model,
+        supervisor_provider or supervisor_spec.provider,
+        model=(
+            supervisor_model
+            or (
+                supervisor_spec.model
+                if supervisor_provider in {None, supervisor_spec.provider}
+                else None
+            )
+        ),
     )
     root_run_id = runs.start(
         session_id,
@@ -691,6 +732,8 @@ async def _multi_run(
         runs,
         config.workspace / "logs",
         request_id=request_id,
+        provider=provider.name,
+        model=provider.model,
         event_listener=event_listener,
     )
     recorder.emit(
@@ -703,6 +746,10 @@ async def _multi_run(
             "mode": "multi_agent",
             "request_id": request_id,
         },
+    )
+    recorder.emit(
+        "model.selected",
+        {"provider": provider.name, "model": provider.model},
     )
     recorder.record_message(Message(role="user", content=message))
 

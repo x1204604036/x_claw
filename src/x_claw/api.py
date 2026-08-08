@@ -36,6 +36,7 @@ from .tools import ToolPolicy
 
 _LIVE_EVENT_TYPES = {
     "run.started",
+    "model.selected",
     "context.prepared",
     "model.requested",
     "model.stream.started",
@@ -80,6 +81,7 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
     agent: str | None = None
     provider: str | None = None
+    model: str | None = None
 
 
 class MultiRunRequest(BaseModel):
@@ -87,6 +89,8 @@ class MultiRunRequest(BaseModel):
     session_id: str | None = None
     supervisor: str = "supervisor"
     workers: list[str] | None = None
+    provider: str | None = None
+    model: str | None = None
 
 
 class RuntimeServices:
@@ -106,7 +110,14 @@ class RuntimeServices:
         self.active_requests: dict[str, asyncio.Task] = {}
 
     def provider(self, config: AppConfig, name=None, *, model=None):
-        provider = self._provider_factory(config, name, model=model)
+        provider_name = (name or config.default_provider).lower()
+        canonical_name = (
+            "openai"
+            if provider_name in {"openai-compatible", "remote"}
+            else provider_name
+        )
+        selected_model = config.resolve_model(canonical_name, model)
+        provider = self._provider_factory(config, name, model=selected_model)
         gate = self._provider_gates.setdefault(
             provider.name,
             asyncio.Semaphore(max(1, config.provider_max_concurrency)),
@@ -155,11 +166,29 @@ def create_app(
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        default_config = config.providers.get(config.default_provider)
         return {
             "status": "ok",
             "default_provider": config.default_provider,
+            "default_model": default_config.model if default_config else None,
             "default_agent": config.default_agent,
             "active_requests": len(services.active_requests),
+        }
+
+    @app.get("/v1/models")
+    async def list_models() -> dict[str, Any]:
+        default_config = config.providers.get(config.default_provider)
+        return {
+            "default_provider": config.default_provider,
+            "default_model": default_config.model if default_config else None,
+            "providers": [
+                {
+                    "name": name,
+                    "default_model": provider.model,
+                    "models": list(provider.models),
+                }
+                for name, provider in config.providers.items()
+            ],
         }
 
     @app.get("/v1/agents")
@@ -448,7 +477,10 @@ def create_app(
         provider = services.provider(
             config,
             provider_name,
-            model=spec.model if provider_name == spec.provider else None,
+            model=(
+                body.model
+                or (spec.model if provider_name == spec.provider else None)
+            ),
         )
         session_id = services.sessions.ensure(
             body.session_id,
@@ -484,6 +516,8 @@ def create_app(
             result = await task
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         except asyncio.CancelledError:
             raise HTTPException(409, "请求已取消")
         except Exception as exc:
@@ -549,6 +583,8 @@ def create_app(
                 body.supervisor,
                 body.workers,
                 services.provider,
+                supervisor_provider=body.provider,
+                supervisor_model=body.model,
                 request_id=request_id,
                 print_output=False,
                 web_approval_handler=_web_approval_handler(
@@ -563,6 +599,8 @@ def create_app(
             result = await task
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         except asyncio.CancelledError:
             raise HTTPException(409, "请求已取消")
         except Exception as exc:
@@ -603,6 +641,8 @@ def create_app(
                     streamed_body.supervisor,
                     streamed_body.workers,
                     services.provider,
+                    supervisor_provider=streamed_body.provider,
+                    supervisor_model=streamed_body.model,
                     request_id=request_id,
                     print_output=False,
                     stream_handler=handle_delta,

@@ -23,6 +23,8 @@ class RunRecorder:
         run_store: RunStore,
         log_dir: Path,
         request_id: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
         event_listener: EventListener | None = None,
     ) -> None:
         self.session_id = session_id
@@ -30,6 +32,8 @@ class RunRecorder:
         self.session_store = session_store
         self.run_store = run_store
         self.request_id = request_id
+        self.provider = provider
+        self.model = model
         self.event_listener = event_listener
         day = datetime.now().astimezone().date().isoformat()
         self.log_path = log_dir / f"x_claw_{day}.jsonl"
@@ -61,6 +65,8 @@ class RunRecorder:
                 "session_id": self.session_id,
                 "run_id": self.run_id,
                 "request_id": self.request_id,
+                "provider": self.provider,
+                "model": self.model,
                 "step": step,
                 "payload": safe_payload,
             }

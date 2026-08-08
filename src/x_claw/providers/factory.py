@@ -19,22 +19,24 @@ def create_provider(
     provider_name = (name or config.default_provider).lower()
     if provider_name == "qwen":
         provider_config = config.providers["qwen"]
+        selected_model = config.resolve_model(provider_name, model)
         return _with_retry(
-            QwenProvider(replace(provider_config, model=model) if model else provider_config),
+            QwenProvider(replace(provider_config, model=selected_model)),
             provider_config,
         )
     if provider_name in {"openai", "openai-compatible", "remote"}:
+        provider_name = "openai"
         provider_config = config.providers["openai"]
+        selected_model = config.resolve_model(provider_name, model)
         return _with_retry(
-            OpenAICompatibleProvider(
-                replace(provider_config, model=model) if model else provider_config
-            ),
+            OpenAICompatibleProvider(replace(provider_config, model=selected_model)),
             provider_config,
         )
     if provider_name == "ollama":
         provider_config = config.providers["ollama"]
+        selected_model = config.resolve_model(provider_name, model)
         return _with_retry(
-            OllamaProvider(replace(provider_config, model=model) if model else provider_config),
+            OllamaProvider(replace(provider_config, model=selected_model)),
             provider_config,
         )
     raise ValueError(f"Provider {provider_name!r} 不能由生产工厂创建")

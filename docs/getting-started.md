@@ -41,6 +41,27 @@ x-claw chat --provider openai "你好"
 x-claw chat --provider ollama "你好"
 ```
 
+每个 Provider 通过 `model` 声明默认模型，通过 `models` 声明运行时允许切换的模型目录：
+
+```toml
+[providers.qwen]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+model = "qwen3.6-plus"
+models = ["qwen3.6-plus", "另一个已开通的 Qwen 模型"]
+api_key_env = "DASHSCOPE_API_KEY"
+```
+
+`model` 必须包含在 `models` 中。HTTP API 的 `GET /v1/models` 会返回这个目录，
+Web 页面会据此生成模型选择器。每次 `/v1/chat`、`/v1/chat/stream`、
+`/v1/multi-run` 或 `/v1/multi-run/stream` 请求都可以传入 `provider` 和 `model`，
+所以同一个 Session 的相邻轮次可以选择不同模型，同时继续复用原来的消息历史、摘要和记忆。
+
+命令行单轮覆盖模型：
+
+```bash
+x-claw chat --provider qwen --model qwen3.6-plus "你好"
+```
+
 如果要连接其他 OpenAI-compatible 服务，复制 `config.example.toml` 为 `config.toml`，修改 `[providers.openai]` 的 `base_url`、`model` 和 `api_key_env`。
 
 ## 会话与运行轨迹
@@ -82,11 +103,15 @@ x-claw chat "我叫小林" --session demo --interactive
 
 交互命令：
 
+- `/model`：查看当前 Provider 和模型；
+- `/model <provider> <model>`：从配置目录中切换模型，下一轮立即生效；
 - `/history`：查看当前 Session 的持久化消息；
 - `/session`：显示当前 Session ID；
 - `/exit` 或 `/quit`：结束交互。
 
 每一轮用户输入都会生成独立 `run_id` 和完整日志，但所有轮次共享同一个 `session_id`。
+每个 Run 的数据库记录保存实际 `provider` 和 `model`；当天 JSONL 日志的每一条记录
+也在顶层包含这两个字段，并额外写入 `model.selected` 事件，便于按模型筛选完整调用链。
 
 ### 上下文窗口
 

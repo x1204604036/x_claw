@@ -16,6 +16,9 @@ class WebLayoutTest(unittest.TestCase):
         )
         self.assertIn("overflow-wrap:anywhere", page)
         self.assertIn(".bubble pre{max-width:100%;overflow:auto", page)
+        self.assertIn('id="modelSelect"', page)
+        self.assertIn('api("/v1/models")', page)
+        self.assertIn("provider:selected.provider,model:selected.model", page)
 
 
 if __name__ == "__main__":

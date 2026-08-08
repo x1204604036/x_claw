@@ -21,7 +21,15 @@ class PersistenceAndLoggingTest(unittest.IsolatedAsyncioTestCase):
             runs = RunStore(database)
             session_id = sessions.ensure("session-a", title="demo")
             run_id = runs.start(session_id, "fake", "scripted-fake")
-            recorder = RunRecorder(session_id, run_id, sessions, runs, root / "logs")
+            recorder = RunRecorder(
+                session_id,
+                run_id,
+                sessions,
+                runs,
+                root / "logs",
+                provider="fake",
+                model="scripted-fake",
+            )
             recorder.emit("run.started", {"provider": "fake", "model": "scripted-fake"})
 
             provider = FakeProvider(
@@ -71,6 +79,10 @@ class PersistenceAndLoggingTest(unittest.IsolatedAsyncioTestCase):
             log_events = [json.loads(line) for line in lines]
             self.assertEqual(len(log_events), len(events))
             self.assertTrue(all(event["timestamp"] for event in log_events))
+            self.assertTrue(all(event["provider"] == "fake" for event in log_events))
+            self.assertTrue(
+                all(event["model"] == "scripted-fake" for event in log_events)
+            )
             tool_event = next(
                 event for event in log_events if event["event"] == "tool.completed"
             )
@@ -96,4 +108,3 @@ class PersistenceAndLoggingTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
