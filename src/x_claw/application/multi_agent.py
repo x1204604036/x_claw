@@ -47,11 +47,7 @@ async def execute_multi_run(
         build_tool_registry(config),
     )
     if provider_factory is None:
-        from ..dependencies import model_service
-
-        provider_factory = lambda _config, name=None, model=None: (
-            model_service.get(name, model=model)
-        )
+        raise ValueError("execute_multi_run 需要显式 provider_factory")
     supervisor_spec = agent_registry.get(supervisor_name)
     workers = worker_names or [
         name
@@ -280,40 +276,3 @@ async def execute_multi_run(
         recorder.model_log_path,
     )
     return turn
-
-
-async def run_multi_agent(
-    message: str,
-    session_id: str | None,
-    supervisor_name: str,
-    worker_names: list[str] | None,
-    **options,
-) -> TurnResult:
-    """Run a multi-Agent task using directly named application services."""
-    from ..dependencies import (
-        agent_service,
-        agent_task_store,
-        config,
-        memory_store,
-        run_service,
-        session_service,
-        summary_service,
-        turn_executor,
-    )
-
-    return await execute_multi_run(
-        config,
-        session_service,
-        run_service,
-        memory_store,
-        summary_service,
-        agent_task_store,
-        agent_service,
-        message,
-        session_id,
-        supervisor_name,
-        worker_names,
-        None,
-        turn_executor=turn_executor,
-        **options,
-    )

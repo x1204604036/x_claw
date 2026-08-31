@@ -12,30 +12,29 @@ from ..schemas import InboxMessageRequest, SessionForkRequest, SessionUpdateRequ
 from ..utils.trace import visible_trace
 
 
-def build_records_router() -> APIRouter:
-    from ...dependencies import (
-        agent_task_store,
-        approval_service,
-        memory_store,
-        request_task_service,
-        run_service,
-        session_service,
-        agent_inbox,
-    )
-
+def build_records_router(
+    *,
+    agent_tasks,
+    approvals,
+    memories,
+    request_tasks,
+    runs,
+    sessions,
+    inbox,
+) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["records"])
 
     @router.get("/memories")
     async def list_memories(scope: str | None = None, session_id: str | None = None):
         try:
-            memories = memory_store.list(scope=scope, session_id=session_id)
-            pending = memory_store.pending(scope=scope, session_id=session_id)
+            items = memories.list(scope=scope, session_id=session_id)
+            pending = memories.pending(scope=scope, session_id=session_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         return {
-            "memories": memories,
+            "memories": items,
             "pending": pending,
-            "search_profile": memory_store.search_profile(),
+            "search_profile": memories.search_profile(),
         }
 
     @router.get("/memories/search")
@@ -43,7 +42,7 @@ def build_records_router() -> APIRouter:
         q: str, limit: int = 5, scope: str = "shared", session_id: str | None = None
     ):
         try:
-            results = memory_store.search(
+            results = memories.search(
                 q,
                 limit=max(1, min(limit, 50)),
                 scope=scope,
@@ -55,7 +54,7 @@ def build_records_router() -> APIRouter:
             "query": q,
             "scope": scope,
             "session_id": session_id,
-            "search_profile": memory_store.search_profile(),
+            "search_profile": memories.search_profile(),
             "results": [
                 {
                     "id": item.id,
@@ -77,7 +76,7 @@ def build_records_router() -> APIRouter:
     @router.post("/memories/candidates/{candidate_id}/approve")
     async def approve_memory(candidate_id: str):
         try:
-            memory = memory_store.approve(candidate_id)
+            memory = memories.approve(candidate_id)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -93,7 +92,7 @@ def build_records_router() -> APIRouter:
     @router.post("/memories/candidates/{candidate_id}/reject")
     async def reject_memory(candidate_id: str):
         try:
-            candidate = memory_store.reject(candidate_id)
+            candidate = memories.reject(candidate_id)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         audit_logger.info(
@@ -107,7 +106,7 @@ def build_records_router() -> APIRouter:
     @router.delete("/memories/{memory_id}")
     async def forget_memory(memory_id: str):
         try:
-            memory = memory_store.forget(memory_id)
+            memory = memories.forget(memory_id)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         audit_logger.info(
@@ -121,12 +120,12 @@ def build_records_router() -> APIRouter:
 
     @router.get("/approvals")
     async def list_approvals(status: str | None = None, limit: int = 100):
-        return {"approvals": approval_service.list(status=status, limit=limit)}
+        return {"approvals": approvals.list(status=status, limit=limit)}
 
     @router.post("/approvals/{approval_id}/approve")
     async def approve_tool(approval_id: str):
         try:
-            approval = approval_service.approve(approval_id)
+            approval = approvals.approve(approval_id)
         except KeyError as exc:
             raise HTTPException(404, "审批不存在") from exc
         except ApprovalNotPending as exc:
@@ -136,7 +135,7 @@ def build_records_router() -> APIRouter:
     @router.post("/approvals/{approval_id}/reject")
     async def reject_tool(approval_id: str):
         try:
-            approval = approval_service.reject(approval_id)
+            approval = approvals.reject(approval_id)
         except KeyError as exc:
             raise HTTPException(404, "审批不存在") from exc
         except ApprovalNotPending as exc:
@@ -145,25 +144,25 @@ def build_records_router() -> APIRouter:
 
     @router.get("/sessions")
     async def list_sessions(limit: int = 30):
-        rows = [row for row in session_service.list() if ":task:" not in row["id"]]
+        rows = [row for row in sessions.list() if ":task:" not in row["id"]]
         return {"sessions": rows[: max(1, min(limit, 100))]}
 
     @router.post("/sessions")
     async def create_session():
-        return {"session_id": session_service.ensure(title="Web 新对话")}
+        return {"session_id": sessions.ensure(title="Web 新对话")}
 
     @router.get("/sessions/{session_id}")
     async def get_session(session_id: str):
-        rows = session_service.message_rows(session_id)
+        rows = sessions.message_rows(session_id)
         if not rows and not any(
-            row["id"] == session_id for row in session_service.list()
+            row["id"] == session_id for row in sessions.list()
         ):
             raise HTTPException(404, "Session 不存在")
         traces: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             run_id = row["run_id"]
             if run_id and run_id not in traces:
-                traces[run_id] = visible_trace(run_service.events(run_id))
+                traces[run_id] = visible_trace(runs.events(run_id))
         return {
             "session_id": session_id,
             "messages": [
@@ -186,7 +185,7 @@ def build_records_router() -> APIRouter:
     @router.patch("/sessions/{session_id}")
     async def update_session(session_id: str, body: SessionUpdateRequest):
         try:
-            session = session_service.rename(session_id, body.title)
+            session = sessions.rename(session_id, body.title)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -195,22 +194,22 @@ def build_records_router() -> APIRouter:
 
     @router.post("/sessions/{session_id}/followup", status_code=202)
     async def enqueue_followup(session_id: str, body: InboxMessageRequest):
-        if not session_service.exists(session_id):
+        if not sessions.exists(session_id):
             raise HTTPException(404, "Session 不存在")
-        agent_inbox.followup(session_id, body.message)
+        inbox.followup(session_id, body.message)
         return {"status": "accepted", "kind": "followup", "session_id": session_id}
 
     @router.post("/sessions/{session_id}/steer", status_code=202)
     async def enqueue_steer(session_id: str, body: InboxMessageRequest):
-        if not session_service.exists(session_id):
+        if not sessions.exists(session_id):
             raise HTTPException(404, "Session 不存在")
-        agent_inbox.steer(session_id, body.message)
+        inbox.steer(session_id, body.message)
         return {"status": "accepted", "kind": "steer", "session_id": session_id}
 
     @router.post("/sessions/{session_id}/fork", status_code=201)
     async def fork_session(session_id: str, body: SessionForkRequest):
         try:
-            fork_id = session_service.fork(
+            fork_id = sessions.fork(
                 session_id,
                 title=body.title,
                 up_to_message_id=body.up_to_message_id,
@@ -220,19 +219,19 @@ def build_records_router() -> APIRouter:
         return {
             "session_id": fork_id,
             "source_session_id": session_id,
-            "message_count": len(session_service.message_rows(fork_id)),
+            "message_count": len(sessions.message_rows(fork_id)),
         }
 
     @router.get("/runs")
     async def list_runs(
         limit: int = 20, status: str | None = None, agent: str | None = None
     ):
-        rows = run_service.list(limit=limit, status=status, agent_name=agent)
+        rows = runs.list(limit=limit, status=status, agent_name=agent)
         return {
             "runs": [
                 {
                     **row,
-                    "metrics": run_service.metrics(
+                    "metrics": runs.metrics(
                         row["id"], include_children=row.get("root_run_id") == row["id"]
                     ),
                 }
@@ -242,14 +241,14 @@ def build_records_router() -> APIRouter:
 
     @router.get("/runs/{run_id}")
     async def get_run(run_id: str):
-        run = run_service.get(run_id)
+        run = runs.get(run_id)
         if not run:
             raise HTTPException(404, "Run 不存在")
         root_run_id = run.get("root_run_id") or run_id
-        tasks = agent_task_store.list_for_root(root_run_id)
+        tasks = agent_tasks.list_for_root(root_run_id)
         return {
             "run": run,
-            "children": run_service.children(run_id),
+            "children": runs.children(run_id),
             "tasks": tasks,
             "worker_metrics": [
                 {
@@ -259,32 +258,32 @@ def build_records_router() -> APIRouter:
                     "error": task["error"],
                     "child_run_id": task["child_run_id"],
                     "metrics": (
-                        run_service.metrics(task["child_run_id"])
+                        runs.metrics(task["child_run_id"])
                         if task["child_run_id"]
                         else None
                     ),
                 }
                 for task in tasks
             ],
-            "metrics": run_service.metrics(
+            "metrics": runs.metrics(
                 run_id, include_children=root_run_id == run_id
             ),
-            "events": run_service.events(run_id),
-            "trace": visible_trace(run_service.events(run_id)),
+            "events": runs.events(run_id),
+            "trace": visible_trace(runs.events(run_id)),
         }
 
     @router.get("/requests/{request_id}/events")
     async def request_events(request_id: str, after_id: int = 0):
-        runs = run_service.runs_for_request(request_id)
-        if not runs and request_id not in request_task_service.tasks:
+        request_runs = runs.runs_for_request(request_id)
+        if not request_runs and request_id not in request_tasks.tasks:
             raise HTTPException(404, "Request 不存在")
-        events = run_service.events_for_request(request_id, after_id=after_id)
+        events = runs.events_for_request(request_id, after_id=after_id)
         return {
             "request_id": request_id,
             "events": events,
             "cursor": events[-1]["id"] if events else after_id,
-            "running": request_id in request_task_service.tasks,
-            "runs": runs,
+            "running": request_id in request_tasks.tasks,
+            "runs": request_runs,
         }
 
     return router

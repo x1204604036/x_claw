@@ -53,11 +53,11 @@
 - Router factories consume keyword-only named services, not the services container.
 - Streaming helpers consume explicit `run_service`, queue size and approval configuration.
 
-- [ ] Add a test asserting `app.state.services` is the graph used by API side effects.
-- [ ] Run it and verify the current app does not expose services.
-- [ ] Inject named dependencies into all Router factories and streaming helpers.
-- [ ] Update compatibility stream adapter and API tests to inspect `app.state.services`.
-- [ ] Run API and Web architecture tests and commit.
+- [x] Add a test asserting `app.state.services` is the graph used by API side effects.
+- [x] Run it and verify the current app does not expose services.
+- [x] Inject named dependencies into all Router factories and streaming helpers.
+- [x] Update compatibility stream adapter and API tests to inspect `app.state.services`.
+- [x] Run API and Web architecture tests and commit.
 
 ### Task 3: Remove Application reverse imports and lock architecture
 
@@ -72,10 +72,10 @@
 - Application exports explicit executors and request functions only.
 - No module under `application/` or `webapp/` imports `dependencies`.
 
-- [ ] Add an AST architecture test rejecting imports of `dependencies` from `application/` and `webapp/`.
-- [ ] Run it and verify current reverse imports fail the test.
-- [ ] Remove global `run_turn()` / `run_multi_agent()` wrappers and migrate tests to built services.
-- [ ] Run multi-Agent, architecture and API tests and commit.
+- [x] Add an AST architecture test rejecting imports of `dependencies` from `application/` and `webapp/`.
+- [x] Run it and verify current reverse imports fail the test.
+- [x] Remove global `run_turn()` / `run_multi_agent()` wrappers and migrate tests to built services.
+- [x] Run multi-Agent, architecture and API tests and commit.
 
 ### Task 4: Documentation and final verification
 

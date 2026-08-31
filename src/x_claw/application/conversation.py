@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .intent import Intent
-from .multi_agent import run_multi_agent
 from .turn import TurnExecutor
 from .turn_models import TurnHooks, TurnRequest
 
@@ -39,7 +38,7 @@ class ConversationService:
         inbox,
         turn_executor: TurnExecutor,
         *,
-        multi_runner=run_multi_agent,
+        multi_runner=None,
     ) -> None:
         self.config = config
         self.agents = agents
@@ -124,6 +123,8 @@ class ConversationService:
         approval_handler=None,
         interaction_source: str = "application",
     ):
+        if self.multi_runner is None:
+            raise RuntimeError("ConversationService 未配置多 Agent 执行器")
         return await self.multi_runner(
             command.message,
             command.session_id,

@@ -11,14 +11,7 @@ from ...skills import SkillRegistry
 from ...tools import ToolPolicy
 
 
-def build_catalog_router() -> APIRouter:
-    from ...dependencies import (
-        agent_service,
-        config,
-        request_task_service,
-        tool_service,
-    )
-
+def build_catalog_router(*, config, agents, tools, request_tasks) -> APIRouter:
     router = APIRouter(tags=["catalog"])
 
     @router.get("/health")
@@ -29,7 +22,7 @@ def build_catalog_router() -> APIRouter:
             "default_provider": config.default_provider,
             "default_model": provider.model if provider else None,
             "default_agent": config.default_agent,
-            "active_requests": len(request_task_service.tasks),
+            "active_requests": len(request_tasks.tasks),
         }
 
     @router.get("/v1/models")
@@ -62,7 +55,7 @@ def build_catalog_router() -> APIRouter:
                     "tools": item.tools,
                     "skills": item.skills,
                 }
-                for item in agent_service.list()
+                for item in agents.list()
             ],
         }
 
@@ -76,7 +69,7 @@ def build_catalog_router() -> APIRouter:
                     "description": schema["description"],
                     "policy": policy.action_for(schema["name"]),
                 }
-                for schema in tool_service.schemas()
+                for schema in tools.schemas()
             ]
         }
 

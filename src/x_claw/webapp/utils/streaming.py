@@ -72,9 +72,7 @@ CONTROL_EVENT_TYPES = {
 }
 
 
-def turn_payload(result, request_id: str):
-    from ...dependencies import run_service
-
+def turn_payload(result, request_id: str, runs):
     return {
         "request_id": request_id,
         "session_id": result.session_id,
@@ -86,16 +84,13 @@ def turn_payload(result, request_id: str):
                 str(result.model_log_path) if result.model_log_path else None
             ),
         },
-        "metrics": run_service.metrics(
+        "metrics": runs.metrics(
             result.run_id, include_children=True
         ),
     }
 
 
-def stream_channel(maxsize: int | None = None):
-    from ...dependencies import config
-
-    maxsize = maxsize or config.stream_queue_maxsize
+def stream_channel(maxsize: int):
     channel: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=maxsize)
     state = {"detached": False}
 
@@ -133,18 +128,22 @@ def stream_channel(maxsize: int | None = None):
     return channel, handle_delta, event_listener, detach
 
 
-def web_approval_handler(request_id, event_listener):
-    from ...dependencies import approval_service, config
-
+def web_approval_handler(
+    request_id,
+    event_listener,
+    *,
+    approvals,
+    timeout_seconds: float,
+):
     async def handle(tool_name, arguments, context) -> bool:
-        approval = approval_service.create(
+        approval = approvals.create(
             request_id=request_id,
             session_id=context.session_id,
             run_id=context.run_id,
             tool_call_id=context.tool_call_id,
             tool_name=tool_name,
             arguments=arguments,
-            timeout_seconds=config.approval_timeout_seconds,
+            timeout_seconds=timeout_seconds,
         )
         if event_listener is not None:
             event_listener(
@@ -159,14 +158,20 @@ def web_approval_handler(request_id, event_listener):
                 None,
                 context.run_id,
             )
-        return await approval_service.wait(
-            approval["id"], config.approval_timeout_seconds
-        )
+        return await approvals.wait(approval["id"], timeout_seconds)
 
     return handle
 
 
-async def relay_stream(request, request_id, task, channel, *, detach=None):
+async def relay_stream(
+    request,
+    request_id,
+    task,
+    channel,
+    *,
+    runs=None,
+    detach=None,
+):
     partial_output = False
     try:
         while not task.done() or not channel.empty():
@@ -202,7 +207,7 @@ async def relay_stream(request, request_id, task, channel, *, detach=None):
             task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await task
-    yield sse({"type": "done", **turn_payload(result, request_id)})
+    yield sse({"type": "done", **turn_payload(result, request_id, runs)})
 
 
 def sse(payload: dict[str, Any]) -> str:

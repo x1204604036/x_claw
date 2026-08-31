@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from x_claw import dependencies
-from x_claw.application import run_multi_agent
+from x_claw.application import MultiAgentCommand
+from x_claw.bootstrap import build_application
 from x_claw.core.budget import BudgetExceeded
 from x_claw.core.models import Message, ModelResponse, Usage
 from x_claw.providers.fake import FakeProvider
@@ -82,7 +82,7 @@ model = "reviewer-test"
             def provider_factory(config, name=None, *, model=None):
                 return providers[model]
 
-            dependencies.initialize_dependencies(
+            services = build_application(
                 config_path,
                 provider_factory=provider_factory,
             )
@@ -92,7 +92,13 @@ model = "reviewer-test"
                 create=True,
             ):
                 result = asyncio.run(
-                    run_multi_agent("检查项目", None, "supervisor", None)
+                    services.conversations.multi(
+                        MultiAgentCommand(
+                            message="检查项目",
+                            supervisor="supervisor",
+                        ),
+                        "request-multi-success",
+                    )
                 )
 
             self.assertIn("最终报告", result.answer)
@@ -113,7 +119,7 @@ model = "reviewer-test"
             self.assertEqual(metrics["aggregate_budget"]["model_requests"], 4)
             self.assertEqual(metrics["aggregate_budget"]["total_tokens"], 159)
 
-            listed = dependencies.run_service.list(agent_name="supervisor")
+            listed = services.runs.list(agent_name="supervisor")
             self.assertEqual(listed[0]["id"], root_run["id"])
 
     def test_planning_over_root_budget_persists_terminal_status(self) -> None:
@@ -156,17 +162,19 @@ model = "worker-budget"
                     return supervisor
                 self.fail("规划超限后不应创建 Worker Provider")
 
-            dependencies.initialize_dependencies(
+            services = build_application(
                 config_path,
                 provider_factory=provider_factory,
             )
             with self.assertRaises(BudgetExceeded):
                 asyncio.run(
-                    run_multi_agent(
-                        "测试根预算",
-                        None,
-                        "supervisor",
-                        ["researcher"],
+                    services.conversations.multi(
+                        MultiAgentCommand(
+                            message="测试根预算",
+                            supervisor="supervisor",
+                            workers=("researcher",),
+                        ),
+                        "request-multi-budget",
                     )
                 )
 

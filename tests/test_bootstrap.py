@@ -68,6 +68,17 @@ class BootstrapTest(unittest.TestCase):
             (second_root / "workspace").resolve(),
         )
 
+    def test_create_app_owns_the_explicit_service_graph(self) -> None:
+        from x_claw.bootstrap import build_application
+        from x_claw.webapp.app import create_app
+
+        with tempfile.TemporaryDirectory() as temporary:
+            services = build_application(write_config(Path(temporary)))
+
+            app = create_app(services=services)
+
+        self.assertIs(app.state.services, services)
+
 
 if __name__ == "__main__":
     unittest.main()

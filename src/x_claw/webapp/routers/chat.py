@@ -19,39 +19,84 @@ from ..utils.streaming import (
 )
 
 
-def build_chat_router() -> APIRouter:
+def build_chat_router(
+    *,
+    config,
+    conversations,
+    request_tasks,
+    sessions,
+    inbox,
+    approvals,
+    runs,
+) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["chat"])
 
     @router.post("/chat")
     async def chat(body: ChatRequest, request: Request):
-        return await _run_json(body, request, mode="single_agent")
+        return await _run_json(
+            body,
+            request,
+            mode="single_agent",
+            config=config,
+            conversations=conversations,
+            request_tasks=request_tasks,
+            sessions=sessions,
+            approvals=approvals,
+            runs=runs,
+        )
 
     @router.post("/chat/stream")
     async def chat_stream(body: ChatRequest, request: Request):
-        return _run_stream(body, request, mode="single_agent")
+        return _run_stream(
+            body,
+            request,
+            mode="single_agent",
+            config=config,
+            conversations=conversations,
+            request_tasks=request_tasks,
+            sessions=sessions,
+            approvals=approvals,
+            runs=runs,
+        )
 
     @router.post("/multi-run")
     async def multi_run(body: MultiRunRequest, request: Request):
-        return await _run_json(body, request, mode="multi_agent")
+        return await _run_json(
+            body,
+            request,
+            mode="multi_agent",
+            config=config,
+            conversations=conversations,
+            request_tasks=request_tasks,
+            sessions=sessions,
+            approvals=approvals,
+            runs=runs,
+        )
 
     @router.post("/multi-run/stream")
     async def multi_run_stream(body: MultiRunRequest, request: Request):
-        return _run_stream(body, request, mode="multi_agent")
+        return _run_stream(
+            body,
+            request,
+            mode="multi_agent",
+            config=config,
+            conversations=conversations,
+            request_tasks=request_tasks,
+            sessions=sessions,
+            approvals=approvals,
+            runs=runs,
+        )
 
     @router.delete("/requests/{request_id}")
     async def cancel_request(request_id: str):
-        from ...dependencies import agent_inbox
-
-        cancelled = agent_inbox.cancel(request_id, "user_cancelled")
+        cancelled = inbox.cancel(request_id, "user_cancelled")
         if not cancelled:
             raise HTTPException(404, "运行中的请求不存在")
         return {"request_id": request_id, "status": "cancelling"}
 
     @router.post("/requests/{request_id}/cancel")
     async def cancel_request_with_reason(request_id: str, body: CancelRequest):
-        from ...dependencies import agent_inbox
-
-        cancelled = agent_inbox.cancel(request_id, body.reason)
+        cancelled = inbox.cancel(request_id, body.reason)
         if not cancelled:
             raise HTTPException(404, "运行中的请求不存在")
         return {
@@ -63,46 +108,56 @@ def build_chat_router() -> APIRouter:
     return router
 
 
-async def _run_json(body, request, *, mode):
-    from ...dependencies import (
-        conversation_service,
-        request_task_service,
-        session_service,
-    )
-
+async def _run_json(
+    body,
+    request,
+    *,
+    mode,
+    config,
+    conversations,
+    request_tasks,
+    sessions,
+    approvals,
+    runs,
+):
     request_id = request.state.request_id
     session_id = body.session_id
     if session_id is None:
-        session_id = session_service.create(title=body.message[:80])
-    elif not session_service.exists(session_id):
+        session_id = sessions.create(title=body.message[:80])
+    elif not sessions.exists(session_id):
         raise HTTPException(404, f"Session 不存在: {session_id}")
 
     command = _command_from_request(
         body.model_copy(update={"session_id": session_id}),
         mode,
     )
-    _log_received(command, request_id, mode=mode, streaming=False)
-    approval_handler = web_approval_handler(request_id, None)
+    _log_received(command, request_id, mode=mode, streaming=False, config=config)
+    approval_handler = web_approval_handler(
+        request_id,
+        None,
+        approvals=approvals,
+        timeout_seconds=config.approval_timeout_seconds,
+    )
 
     async def execute_in_session():
-        async with request_task_service.session_turn(session_id):
-            history = session_service.get_history(session_id)
+        async with request_tasks.session_turn(session_id):
+            history = sessions.get_history(session_id)
             if mode == "single_agent":
-                return await conversation_service.chat(
+                return await conversations.chat(
                     command,
                     history,
                     request_id,
                     approval_handler=approval_handler,
                     interaction_source="web",
                 )
-            return await conversation_service.multi(
+            return await conversations.multi(
                 command,
                 request_id,
                 approval_handler=approval_handler,
                 interaction_source="web",
             )
 
-    task = request_task_service.create(request_id, execute_in_session())
+    task = request_tasks.create(request_id, execute_in_session())
     try:
         result = await task
     except KeyError as exc:
@@ -132,7 +187,7 @@ async def _run_json(body, request, *, mode):
         run_id=result.run_id,
         request_id=request_id,
     )
-    payload = turn_payload(result, request_id)
+    payload = turn_payload(result, request_id, runs)
     system_logger.info(
         "response.returned",
         {
@@ -148,38 +203,50 @@ async def _run_json(body, request, *, mode):
     return payload
 
 
-def _run_stream(body, request, *, mode):
-    from ...dependencies import (
-        conversation_service,
-        request_task_service,
-        session_service,
-    )
-
+def _run_stream(
+    body,
+    request,
+    *,
+    mode,
+    config,
+    conversations,
+    request_tasks,
+    sessions,
+    approvals,
+    runs,
+):
     request_id = request.state.request_id
     session_id = body.session_id
     title = body.message[:80] if mode == "single_agent" else f"multi: {body.message[:72]}"
     if session_id is None:
-        session_id = session_service.create(title=title)
-    elif not session_service.exists(session_id):
+        session_id = sessions.create(title=title)
+    elif not sessions.exists(session_id):
         raise HTTPException(404, f"Session 不存在: {session_id}")
 
     command = _command_from_request(
         body.model_copy(update={"session_id": session_id}),
         mode,
     )
-    _log_received(command, request_id, mode=mode, streaming=True)
+    _log_received(command, request_id, mode=mode, streaming=True, config=config)
 
     async def events():
         yield sse({"type": "request", "request_id": request_id})
         yield sse({"type": "session", "session_id": session_id})
 
-        channel, handle_delta, event_listener, detach = stream_channel()
-        approval_handler = web_approval_handler(request_id, event_listener)
+        channel, handle_delta, event_listener, detach = stream_channel(
+            config.stream_queue_maxsize
+        )
+        approval_handler = web_approval_handler(
+            request_id,
+            event_listener,
+            approvals=approvals,
+            timeout_seconds=config.approval_timeout_seconds,
+        )
         async def execute_in_session():
-            async with request_task_service.session_turn(session_id):
-                history = session_service.get_history(session_id)
+            async with request_tasks.session_turn(session_id):
+                history = sessions.get_history(session_id)
                 if mode == "single_agent":
-                    return await conversation_service.chat(
+                    return await conversations.chat(
                         command,
                         history,
                         request_id,
@@ -188,7 +255,7 @@ def _run_stream(body, request, *, mode):
                         approval_handler=approval_handler,
                         interaction_source="web",
                     )
-                return await conversation_service.multi(
+                return await conversations.multi(
                     command,
                     request_id,
                     stream_handler=handle_delta,
@@ -197,12 +264,13 @@ def _run_stream(body, request, *, mode):
                     interaction_source="web",
                 )
 
-        task = request_task_service.create(request_id, execute_in_session())
+        task = request_tasks.create(request_id, execute_in_session())
         async for event in relay_stream(
             request,
             request_id,
             task,
             channel,
+            runs=runs,
             detach=detach,
         ):
             yield event
@@ -233,9 +301,7 @@ def _task_status(task) -> str:
     return "completed"
 
 
-def _log_received(command, request_id, *, mode, streaming):
-    from ...dependencies import config
-
+def _log_received(command, request_id, *, mode, streaming, config):
     details = {
         "endpoint": (
             "/v1/chat" if mode == "single_agent" else "/v1/multi-run"

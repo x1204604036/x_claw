@@ -1,4 +1,5 @@
 import asyncio
+import ast
 import json
 import tempfile
 import unittest
@@ -59,8 +60,8 @@ class ApplicationBoundaryTest(unittest.TestCase):
             / "src/x_claw/webapp/routers/chat.py"
         ).read_text(encoding="utf-8")
         self.assertIn("session_id = body.session_id", source)
-        self.assertIn("history = session_service.get_history(session_id)", source)
-        self.assertIn("task = request_task_service.create(", source)
+        self.assertIn("history = sessions.get_history(session_id)", source)
+        self.assertIn("task = request_tasks.create(", source)
         self.assertIn("result = await task", source)
 
 
@@ -339,28 +340,24 @@ class ConversationServiceInjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(models.selected, ("fake", "model-a", "agent_default"))
 
 
-class NamedDependenciesTest(unittest.TestCase):
-    def test_application_exposes_named_dependencies(self) -> None:
-        from x_claw import dependencies
+class DependencyDirectionTest(unittest.TestCase):
+    def test_application_and_web_do_not_import_bootstrap_dependencies(self) -> None:
+        package = Path(__file__).parents[1] / "src" / "x_claw"
+        violations = []
+        for layer in ("application", "webapp"):
+            for path in (package / layer).rglob("*.py"):
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ImportFrom) and (
+                        node.module or ""
+                    ).endswith("dependencies"):
+                        violations.append(str(path.relative_to(package)))
+                    if isinstance(node, ast.Import) and any(
+                        alias.name.endswith("dependencies") for alias in node.names
+                    ):
+                        violations.append(str(path.relative_to(package)))
 
-        expected = {
-            "config",
-            "session_service",
-            "run_service",
-            "memory_store",
-            "summary_service",
-            "agent_task_store",
-            "approval_service",
-            "agent_service",
-            "model_service",
-            "tool_service",
-            "memory_service",
-            "conversation_service",
-            "turn_executor",
-            "request_task_service",
-        }
-
-        self.assertTrue(expected.issubset(set(dir(dependencies))))
+        self.assertEqual(violations, [])
 
 
 class RequestTaskServiceTest(unittest.IsolatedAsyncioTestCase):

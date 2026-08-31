@@ -8,7 +8,6 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from x_claw import dependencies
 from x_claw.api import _relay_stream, _stream_channel, create_app
 from x_claw.core.models import Message, ModelResponse, ToolCall, Usage
 from x_claw.providers.fake import FakeProvider
@@ -70,11 +69,11 @@ class WebApiTest(unittest.TestCase):
             self.assertEqual(followup.status_code, 202)
             self.assertEqual(steer.status_code, 202)
             self.assertEqual(
-                dependencies.agent_inbox.consume_followups(session_id),
+                app.state.services.inbox.consume_followups(session_id),
                 ("下一轮处理",),
             )
             self.assertEqual(
-                dependencies.agent_inbox.consume_steers(session_id),
+                app.state.services.inbox.consume_steers(session_id),
                 ("当前任务改为简短回答",),
             )
 
@@ -155,7 +154,7 @@ models = ["local-test-model"]
 
             self.assertEqual(response.status_code, 200)
             self.assertEqual(selected, [("ollama", "local-test-model")])
-            run = dependencies.run_service.get(response.json()["run_id"])
+            run = app.state.services.runs.get(response.json()["run_id"])
             self.assertEqual(run["provider"], "ollama")
             self.assertEqual(run["model"], "local-test-model")
 
@@ -219,7 +218,7 @@ model = "model-a"
                 self.assertEqual(first.json()["session_id"], second.json()["session_id"])
                 self.assertEqual(selected, [("qwen", "model-a"), ("qwen", "model-b")])
                 self.assertEqual(
-                    {row["model"] for row in dependencies.run_service.list()},
+                    {row["model"] for row in app.state.services.runs.list()},
                     {"model-a", "model-b"},
                 )
 
@@ -657,7 +656,7 @@ model = "model-a"
                 thread.start()
                 request_id = None
                 for _ in range(100):
-                    active = list(dependencies.request_task_service.tasks)
+                    active = list(app.state.services.request_tasks.tasks)
                     if active:
                         request_id = active[0]
                         break

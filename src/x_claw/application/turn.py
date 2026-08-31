@@ -105,36 +105,4 @@ async def execute_turn(
     return await executor.execute(request, hooks=hooks, options=options)
 
 
-async def run_turn(
-    session_id: str,
-    message: str,
-    *,
-    provider_name: str | None = None,
-    model: str | None = None,
-    **options,
-) -> TurnResult:
-    """Compatibility helper using directly named application services."""
-    from ..dependencies import model_service, turn_executor
-
-    provider = model_service.get(provider_name, model=model)
-    hooks = options.pop("hooks", None)
-    turn_options = options.pop("options", None)
-    if options:
-        unexpected = ", ".join(sorted(options))
-        raise TypeError(f"run_turn 不支持参数: {unexpected}")
-    return await turn_executor.execute(
-        TurnRequest(
-            session_id=session_id,
-            request_id=None,
-            query=message,
-            history=None,
-            agent_spec=None,
-            provider=provider,
-            interaction_source="application",
-        ),
-        hooks=hooks,
-        options=turn_options,
-    )
-
-
-__all__ = ["TurnExecutor", "TurnResult", "execute_turn", "run_turn"]
+__all__ = ["TurnExecutor", "TurnResult", "execute_turn"]
