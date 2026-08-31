@@ -83,7 +83,7 @@
 - Modify: `docs/codebase-guide.md`
 - Modify: `docs/architecture-review-2026-08-31.md`
 
-- [ ] Document the composition root boundary and historical difference from `RuntimeServices`.
-- [ ] Run the full test suite with no `X_CLAW_CONFIG` requirement for import collection.
-- [ ] Run `compileall`, `git diff --check`, architecture scan and status checks.
-- [ ] Commit documentation and present the key code diff.
+- [x] Document the composition root boundary and historical difference from `RuntimeServices`.
+- [x] Run the full test suite with no `X_CLAW_CONFIG` requirement for import collection.
+- [x] Run `compileall`, `git diff --check`, architecture scan and status checks.
+- [x] Commit documentation and present the key code diff.

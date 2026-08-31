@@ -341,19 +341,27 @@ class ConversationServiceInjectionTest(unittest.IsolatedAsyncioTestCase):
 
 
 class DependencyDirectionTest(unittest.TestCase):
-    def test_application_and_web_do_not_import_bootstrap_dependencies(self) -> None:
+    def test_lower_layers_do_not_import_bootstrap_or_web(self) -> None:
         package = Path(__file__).parents[1] / "src" / "x_claw"
         violations = []
-        for layer in ("application", "webapp"):
+        forbidden = {
+            "application": {"bootstrap", "dependencies", "webapp"},
+            "core": {"bootstrap", "dependencies", "webapp"},
+            "webapp": {"dependencies"},
+        }
+        for layer, banned_modules in forbidden.items():
             for path in (package / layer).rglob("*.py"):
                 tree = ast.parse(path.read_text(encoding="utf-8"))
                 for node in ast.walk(tree):
-                    if isinstance(node, ast.ImportFrom) and (
-                        node.module or ""
-                    ).endswith("dependencies"):
-                        violations.append(str(path.relative_to(package)))
-                    if isinstance(node, ast.Import) and any(
-                        alias.name.endswith("dependencies") for alias in node.names
+                    modules = []
+                    if isinstance(node, ast.ImportFrom):
+                        modules.append(node.module or "")
+                    elif isinstance(node, ast.Import):
+                        modules.extend(alias.name for alias in node.names)
+                    if any(
+                        banned in module.split(".")
+                        for module in modules
+                        for banned in banned_modules
                     ):
                         violations.append(str(path.relative_to(package)))
 

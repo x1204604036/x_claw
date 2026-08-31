@@ -6,7 +6,8 @@
 
 > 实施状态（2026-09-01）：阶段 A 第 1 项 `ModelInvoker` 已完成。单 Agent 和
 > Multi-Agent Supervisor 已共用统一的模型调用生命周期；`Turn Pipeline + TurnState`、
-> `ToolCallDispatcher` 与 `AgentRunState` 均已完成，本文其余内容仍是后续建议。
+> `ToolCallDispatcher`、`AgentRunState` 与显式 Composition Root 均已完成，本文其余内容
+> 仍是后续建议。
 
 ## 1. 结论摘要
 
@@ -18,7 +19,7 @@ x_claw 已经不是一个简单的 LLM API 包装器。它具备 Provider 适配
 
 1. ~~把 `AgentLoop` 中的运行状态、模型调用、流式统计和 Tool 调度拆成独立组件。~~（已完成）
 2. ~~把 `_execute_resolved_turn()` 拆成显式的 Turn Pipeline，并让中间状态成为类型化 `TurnState`。~~（已完成）
-3. 移除 `dependencies.py` 的导入时初始化和反向动态导入，消除当前 3 组静态循环依赖。
+3. ~~移除 `dependencies.py` 的导入时初始化和反向动态导入。~~（已完成）
 4. 用 `MultiAgentExecutor + MultiAgentRequest` 收敛 `execute_multi_run()` 的 20 个参数，并复用统一的模型调用组件。
 5. 将“用户长期记忆”和“知识库 RAG”明确拆成两个子系统；当前 Memory 混合检索不能等同于完整 RAG。
 
@@ -150,6 +151,11 @@ TurnExecutor
 不要把所有中间字段继续塞进新的超大 `TurnContext`。`TurnState` 应只存跨阶段共享的数据，阶段内部临时变量仍留在局部。
 
 ### 4.3 P1：依赖装配存在导入副作用、全局可变状态和循环依赖
+
+> 实施状态（2026-09-01）：已采用显式 Composition Root。`bootstrap.py` 只负责构建
+> `ApplicationServices`，`create_app()` 将具名服务拆给 Router；Application/Core 不导入
+> bootstrap，`dependencies.py` 不再在导入时初始化。该方案不同于旧 `RuntimeServices`
+> Service Locator，服务集合不会传入业务用例。
 
 `dependencies.py` 在文件末尾直接执行 `initialize_dependencies()`，而 `create_app()` 又调用一次。导入模块即可加载配置、创建数据库、执行恢复和初始化日志。这会带来：
 
@@ -378,7 +384,7 @@ Web、CLI 只在最外层将领域/应用错误映射为 HTTP 或退出码。
 
 当前仍存在：
 
-- `execute_turn()`、`run_turn()` 兼容入口。
+- `execute_turn()` 参数兼容入口（全局 `run_turn()` 已删除）。
 - `ReActAgent = AgentLoop` 一类别名。
 - `webapp/services/` 对 application service 的兼容导出。
 - `ChatService = ConversationService`、`MemoryContextService = MemoryContextLoader`。
@@ -589,11 +595,11 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 
 ### 阶段 B：清理依赖方向
 
-1. 新建显式 Container，删除 `dependencies.py` 导入时初始化。
-2. Router factory 显式接收 Application Services。
-3. Application 层删除对 `dependencies` 的反向 import。
-4. 删除无调用者的 compatibility export。
-5. 增加静态架构测试，禁止 `core/runtime → webapp/bootstrap`。
+1. ~~新建显式组合根，删除 `dependencies.py` 导入时初始化。~~（已完成）
+2. ~~Router factory 显式接收具名 Application Services。~~（已完成）
+3. ~~Application 层删除对 `dependencies` 的反向 import。~~（已完成）
+4. ~~删除无调用者的 compatibility export。~~（已完成）
+5. ~~增加静态架构测试，禁止 Core/Application 反向依赖 Web/Bootstrap。~~（已完成）
 
 ### 阶段 C：完善 Router 与多 Agent
 
@@ -634,7 +640,7 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | P1 | 提取 ToolCallDispatcher（已完成） | 集中 Tool 预算、Hook、事件和消息回填 | 中 |
 | P1 | AgentRunState（已完成） | 隔离单次运行的消息、预算、Step 和 fallback 状态 | 中 |
 | P1 | Turn Pipeline + TurnState（已完成） | 让单轮执行过程可读、可测、可扩展 | 中 |
-| P1 | 显式 Container、消除循环依赖 | 测试隔离和依赖方向更可靠 | 中 |
+| P1 | 显式 Composition Root、消除反向依赖（已完成） | 测试隔离和依赖方向更可靠 | 中 |
 | P1 | MultiAgentExecutor 参数收敛 | 多 Agent 入口与单 Agent 对称 | 中 |
 | P1 | RoutingDecision 分层路由 | 为 Agent/RAG/Web 分流建立稳定边界 | 中 |
 | P1 | Memory 与 RAG 拆分 | 避免未来数据模型和检索逻辑失控 | 中高 |
@@ -645,6 +651,6 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | P2 | 类型化错误与日志事件 | 降低跨层错误和参数膨胀 | 中 |
 | P3 | 删除兼容层、统一文档 | 显著改善新读者体验 | 低 |
 
-当前 `ModelInvoker`、**Turn Pipeline + TurnState**、`ToolCallDispatcher` 与
-`AgentRunState` 已完成。下一项推荐建立显式 Container，移除 `dependencies.py` 的导入时
-初始化和 Application 层反向动态导入，并用架构测试固定依赖方向。
+当前 `ModelInvoker`、**Turn Pipeline + TurnState**、`ToolCallDispatcher`、
+`AgentRunState` 与显式 Composition Root 已完成。下一项推荐使用
+`MultiAgentExecutor + MultiAgentRequest` 收敛多 Agent 入口参数。

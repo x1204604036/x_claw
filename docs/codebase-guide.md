@@ -101,7 +101,8 @@ x_claw/
 ├── src/x_claw/
 │   ├── __main__.py               # python -m x_claw 启动 Web
 │   ├── api.py                    # 兼容启动入口，不放业务逻辑
-│   ├── dependencies.py           # 配置与长生命周期服务的一次性初始化
+│   ├── bootstrap.py              # 无全局状态的应用组合根与 ApplicationServices
+│   ├── dependencies.py           # 无副作用的旧名称兼容导出
 │   ├── application/
 │   │   ├── conversation.py       # 对话用例编排和入口无关 Command
 │   │   ├── turn.py               # 单 Agent 完整执行用例
@@ -110,7 +111,7 @@ x_claw/
 │   │   ├── intent.py             # Query 意图识别和 Agent 推荐
 │   │   └── request_tasks.py      # Web 请求任务跟踪与取消
 │   ├── webapp/
-│   │   ├── app.py                # 初始化全局依赖、组装中间件和 Router
+│   │   ├── app.py                # 构建或接收服务图，显式组装 Router
 │   │   ├── middleware.py         # 请求 ID、耗时和访问日志
 │   │   ├── schemas.py            # HTTP 请求模型
 │   │   ├── routers/
@@ -229,10 +230,10 @@ workspace/
 
 ## 5. 单 Agent 完整调用链
 
-Web 组装入口在 `webapp/app.py`，`api.py` 只保留启动兼容。应用加载时由
-`dependencies.py::initialize_dependencies()` 一次性创建配置、数据库、Session、Run、
-Memory、Agent、ProviderManager、ConversationService 和请求任务服务。业务模块需要某项
-能力时直接从 `dependencies.py` 导入具名实例，不使用 Runtime、Container 或逐层参数传递。
+Web 组装入口在 `webapp/app.py`，`api.py` 只保留启动兼容。`bootstrap.py` 是唯一组合根：
+`build_application()` 明确创建配置、数据库、Session、Run、Memory、Agent、
+ProviderManager、ConversationService 和请求任务服务，并返回不可变的
+`ApplicationServices`。导入模块不会读取配置或连接数据库。
 
 一次请求中的可变数据仍然是显式局部变量，例如 `request_id`、`session_id`、`history`、
 `provider_name`、`model_name` 和 `result`，不会写回全局服务。当前实现面向单进程、单配置的
@@ -297,20 +298,27 @@ sequenceDiagram
 7. `core/react.py`：模型与 Tool 的 ReAct 循环。
 8. `storage/` 与 `observability/`：数据库持久化和 JSONL 日志。
 
-这里不使用依赖注入框架。`dependencies.py` 在应用启动时显式构造稳定依赖，并把它们
-注入 `TurnExecutor` 和 `ConversationService`；Router 只使用已经组装好的具名服务：
+这里不使用依赖注入框架，也不把 `ApplicationServices` 传进业务代码。
+`create_app()` 在入口处拆出每个 Router 真正需要的具名服务：
 
 ```python
-from x_claw.dependencies import (
-    config,
-    conversation_service,
-    model_service,
-    session_service,
+services = build_application(config_path)
+app.include_router(
+    build_chat_router(
+        config=services.config,
+        conversations=services.conversations,
+        sessions=services.sessions,
+        request_tasks=services.request_tasks,
+        approvals=services.approvals,
+        runs=services.runs,
+        inbox=services.inbox,
+    )
 )
-
-history = session_service.get_history(session_id)
-result = await conversation_service.chat(command, history, request_id)
 ```
+
+Router factory 的签名直接展示依赖，Router、Application 和 Core 均不从组合根取服务。
+`app.state.services` 只用于应用生命周期所有权和测试检查，不作为 Handler 的 Service
+Locator。
 
 日志也遵循相同用法：应用加载时会为当前 workspace 初始化一个
 `LoggingManager`，业务模块直接导入对应 Logger，不再传递日志目录。
@@ -324,11 +332,12 @@ audit_logger.info("memory.approved", {"memory_id": "memory-1"})
 
 `system_logger`、`audit_logger` 和 `model_logger` 共享长期存在的底层
 `logging.FileHandler`。Python logging 的 Handler 锁与日志中心的初始化锁共同保证
-多线程写入安全；日志按北京时间日期自动切换文件。Logger 在依赖初始化时配置，业务模块
+多线程写入安全；日志按北京时间日期自动切换文件。Logger 在组合根构建时配置，业务模块
 直接导入 `system_logger`、`audit_logger` 或 `model_logger` 使用。
 
-`dependencies.py` 在模块加载时建立默认实例；`create_app(config_path)` 会在组装 Router 前
-按指定配置重新初始化一次。Config、Store 和 ToolRegistry 等稳定依赖由构造函数注入；
+`dependencies.py` 只保留 `build_application()` 与显式调用的兼容函数，不再建立模块全局
+实例。`create_app(config_path)` 构建一个服务图，也可通过 `create_app(services=...)` 注入
+测试服务图。Config、Store 和 ToolRegistry 等稳定依赖由构造函数注入；
 Session、Run、Budget、ToolContext 等请求级状态则保存在 `TurnRequest`、`TurnHooks`、
 `TurnOptions` 或本轮局部变量中。
 
