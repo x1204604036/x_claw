@@ -105,7 +105,7 @@ Commit: `refactor: add agent run state`
 - Preserves: `AgentLoop.run(...) -> tuple[str, list[Message]]`
 - Produces: `AgentLoop._request_model(state, tool_schemas, stream_handler) -> tuple[ModelResponse, float]`
 
-- [ ] **Step 1: 写跨运行 fallback 污染的失败测试**
+- [x] **Step 1: 写跨运行 fallback 污染的失败测试**
 
 ```python
 loop = ReActAgent(primary_that_always_fails, ToolRegistry(), fallback_providers=(fallback,))
@@ -116,11 +116,11 @@ self.assertEqual([first, second], ["fallback one", "fallback two"])
 self.assertIs(loop.provider, primary_that_always_fails)
 ```
 
-- [ ] **Step 2: 运行测试，确认旧实现只调用一次 primary 或耗尽 fallback**
+- [x] **Step 2: 运行测试，确认旧实现只调用一次 primary 或耗尽 fallback**
 
 Run: `PYTHONPATH=src .venv/bin/python -m unittest tests.test_agent_loop.AgentLoopTest.test_reused_loop_resets_fallback_state -v`
 
-- [ ] **Step 3: 在 run() 创建并推进 AgentRunState**
+- [x] **Step 3: 在 run() 创建并推进 AgentRunState**
 
 用 `state.messages`、`state.observer`、`state.budget`、`state.step`、
 `state.step_started_at` 和 `state.turn_started_at` 替换分散局部变量；删除实例字段
@@ -139,11 +139,11 @@ async def _request_model(
 所有 provider 名称、模型、预算、Step、上下文压缩和错误终态都从 `state` 读取；fallback
 通过 `state.next_fallback(retryable=error.retryable)` 推进。
 
-- [ ] **Step 4: 运行 AgentLoop、ToolDispatcher 与预算回归测试**
+- [x] **Step 4: 运行 AgentLoop、ToolDispatcher 与预算回归测试**
 
 Run: `PYTHONPATH=src .venv/bin/python -m unittest tests.test_agent_loop tests.test_tool_call_dispatcher tests.test_budget tests.test_events tests.test_persistence_and_logging -v`
 
-- [ ] **Step 5: 提交运行状态接入**
+- [x] **Step 5: 提交运行状态接入**
 
 Commit: `refactor: drive agent loop with run state`
 

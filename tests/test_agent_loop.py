@@ -143,7 +143,41 @@ class AgentLoopTest(unittest.IsolatedAsyncioTestCase):
         answer, _ = await loop.run("hello")
 
         self.assertEqual(answer, "third model answer")
-        self.assertEqual(loop.provider.model, "model-c")
+        self.assertEqual(loop.provider.model, "model-a")
+
+    async def test_reused_loop_resets_fallback_state(self) -> None:
+        class FailingPrimary:
+            name = "qwen"
+            model = "primary"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def generate(self, messages, tools):
+                self.calls += 1
+                raise ProviderRateLimitError("rate limited", retryable=True)
+
+        primary = FailingPrimary()
+        fallback = FakeProvider(
+            [
+                ModelResponse(Message(role="assistant", content="fallback one")),
+                ModelResponse(Message(role="assistant", content="fallback two")),
+            ]
+        )
+        fallback.name = "qwen"
+        fallback.model = "fallback"
+        loop = ReActAgent(
+            primary,
+            ToolRegistry(),
+            fallback_providers=(fallback,),
+        )
+
+        first, _ = await loop.run("first")
+        second, _ = await loop.run("second")
+
+        self.assertEqual([first, second], ["fallback one", "fallback two"])
+        self.assertEqual(primary.calls, 2)
+        self.assertIs(loop.provider, primary)
 
     async def test_steer_message_is_injected_before_the_next_step(self) -> None:
         provider = FakeProvider(

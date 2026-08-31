@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from .budget import BudgetLimits, BudgetTracker
 from .events import RuntimeObserver
@@ -26,6 +27,7 @@ class AgentRunState:
     fallback_index: int = 0
     step: int = 0
     step_started_at: float | None = None
+    model_snapshot: Any = None
 
     @classmethod
     def start(

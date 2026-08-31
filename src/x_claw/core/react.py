@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from .agent_state import AgentRunState
 from .loop_hooks import (
     AgentLoopHooks,
     ModelErrorHookContext,
@@ -80,7 +81,6 @@ class AgentLoop:
         self.hooks = hooks or AgentLoopHooks()
         self.context_compactor = context_compactor
         self.fallback_providers = tuple(fallback_providers)
-        self._fallback_index = 0
         self.steer_supplier = steer_supplier
         self.model_invoker = model_invoker or ModelInvoker()
         self.tool_executor = tool_executor or ToolExecutor(
@@ -112,27 +112,30 @@ class AgentLoop:
         stream_handler: StreamHandler | None = None,
     ) -> tuple[str, list[Message]]:
         observer = observer or NullObserver()
-        started_at = time.monotonic()
-        messages = list(history or [])
+        state = AgentRunState.start(
+            user_input=user_input,
+            history=history or (),
+            system_prompt=system_prompt,
+            observer=observer,
+            budget_limits=self.budget_limits,
+            primary_provider=self.provider,
+            fallback_providers=self.fallback_providers,
+        )
+        self.budget = state.budget
         emit_agent_event(
             observer,
             AgentEvent.create(
                 EventType.TURN_STARTED,
                 {
                     "status": "running",
-                    "history_messages": len(messages),
+                    "history_messages": len(history or ()),
                     "max_steps": self.max_steps,
                 },
             ),
         )
-        if not messages or messages[0].role != "system":
-            messages.insert(0, Message(role="system", content=system_prompt))
-        user_message = Message(role="user", content=user_input)
-        messages.append(user_message)
+        user_message = state.messages[-1]
         observer.emit("query.received", {"query": user_input})
         observer.record_message(user_message)
-        self.budget = BudgetTracker(self.budget_limits)
-        budget = self.budget
         observer.emit(
             "budget.prepared",
             {
@@ -145,11 +148,11 @@ class AgentLoop:
         )
 
         for step in range(1, self.max_steps + 1):
-            step_started_at = time.monotonic()
+            state.begin_step(step)
             if self.steer_supplier is not None:
                 for steer in self.steer_supplier():
                     steer_message = Message(role="user", content=f"[steer] {steer}")
-                    messages.append(steer_message)
+                    state.append(steer_message)
                     observer.record_message(steer_message, step=step)
                     observer.emit(
                         "inbox.steer.consumed",
@@ -158,24 +161,25 @@ class AgentLoop:
                     )
             tool_schemas = self.tools.schemas(self.tool_executor.available_tools)
             await self.hooks.before_step(
-                StepHookContext(step, tuple(messages), tuple(tool_schemas))
+                StepHookContext(step, tuple(state.messages), tuple(tool_schemas))
             )
             model_snapshot = _capture_model_request(
                 observer,
-                messages,
+                state.messages,
                 tool_schemas,
                 step=step,
                 stage="agent_loop",
-                provider=self.provider.name,
-                model=self.provider.model,
+                provider=state.active_provider.name,
+                model=state.active_provider.model,
             )
+            state.model_snapshot = model_snapshot
             emit_agent_event(
                 observer,
                 AgentEvent.create(
                     EventType.STEP_STARTED,
                     {
                         "status": "running",
-                        "message_count": len(messages),
+                        "message_count": len(state.messages),
                         "tool_count": len(tool_schemas),
                         "model_call_id": (
                             model_snapshot.model_call_id
@@ -191,7 +195,7 @@ class AgentLoop:
                 {
                     "phase": "context",
                     "summary": (
-                        f"第 {step} 步：已准备 {len(messages)} 条上下文消息，"
+                        f"第 {step} 步：已准备 {len(state.messages)} 条上下文消息，"
                         f"可使用 {len(tool_schemas)} 个工具。"
                     ),
                 },
@@ -199,14 +203,17 @@ class AgentLoop:
             )
             observer.emit(
                 "context.prepared",
-                {"message_count": len(messages), "tool_count": len(tool_schemas)},
+                {
+                    "message_count": len(state.messages),
+                    "tool_count": len(tool_schemas),
+                },
                 step=step,
             )
             observer.emit(
                 "model.requested",
                 {
-                    "provider": self.provider.name,
-                    "model": self.provider.model,
+                    "provider": state.active_provider.name,
+                    "model": state.active_provider.model,
                     "model_call_id": (
                         model_snapshot.model_call_id if model_snapshot is not None else None
                     ),
@@ -214,18 +221,12 @@ class AgentLoop:
                 step=step,
             )
             response, model_duration_ms = await self._request_model(
-                messages,
+                state,
                 tool_schemas,
-                observer,
-                budget,
-                step=step,
-                step_started_at=step_started_at,
-                turn_started_at=started_at,
-                model_snapshot=model_snapshot,
                 stream_handler=stream_handler,
             )
             assistant_message = response.message
-            messages.append(assistant_message)
+            state.append(assistant_message)
             observer.emit(
                 "model.responded",
                 {
@@ -260,14 +261,14 @@ class AgentLoop:
                     "query.completed",
                     {
                         "result": answer,
-                        "duration_ms": _elapsed_ms(started_at),
+                        "duration_ms": _elapsed_ms(state.turn_started_at),
                     },
                     step=step,
                 )
                 _emit_step_ended(
                     observer,
                     step,
-                    step_started_at,
+                    state.step_started_at,
                     status="completed",
                     tool_call_count=0,
                 )
@@ -276,23 +277,23 @@ class AgentLoop:
                 )
                 _emit_turn_ended(
                     observer,
-                    started_at,
+                    state.turn_started_at,
                     status="completed",
                     steps=step,
                 )
-                return answer, messages
+                return answer, state.messages
 
             tool_messages = await self.tool_dispatcher.dispatch(
                 ToolDispatchRequest(
                     tool_calls=tuple(assistant_message.tool_calls),
                     observer=observer,
-                    budget=budget,
+                    budget=state.budget,
                     step=step,
-                    step_started_at=step_started_at,
-                    turn_started_at=started_at,
+                    step_started_at=state.step_started_at,
+                    turn_started_at=state.turn_started_at,
                 )
             )
-            messages.extend(tool_messages)
+            state.messages.extend(tool_messages)
 
         error = StepLimitExceeded(f"Agent 超过最大执行步数: {self.max_steps}")
         await self.hooks.before_turn_end(
@@ -300,7 +301,7 @@ class AgentLoop:
         )
         _emit_turn_ended(
             observer,
-            started_at,
+            state.turn_started_at,
             status="failed",
             steps=self.max_steps,
             error=type(error).__name__,
@@ -310,7 +311,7 @@ class AgentLoop:
             {
                 "error": type(error).__name__,
                 "message": str(error),
-                "duration_ms": _elapsed_ms(started_at),
+                "duration_ms": _elapsed_ms(state.turn_started_at),
             },
             step=self.max_steps,
         )
@@ -318,30 +319,26 @@ class AgentLoop:
 
     async def _request_model(
         self,
-        messages: list[Message],
+        state: AgentRunState,
         tool_schemas: Sequence[dict[str, Any]],
-        observer: RuntimeObserver,
-        budget: BudgetTracker,
         *,
-        step: int,
-        step_started_at: float,
-        turn_started_at: float,
-        model_snapshot: Any,
         stream_handler: StreamHandler | None,
     ) -> tuple[ModelResponse, float]:
+        if state.step_started_at is None:
+            raise RuntimeError("模型调用前必须先开始 Agent Step")
         current_stage = "agent_loop"
         fallback_from = None
         fallback_reason = None
 
         async def before_call(snapshot) -> None:
-            budget.before_model()
+            state.budget.before_model()
             self._aggregate_before_model()
             await self.hooks.before_model_request(
                 ModelRequestHookContext(
-                    step=step,
-                    provider=self.provider.name,
-                    model=self.provider.model,
-                    messages=tuple(messages),
+                    step=state.step,
+                    provider=state.active_provider.name,
+                    model=state.active_provider.model,
+                    messages=tuple(state.messages),
                     tool_schemas=tuple(tool_schemas),
                     model_call_id=(
                         snapshot.model_call_id if snapshot is not None else None
@@ -351,21 +348,25 @@ class AgentLoop:
 
         async def after_call(response: ModelResponse) -> None:
             self._aggregate_after_model(response.usage)
-            budget.after_model(response.usage)
-            observer.emit("budget.usage", budget.snapshot(), step=step)
+            state.budget.after_model(response.usage)
+            state.observer.emit(
+                "budget.usage",
+                state.budget.snapshot(),
+                step=state.step,
+            )
 
         try:
             while True:
                 try:
                     invocation = await self.model_invoker.invoke(
                         ModelInvocationRequest(
-                            provider=self.provider,
-                            messages=tuple(messages),
+                            provider=state.active_provider,
+                            messages=tuple(state.messages),
                             tools=tuple(tool_schemas),
-                            observer=observer,
+                            observer=state.observer,
                             stage=current_stage,
-                            step=step,
-                            snapshot=model_snapshot,
+                            step=state.step,
+                            snapshot=state.model_snapshot,
                             fallback_from=fallback_from,
                             fallback_reason=fallback_reason,
                         ),
@@ -391,7 +392,7 @@ class AgentLoop:
                     )
                     if can_compact:
                         compaction = self.context_compactor.compact(
-                            messages,
+                            state.messages,
                             reason="provider_overflow",
                         )
                         if (
@@ -399,8 +400,8 @@ class AgentLoop:
                             and compaction.trimmed_tool_results == 0
                         ):
                             raise
-                        messages[:] = compaction.messages
-                        observer.emit(
+                        state.messages[:] = compaction.messages
+                        state.observer.emit(
                             "context.overflow.recovered",
                             {
                                 "reason": compaction.reason,
@@ -408,48 +409,45 @@ class AgentLoop:
                                 "trimmed_tool_results": compaction.trimmed_tool_results,
                                 "estimated_tokens": compaction.estimated_tokens,
                             },
-                            step=step,
+                            step=state.step,
                         )
                         current_stage = "agent_loop_overflow_retry"
-                        model_snapshot = _capture_model_request(
-                            observer,
-                            messages,
+                        state.model_snapshot = _capture_model_request(
+                            state.observer,
+                            state.messages,
                             tool_schemas,
-                            step=step,
+                            step=state.step,
                             stage=current_stage,
-                            provider=self.provider.name,
-                            model=self.provider.model,
+                            provider=state.active_provider.name,
+                            model=state.active_provider.model,
                         )
-                        observer.emit(
+                        state.observer.emit(
                             "model.requested",
                             {
-                                "provider": self.provider.name,
-                                "model": self.provider.model,
+                                "provider": state.active_provider.name,
+                                "model": state.active_provider.model,
                                 "reason": "provider_overflow",
                                 "model_call_id": (
-                                    model_snapshot.model_call_id
-                                    if model_snapshot is not None
+                                    state.model_snapshot.model_call_id
+                                    if state.model_snapshot is not None
                                     else None
                                 ),
                             },
-                            step=step,
+                            step=state.step,
                         )
                         continue
                     previous_model = self._switch_to_fallback(
                         exc,
                         failure,
-                        observer,
-                        step,
+                        state,
                     )
                     if previous_model is None:
                         raise
-                    fallback_from, fallback_reason, model_snapshot = self._fallback_request(
+                    fallback_from, fallback_reason = self._fallback_request(
                         exc,
                         previous_model,
-                        observer,
-                        messages,
+                        state,
                         tool_schemas,
-                        step,
                     )
                     current_stage = "agent_loop_fallback"
                 except ProviderError as exc:
@@ -457,92 +455,89 @@ class AgentLoop:
                     previous_model = self._switch_to_fallback(
                         exc,
                         failure,
-                        observer,
-                        step,
+                        state,
                     )
                     if previous_model is None:
                         raise
-                    fallback_from, fallback_reason, model_snapshot = self._fallback_request(
+                    fallback_from, fallback_reason = self._fallback_request(
                         exc,
                         previous_model,
-                        observer,
-                        messages,
+                        state,
                         tool_schemas,
-                        step,
                     )
                     current_stage = "agent_loop_fallback"
         except BudgetExceeded as exc:
             await self.hooks.before_turn_end(
-                TurnEndHookContext(status="failed", steps=step, error=exc)
+                TurnEndHookContext(status="failed", steps=state.step, error=exc)
             )
             _emit_step_ended(
-                observer,
-                step,
-                step_started_at,
+                state.observer,
+                state.step,
+                state.step_started_at,
                 status="failed",
                 error=type(exc).__name__,
             )
             _emit_turn_ended(
-                observer,
-                turn_started_at,
+                state.observer,
+                state.turn_started_at,
                 status="failed",
-                steps=step,
+                steps=state.step,
                 error=type(exc).__name__,
             )
-            observer.emit(
+            state.observer.emit(
                 "budget.exceeded",
                 {
                     "dimension": exc.dimension,
                     "limit": exc.limit,
                     "actual": exc.actual,
-                    **budget.snapshot(),
+                    **state.budget.snapshot(),
                 },
-                step=step,
+                step=state.step,
             )
             raise
         except asyncio.CancelledError as exc:
             await self.hooks.before_turn_end(
-                TurnEndHookContext(status="cancelled", steps=step, error=exc)
+                TurnEndHookContext(status="cancelled", steps=state.step, error=exc)
             )
             _emit_step_ended(
-                observer,
-                step,
-                step_started_at,
+                state.observer,
+                state.step,
+                state.step_started_at,
                 status="cancelled",
                 error="CancelledError",
             )
             _emit_turn_ended(
-                observer,
-                turn_started_at,
+                state.observer,
+                state.turn_started_at,
                 status="cancelled",
-                steps=step,
+                steps=state.step,
                 error="CancelledError",
             )
             raise
         except Exception as exc:
             await self.hooks.on_model_error(
                 ModelErrorHookContext(
-                    step=step,
-                    provider=self.provider.name,
-                    model=self.provider.model,
+                    step=state.step,
+                    provider=state.active_provider.name,
+                    model=state.active_provider.model,
                     error=exc,
                 )
             )
             await self.hooks.before_turn_end(
-                TurnEndHookContext(status="failed", steps=step, error=exc)
+                TurnEndHookContext(status="failed", steps=state.step, error=exc)
             )
             _emit_step_ended(
-                observer,
-                step,
-                step_started_at,
+                state.observer,
+                state.step,
+                state.step_started_at,
                 status="failed",
                 error=type(exc).__name__,
             )
             _emit_turn_ended(
-                observer,
-                turn_started_at,
+                state.observer,
+                state.turn_started_at,
                 status="failed",
-                steps=step,
+                steps=state.step,
                 error=type(exc).__name__,
             )
             failure_payload = {
@@ -560,24 +555,22 @@ class AgentLoop:
                 int(failure_payload.get("attempts", 1)) - 1,
                 0,
             )
-            observer.emit("model.failed", failure_payload, step=step)
+            state.observer.emit("model.failed", failure_payload, step=state.step)
             raise
 
     def _switch_to_fallback(
         self,
         error: ProviderError,
         failure,
-        observer: RuntimeObserver,
-        step: int,
+        state: AgentRunState,
     ) -> str | None:
         if failure is not None and failure.chunk_count:
             return None
-        fallback = self._next_fallback(error)
+        previous_provider = state.active_provider
+        fallback = state.next_fallback(retryable=error.retryable)
         if fallback is None:
             return None
-        previous_provider = self.provider
-        self.provider = fallback
-        observer.emit(
+        state.observer.emit(
             "model.transition",
             {
                 "from_provider": previous_provider.name,
@@ -585,9 +578,9 @@ class AgentLoop:
                 "to_provider": fallback.name,
                 "to_model": fallback.model,
                 "reason": error.category,
-                "attempt": self._fallback_index,
+                "attempt": state.fallback_index,
             },
-            step=step,
+            step=state.step,
         )
         return previous_provider.model
 
@@ -595,35 +588,35 @@ class AgentLoop:
         self,
         error: ProviderError,
         previous_model: str,
-        observer: RuntimeObserver,
-        messages: Sequence[Message],
+        state: AgentRunState,
         tool_schemas: Sequence[dict[str, Any]],
-        step: int,
-    ) -> tuple[str, str, Any]:
-        snapshot = _capture_model_request(
-            observer,
-            messages,
+    ) -> tuple[str, str]:
+        state.model_snapshot = _capture_model_request(
+            state.observer,
+            state.messages,
             tool_schemas,
-            step=step,
+            step=state.step,
             stage="agent_loop_fallback",
-            provider=self.provider.name,
-            model=self.provider.model,
+            provider=state.active_provider.name,
+            model=state.active_provider.model,
             fallback_from=previous_model,
             fallback_reason=error.category,
         )
-        observer.emit(
+        state.observer.emit(
             "model.requested",
             {
-                "provider": self.provider.name,
-                "model": self.provider.model,
+                "provider": state.active_provider.name,
+                "model": state.active_provider.model,
                 "reason": error.category,
                 "model_call_id": (
-                    snapshot.model_call_id if snapshot is not None else None
+                    state.model_snapshot.model_call_id
+                    if state.model_snapshot is not None
+                    else None
                 ),
             },
-            step=step,
+            step=state.step,
         )
-        return previous_model, error.category, snapshot
+        return previous_model, error.category
 
 
     def _aggregate_before_model(self) -> None:
@@ -634,13 +627,6 @@ class AgentLoop:
         except BudgetExceeded as exc:
             self._emit_aggregate_exceeded(exc)
             raise
-
-    def _next_fallback(self, error: ProviderError) -> LLMProvider | None:
-        if not error.retryable or self._fallback_index >= len(self.fallback_providers):
-            return None
-        provider = self.fallback_providers[self._fallback_index]
-        self._fallback_index += 1
-        return provider
 
     def _aggregate_after_model(self, usage) -> None:
         if self.aggregate_budget is None:
