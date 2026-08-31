@@ -1,0 +1,133 @@
+"""Explicit composition root for the x_claw application."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+
+from .agents import AgentRegistry
+from .application.context import MemoryContextLoader
+from .application.conversation import ConversationService
+from .application.inbox import AgentInbox
+from .application.intent import IntentService
+from .application.multi_agent import execute_multi_run
+from .application.request_tasks import RequestTaskService
+from .application.turn import TurnExecutor
+from .config import AppConfig
+from .observability import configure_logging
+from .providers import ProviderManager, create_provider
+from .storage import (
+    AgentTaskStore,
+    ApprovalStore,
+    Database,
+    MemoryStore,
+    RunStore,
+    SessionStore,
+    SummaryStore,
+    create_memory_store,
+)
+from .tools import ToolRegistry, build_tool_registry
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationServices:
+    """Long-lived services assembled once by an application entry point."""
+
+    config: AppConfig
+    database: Database
+    sessions: SessionStore
+    runs: RunStore
+    memories: MemoryStore
+    summaries: SummaryStore
+    agent_tasks: AgentTaskStore
+    approvals: ApprovalStore
+    agents: AgentRegistry
+    models: ProviderManager
+    tools: ToolRegistry
+    memory_context: MemoryContextLoader
+    intents: IntentService
+    request_tasks: RequestTaskService
+    inbox: AgentInbox
+    turn_executor: TurnExecutor
+    conversations: ConversationService
+
+
+def build_application(
+    config_path: str | Path | None = None,
+    *,
+    provider_factory=create_provider,
+) -> ApplicationServices:
+    """Build one explicit and isolated application dependency graph."""
+    config = AppConfig.load(config_path)
+    configure_logging(config.workspace / "logs")
+
+    database = Database(config.workspace / "x_claw.db")
+    database.initialize()
+    sessions = SessionStore(database)
+    runs = RunStore(database)
+    runs.recover_interrupted()
+    memories = create_memory_store(config, database)
+    summaries = SummaryStore(database)
+    agent_tasks = AgentTaskStore(database)
+    agent_tasks.recover_interrupted()
+    approvals = ApprovalStore(database)
+
+    agents = AgentRegistry(config.agents.values())
+    models = ProviderManager(config, provider_factory)
+    tools = build_tool_registry(config)
+    memory_context = MemoryContextLoader(config, memories)
+    intents = IntentService()
+    request_tasks = RequestTaskService()
+    inbox = AgentInbox(request_tasks)
+    turn_executor = TurnExecutor(
+        config,
+        sessions,
+        runs,
+        memories,
+        summaries,
+        tools,
+    )
+    multi_runner = partial(
+        execute_multi_run,
+        config,
+        sessions,
+        runs,
+        memories,
+        summaries,
+        agent_tasks,
+        agents,
+        provider_factory=lambda _config, name=None, model=None: models.get(
+            name,
+            model=model,
+        ),
+        turn_executor=turn_executor,
+    )
+    conversations = ConversationService(
+        config,
+        agents,
+        intents,
+        models,
+        inbox,
+        turn_executor,
+        multi_runner=multi_runner,
+    )
+    return ApplicationServices(
+        config=config,
+        database=database,
+        sessions=sessions,
+        runs=runs,
+        memories=memories,
+        summaries=summaries,
+        agent_tasks=agent_tasks,
+        approvals=approvals,
+        agents=agents,
+        models=models,
+        tools=tools,
+        memory_context=memory_context,
+        intents=intents,
+        request_tasks=request_tasks,
+        inbox=inbox,
+        turn_executor=turn_executor,
+        conversations=conversations,
+    )

@@ -1,0 +1,73 @@
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+def write_config(root: Path) -> Path:
+    path = root / "config.toml"
+    path.write_text(
+        f'''default_provider = "fake"
+workspace = "{(root / 'workspace').as_posix()}"
+tool_workspace = "{root.as_posix()}"
+
+[agents.assistant]
+provider = "fake"
+model = "test-model"
+''',
+        encoding="utf-8",
+    )
+    return path
+
+
+class BootstrapTest(unittest.TestCase):
+    def test_importing_dependencies_has_no_configuration_side_effects(self) -> None:
+        project_src = Path(__file__).parents[1] / "src"
+        environment = os.environ.copy()
+        environment.pop("X_CLAW_CONFIG", None)
+        environment["PYTHONPATH"] = str(project_src)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import x_claw.dependencies; print('imported')",
+                ],
+                cwd=temporary,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "imported")
+
+    def test_build_application_returns_isolated_service_graphs(self) -> None:
+        from x_claw.bootstrap import build_application
+
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            first_root = Path(first)
+            second_root = Path(second)
+
+            first_services = build_application(write_config(first_root))
+            second_services = build_application(write_config(second_root))
+
+        self.assertIsNot(first_services.database, second_services.database)
+        self.assertIsNot(first_services.sessions, second_services.sessions)
+        self.assertIsNot(first_services.request_tasks, second_services.request_tasks)
+        self.assertEqual(
+            first_services.config.workspace.resolve(),
+            (first_root / "workspace").resolve(),
+        )
+        self.assertEqual(
+            second_services.config.workspace.resolve(),
+            (second_root / "workspace").resolve(),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

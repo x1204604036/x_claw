@@ -31,11 +31,11 @@
 - Produces: `build_application(config_path, provider_factory=...) -> ApplicationServices`
 - Preserves explicitly-called: `initialize_dependencies(...) -> ApplicationServices`
 
-- [ ] Add a subprocess test that imports `x_claw.dependencies` in a directory without `config.toml` and expects exit code 0.
-- [ ] Run it and verify the current module raises `ValueError` during import.
-- [ ] Move assembly into `bootstrap.py`; make `dependencies.py` a side-effect-free compatibility export.
-- [ ] Test that two calls build isolated databases, stores and request-task services.
-- [ ] Run bootstrap tests and commit.
+- [x] Add a subprocess test that imports `x_claw.dependencies` in a directory without `config.toml` and expects exit code 0.
+- [x] Run it and verify the current module raises `ValueError` during import.
+- [x] Move assembly into `bootstrap.py`; make `dependencies.py` a side-effect-free compatibility export.
+- [x] Test that two calls build isolated databases, stores and request-task services.
+- [x] Run bootstrap tests and commit.
 
 ### Task 2: Explicit Web and Router dependencies
 
