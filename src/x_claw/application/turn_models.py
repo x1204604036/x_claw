@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..agents.spec import AgentSpec
 from ..core.budget import BudgetLimits, BudgetTracker
@@ -14,6 +16,9 @@ from ..core.streaming import StreamHandler
 from ..providers.manager import ModelSelection
 from ..tools import ApprovalHandler
 from .intent import Intent
+
+if TYPE_CHECKING:
+    from ..observability import RunRecorder
 
 EventListener = Callable[[str, dict, int | None, str], None]
 SteerSupplier = Callable[[], Sequence[str]]
@@ -73,3 +78,23 @@ class TurnOptions:
 
     lineage: RunLineage = field(default_factory=RunLineage)
     budget: BudgetScope = field(default_factory=BudgetScope)
+
+
+@dataclass(frozen=True, slots=True)
+class TurnState:
+    """Minimal state shared by every stage of one running turn."""
+
+    request: TurnRequest
+    hooks: TurnHooks
+    options: TurnOptions
+    run_id: str
+    recorder: "RunRecorder"
+
+
+@dataclass(frozen=True, slots=True)
+class TurnResult:
+    answer: str
+    session_id: str
+    run_id: str
+    log_path: Path
+    model_log_path: Path | None = None

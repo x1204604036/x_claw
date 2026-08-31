@@ -289,9 +289,10 @@ sequenceDiagram
 2. `webapp/routers/chat.py`：将 HTTP Schema 转换为 Application Command。
 3. `application/conversation.py`：业务步骤的总编排。
 4. `application/turn_models.py`：理解 `TurnRequest`、`TurnHooks` 和 `TurnOptions`。
-5. `application/turn.py`：`TurnExecutor` 构造 Prompt、Memory、预算和 Skill。
-6. `core/react.py`：模型与 Tool 的 ReAct 循环。
-7. `storage/` 与 `observability/`：数据库持久化和 JSONL 日志。
+5. `application/turn.py`：`TurnExecutor` 公开入口与旧参数兼容适配。
+6. `application/turn_pipeline.py`：Prompt、Memory、预算、Skill 和 Agent 的阶段编排。
+7. `core/react.py`：模型与 Tool 的 ReAct 循环。
+8. `storage/` 与 `observability/`：数据库持久化和 JSONL 日志。
 
 这里不使用依赖注入框架。`dependencies.py` 在应用启动时显式构造稳定依赖，并把它们
 注入 `TurnExecutor` 和 `ConversationService`；Router 只使用已经组装好的具名服务：
@@ -334,7 +335,8 @@ Session、Run、Budget、ToolContext 等请求级状态则保存在 `TurnRequest
 
 ### 5.1 执行前装配
 
-`TurnExecutor.execute()` 依次完成：
+`TurnExecutor.execute()` 委托给 `TurnPipeline`。Pipeline 使用只包含请求、Hook、Options、
+Run ID 和 Recorder 的 `TurnState`，依次完成：
 
 1. 创建 Run，初始状态为 `running`；
 2. 创建 `RunRecorder`；
@@ -350,6 +352,19 @@ Session、Run、Budget、ToolContext 等请求级状态则保存在 `TurnRequest
 12. 检索长期记忆并记录使用；
 13. 组装最终 System Prompt；
 14. 进入 `ReActAgent.run()`。
+
+```text
+TurnExecutor.execute(request, hooks, options)
+  → TurnPipeline.begin()                 创建 Run、Recorder 与 TurnState
+  → TurnPipeline.resolve_capabilities()  Tool Policy、预算、ContextCompactor、AgentLoop
+  → TurnPipeline.build_context()         Followup、Skill、History、Summary、Memory、Prompt
+  → TurnPipeline.run_agent()             执行 AgentLoop
+  → TurnPipeline.persist_memory()         触发候选记忆提取
+  → TurnPipeline.complete()/fail()/cancel()
+```
+
+异常处理覆盖整个 Pipeline。因此 Memory、Skill 或上下文准备失败时，Run 也会在异常
+返回调用方之前进入明确终态，不会遗留为 `running`。
 
 ### 5.2 ReAct Agent Loop
 

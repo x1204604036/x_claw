@@ -5,7 +5,8 @@
 > 本文只给出分析与建议，没有修改任何业务代码。
 
 > 实施状态（2026-08-31）：阶段 A 第 1 项 `ModelInvoker` 已完成。单 Agent 和
-> Multi-Agent Supervisor 已共用统一的模型调用生命周期；本文其余内容仍是后续建议。
+> Multi-Agent Supervisor 已共用统一的模型调用生命周期；Turn Pipeline + TurnState
+> 也已完成，本文其余内容仍是后续建议。
 
 ## 1. 结论摘要
 
@@ -16,7 +17,7 @@ x_claw 已经不是一个简单的 LLM API 包装器。它具备 Provider 适配
 最值得优先处理的五件事是：
 
 1. 把 `AgentLoop` 中的模型调用、失败重试、流式统计、Tool 调度拆成独立组件。
-2. 把 `_execute_resolved_turn()` 拆成显式的 Turn Pipeline，并让中间状态成为类型化 `TurnState`。
+2. ~~把 `_execute_resolved_turn()` 拆成显式的 Turn Pipeline，并让中间状态成为类型化 `TurnState`。~~（已完成）
 3. 移除 `dependencies.py` 的导入时初始化和反向动态导入，消除当前 3 组静态循环依赖。
 4. 用 `MultiAgentExecutor + MultiAgentRequest` 收敛 `execute_multi_run()` 的 20 个参数，并复用统一的模型调用组件。
 5. 将“用户长期记忆”和“知识库 RAG”明确拆成两个子系统；当前 Memory 混合检索不能等同于完整 RAG。
@@ -38,7 +39,7 @@ x_claw 已经不是一个简单的 LLM API 包装器。它具备 Provider 适配
 |---|---:|---|
 | `core/react.py::AgentLoop` | 约 831 行（实施后） | 已移出单次模型调用生命周期，仍负责循环、降级、上下文、Tool 和收尾 |
 | `core/react.py::_request_model()` | 246 行（实施后） | fallback 和上下文溢出仍在 Loop，后续可继续下沉策略对象 |
-| `application/turn.py::_execute_resolved_turn()` | 399 行 | Turn 的准备、上下文、Memory、Skill、Prompt、Loop 和收尾集中在一个函数 |
+| `application/turn_pipeline.py::TurnPipeline.execute()` | 22 行（实施后） | 只推进 begin、capabilities、context、agent、memory 和终态阶段 |
 | `application/turn.py::execute_turn()` | 30 个参数 | 已是兼容层，但仍扩大公开 API 面积和测试迁移成本 |
 | `application/multi_agent.py::execute_multi_run()` | 265 行、20 个参数 | 稳定依赖、请求数据、Hooks 和执行策略混在一个入口 |
 | `agents/supervisor.py::MultiAgentSupervisor` | 约 502 行（实施后） | 已复用 ModelInvoker，仍同时负责规划、执行协调、合成和预算分配 |
@@ -583,7 +584,7 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 1. ~~提取 `ModelInvoker`，让 AgentLoop 和 Supervisor 共用。~~（已完成）
 2. 提取 `ToolCallDispatcher`。
 3. 引入 `AgentRunState`，把 Loop 改成清晰状态推进。
-4. 把 `_execute_resolved_turn()` 拆成 Turn 阶段方法。
+4. ~~把 `_execute_resolved_turn()` 拆成 Turn 阶段方法。~~（已完成）
 5. 保持所有现有测试通过，不同时调整目录。
 
 ### 阶段 B：清理依赖方向
@@ -630,7 +631,7 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | 优先级 | 工作 | 收益 | 风险/成本 |
 |---|---|---|---|
 | P1 | 提取 ModelInvoker（已完成） | 同时显著缩短 AgentLoop 和 Supervisor | 中 |
-| P1 | Turn Pipeline + TurnState | 让单轮执行过程可读、可测、可扩展 | 中 |
+| P1 | Turn Pipeline + TurnState（已完成） | 让单轮执行过程可读、可测、可扩展 | 中 |
 | P1 | 显式 Container、消除循环依赖 | 测试隔离和依赖方向更可靠 | 中 |
 | P1 | MultiAgentExecutor 参数收敛 | 多 Agent 入口与单 Agent 对称 | 中 |
 | P1 | RoutingDecision 分层路由 | 为 Agent/RAG/Web 分流建立稳定边界 | 中 |
@@ -642,6 +643,6 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | P2 | 类型化错误与日志事件 | 降低跨层错误和参数膨胀 | 中 |
 | P3 | 删除兼容层、统一文档 | 显著改善新读者体验 | 低 |
 
-当前 `ModelInvoker` 已完成。下一项推荐拆分 **Turn Pipeline + TurnState**：先把
-`_execute_resolved_turn()` 切成可单测的准备、上下文构建、Agent 执行、Memory 持久化和
-Run 收尾阶段，不改变接口和功能，再逐步消除内部的大段过程式逻辑。
+当前 `ModelInvoker` 与 **Turn Pipeline + TurnState** 已完成。下一项推荐提取
+`ToolCallDispatcher`，把 Agent Loop 中的 Tool 并发执行、预算检查、结果回填和错误转换
+从状态循环中移出，同时保持现有 Tool Policy 与审批边界不变。

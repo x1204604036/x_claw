@@ -65,6 +65,59 @@ class ApplicationBoundaryTest(unittest.TestCase):
 
 
 class TurnExecutorTest(unittest.IsolatedAsyncioTestCase):
+    async def test_preparation_failure_finishes_the_run_before_returning(self) -> None:
+        from x_claw.agents import AgentSpec
+        from x_claw.application import TurnExecutor, TurnRequest
+        from x_claw.core.models import Message, ModelResponse
+        from x_claw.providers.fake import FakeProvider
+        from x_claw.storage import Database, MemoryStore, RunStore, SessionStore, SummaryStore
+        from x_claw.tools import build_tool_registry
+
+        class FailingMemoryStore(MemoryStore):
+            def search(self, query, *, limit=5, scope="shared", session_id=None):
+                raise RuntimeError("memory backend unavailable")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            config = AppConfig(workspace=workspace)
+            database = Database(workspace / "x_claw.db")
+            database.initialize()
+            sessions = SessionStore(database)
+            runs = RunStore(database)
+            session_id = sessions.ensure("preparation-failure")
+            executor = TurnExecutor(
+                config,
+                sessions,
+                runs,
+                FailingMemoryStore(database),
+                SummaryStore(database),
+                build_tool_registry(config),
+            )
+            request = TurnRequest(
+                session_id=session_id,
+                request_id="request-preparation-failure",
+                query="触发准备阶段错误",
+                history=(),
+                agent_spec=AgentSpec(
+                    name="assistant",
+                    description="test",
+                    provider="fake",
+                ),
+                provider=FakeProvider(
+                    [ModelResponse(Message(role="assistant", content="不应调用"))]
+                ),
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "memory backend unavailable"):
+                await executor.execute(request)
+
+            run = runs.runs_for_request("request-preparation-failure")[0]
+            self.assertEqual(run["status"], "failed")
+            self.assertEqual(
+                run["error"],
+                "RuntimeError: memory backend unavailable",
+            )
+
     async def test_grouped_contract_executes_a_real_turn(self) -> None:
         from x_claw.agents import AgentSpec
         from x_claw.application import TurnExecutor, TurnHooks, TurnOptions, TurnRequest

@@ -3,7 +3,15 @@
 from .conversation import ChatCommand, ConversationService, MultiAgentCommand
 from .multi_agent import execute_multi_run, run_multi_agent
 from .turn import TurnExecutor, TurnResult, execute_turn, run_turn
-from .turn_models import BudgetScope, RunLineage, TurnHooks, TurnOptions, TurnRequest
+from .turn_models import (
+    BudgetScope,
+    RunLineage,
+    TurnHooks,
+    TurnOptions,
+    TurnRequest,
+    TurnState,
+)
+from .turn_pipeline import TurnPipeline
 
 __all__ = [
     "ChatCommand",
@@ -14,6 +22,8 @@ __all__ = [
     "TurnRequest",
     "TurnHooks",
     "TurnOptions",
+    "TurnPipeline",
+    "TurnState",
     "RunLineage",
     "BudgetScope",
     "execute_turn",
