@@ -50,7 +50,7 @@ async def execute_turn(
     aggregate_observer=None,
     aggregate_context: dict[str, object] | None = None,
     interaction_source: str = "cli",
-    intent=None,
+    routing=None,
     tool_registry: ToolRegistry | None = None,
     history: list[Message] | None = None,
     fallback_providers=(),
@@ -84,7 +84,7 @@ async def execute_turn(
         model_selection=model_selection,
         followups=tuple(followups),
         interaction_source=interaction_source,
-        intent=intent,
+        routing=routing,
     )
     hooks = TurnHooks(
         stream_handler=stream_handler,

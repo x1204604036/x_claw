@@ -7,18 +7,17 @@ from the intent classifier.
 
 ### Task 1: Lock down the routing contract
 
-- [ ] Add failing tests for explicit, rule, fallback and unavailable-Agent routes.
-- [ ] Define `Intent`, `RoutingRequest` and `RoutingDecision`.
+- [x] Add failing tests for explicit, rule, fallback and unavailable-Agent routes.
+- [x] Define `Intent`, `RoutingRequest` and `RoutingDecision`.
 
 ### Task 2: Implement layers and integrate
 
-- [ ] Implement `IntentService`, `RuleRouter`, `RoutePolicy` and `RoutingService`.
-- [ ] Inject `RoutingService` from bootstrap and consume it in ConversationService.
-- [ ] Carry `RoutingDecision` into TurnRequest and observability events.
+- [x] Implement `IntentService`, `RuleRouter`, `RoutePolicy` and `RoutingService`.
+- [x] Inject `RoutingService` from bootstrap and consume it in ConversationService.
+- [x] Carry `RoutingDecision` into TurnRequest and observability events.
 
 ### Task 3: Document and verify
 
-- [ ] Update code guide and architecture implementation status.
-- [ ] Run focused tests, full tests, compileall and diff checks.
+- [x] Update code guide and architecture implementation status.
+- [x] Run focused tests, full tests, compileall and diff checks.
 - [ ] Commit and merge to main.
-

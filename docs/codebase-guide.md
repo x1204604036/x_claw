@@ -108,7 +108,8 @@ x_claw/
 │   │   ├── turn.py               # 单 Agent 完整执行用例
 │   │   ├── multi_agent.py        # Supervisor / Worker 执行用例
 │   │   ├── context.py            # 记忆、摘要和 Skill 上下文准备
-│   │   ├── intent.py             # Query 意图识别和 Agent 推荐
+│   │   ├── intent.py             # 只识别用户意图，不选择 Agent
+│   │   ├── routing.py            # 显式/规则/回退路由与 RoutingDecision
 │   │   └── request_tasks.py      # Web 请求任务跟踪与取消
 │   ├── webapp/
 │   │   ├── app.py                # 构建或接收服务图，显式组装 Router
@@ -241,6 +242,10 @@ ProviderManager、ConversationService 和请求任务服务，并返回不可变
 `MultiAgentExecutor.execute()`。这样配置、Store、Agent Registry、ProviderManager 和
 `TurnExecutor` 不再随每次请求重复传递。
 
+单 Agent 入口先生成 `RoutingRequest`。`RoutingService` 按“用户显式选择 →
+`IntentService` 分类 → `RuleRouter` 候选 → `RoutePolicy` 可用性校验/回退”的顺序生成
+`RoutingDecision`。`Intent` 不再包含 Agent；最终 Agent、置信度、策略和执行模式由路由决策统一表达。
+
 一次请求中的可变数据仍然是显式局部变量，例如 `request_id`、`session_id`、`history`、
 `provider_name`、`model_name` 和 `result`，不会写回全局服务。当前实现面向单进程、单配置的
 Web 服务；Provider 降级只改变当前对话轮次选中的 Provider，不修改全局默认模型。
@@ -252,7 +257,7 @@ sequenceDiagram
     participant A as Chat Router
     participant S as Session Service
     participant V as Conversation Service
-    participant I as Intent Service
+    participant I as Routing Service
     participant G as Agent Registry
     participant P as Provider Manager
     participant E as TurnExecutor
@@ -267,7 +272,8 @@ sequenceDiagram
     A->>S: 获取或创建 session_id
     A->>S: 加载 history
     A->>V: chat(command, history, request_id)
-    V->>I: 根据 Query 识别意图并选择 Agent
+    V->>I: RoutingRequest
+    I-->>V: RoutingDecision
     V->>G: 取得 AgentSpec
     V->>P: 选择 Provider 与模型
     V->>E: TurnRequest + TurnHooks

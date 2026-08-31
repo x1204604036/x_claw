@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .intent import Intent
 from .multi_agent import MultiAgentHooks, MultiAgentRequest
+from .routing import RoutingRequest
 from .turn import TurnExecutor
 from .turn_models import TurnHooks, TurnRequest
 
@@ -34,7 +34,7 @@ class ConversationService:
         self,
         config,
         agents,
-        intents,
+        routing,
         models,
         inbox,
         turn_executor: TurnExecutor,
@@ -43,7 +43,7 @@ class ConversationService:
     ) -> None:
         self.config = config
         self.agents = agents
-        self.intents = intents
+        self.routing = routing
         self.models = models
         self.inbox = inbox
         self.turn_executor = turn_executor
@@ -64,13 +64,15 @@ class ConversationService:
         if session_id is None:
             raise ValueError("ConversationService.chat 需要明确的 session_id")
 
-        intent = self.intents.detect(
-            command.message,
-            default_agent=self.config.default_agent,
+        routing = self.routing.route(
+            RoutingRequest(
+                query=command.message,
+                available_agents=tuple(agent.name for agent in self.agents.list()),
+                default_agent=self.config.default_agent,
+                explicit_agent=command.agent,
+            )
         )
-        if command.agent:
-            intent = Intent("explicit", command.agent, "用户明确选择 Agent")
-        agent = self.agents.get(intent.recommended_agent)
+        agent = self.agents.get(routing.primary_agent)
         provider_name = command.provider or agent.provider
         model_name = command.model or (
             agent.model if provider_name == agent.provider else None
@@ -103,7 +105,7 @@ class ConversationService:
             model_selection=model_selection,
             followups=followups,
             interaction_source=interaction_source,
-            intent=intent,
+            routing=routing,
         )
         hooks = TurnHooks(
             stream_handler=stream_handler,

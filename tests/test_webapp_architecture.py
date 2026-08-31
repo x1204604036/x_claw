@@ -20,20 +20,65 @@ from x_claw.application import (
 from x_claw.config import AppConfig
 from x_claw.observability import logging_manager_for
 from x_claw.providers.manager import ProviderManager
-from x_claw.webapp.services.intent import IntentService
 
 
-class IntentServiceTest(unittest.TestCase):
-    def test_routes_code_analysis_and_review_queries(self) -> None:
-        service = IntentService()
+class RoutingServiceTest(unittest.TestCase):
+    def _request(self, query: str, *, explicit_agent=None, available_agents=None):
+        from x_claw.application.routing import RoutingRequest
 
-        research = service.detect("分析这个项目的代码架构", default_agent="assistant")
-        review = service.detect("审查其中的安全风险", default_agent="assistant")
-        general = service.detect("你好", default_agent="assistant")
+        return RoutingRequest(
+            query=query,
+            available_agents=available_agents
+            or ("assistant", "researcher", "reviewer"),
+            default_agent="assistant",
+            explicit_agent=explicit_agent,
+        )
 
-        self.assertEqual(research.recommended_agent, "researcher")
-        self.assertEqual(review.recommended_agent, "reviewer")
-        self.assertEqual(general.recommended_agent, "assistant")
+    def test_rule_route_returns_explainable_decision(self) -> None:
+        from x_claw.application.routing import RoutingService
+
+        decision = RoutingService().route(self._request("审查其中的安全风险"))
+
+        self.assertEqual(decision.intent.name, "review")
+        self.assertEqual(decision.agents, ("reviewer",))
+        self.assertEqual(decision.strategy, "rule")
+        self.assertEqual(decision.execution_mode, "single")
+        self.assertGreater(decision.confidence, 0.5)
+
+    def test_explicit_route_has_highest_priority(self) -> None:
+        from x_claw.application.routing import RoutingService
+
+        decision = RoutingService().route(
+            self._request("你好", explicit_agent="researcher")
+        )
+
+        self.assertEqual(decision.intent.name, "explicit")
+        self.assertEqual(decision.agents, ("researcher",))
+        self.assertEqual(decision.strategy, "explicit")
+        self.assertEqual(decision.confidence, 1.0)
+
+    def test_missing_rule_agent_falls_back_to_default(self) -> None:
+        from x_claw.application.routing import RoutingService
+
+        decision = RoutingService().route(
+            self._request(
+                "分析这个项目的代码架构",
+                available_agents=("assistant",),
+            )
+        )
+
+        self.assertEqual(decision.intent.name, "code_research")
+        self.assertEqual(decision.agents, ("assistant",))
+        self.assertEqual(decision.strategy, "fallback")
+        self.assertIn("researcher", decision.reason)
+
+    def test_unknown_explicit_agent_is_rejected(self) -> None:
+        from x_claw.application.routing import RoutingService
+
+        with self.assertRaisesRegex(ValueError, "Agent 不可用"):
+            RoutingService().route(
+                self._request("你好", explicit_agent="missing")
+            )
 
 
 class ApplicationBoundaryTest(unittest.TestCase):
@@ -262,7 +307,7 @@ class ConversationServiceInjectionTest(unittest.IsolatedAsyncioTestCase):
         from x_claw.application import ChatCommand
         from x_claw.core.models import Message
         from x_claw.providers.manager import ModelSelection
-        from x_claw.webapp.services.intent import IntentService
+        from x_claw.webapp.services.intent import RoutingService
 
         agent = AgentSpec(
             name="assistant",
@@ -312,7 +357,7 @@ class ConversationServiceInjectionTest(unittest.IsolatedAsyncioTestCase):
         service = ConversationService(
             SimpleNamespace(default_agent="assistant"),
             AgentRegistry([agent]),
-            IntentService(),
+            RoutingService(),
             models,
             inbox,
             executor,
@@ -337,6 +382,8 @@ class ConversationServiceInjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(executor.request.query, "当前问题")
         self.assertEqual(executor.request.history, tuple(history))
         self.assertEqual(executor.request.followups, ("补充要求",))
+        self.assertEqual(executor.request.routing.intent.name, "general")
+        self.assertEqual(executor.request.routing.primary_agent, "assistant")
         self.assertIs(executor.request.provider, provider)
         self.assertEqual(executor.request.interaction_source, "web")
         self.assertIs(executor.hooks.stream_handler, stream_handler)

@@ -1,11 +1,19 @@
 """Application use cases independent from HTTP and terminal entry points."""
 
 from .conversation import ChatCommand, ConversationService, MultiAgentCommand
+from .intent import Intent, IntentService
 from .multi_agent import (
     MultiAgentDependencies,
     MultiAgentExecutor,
     MultiAgentHooks,
     MultiAgentRequest,
+)
+from .routing import (
+    RoutePolicy,
+    RoutingDecision,
+    RoutingRequest,
+    RoutingService,
+    RuleRouter,
 )
 from .turn import TurnExecutor, TurnResult, execute_turn
 from .turn_models import (
@@ -36,4 +44,11 @@ __all__ = [
     "MultiAgentExecutor",
     "MultiAgentHooks",
     "MultiAgentRequest",
+    "Intent",
+    "IntentService",
+    "RoutePolicy",
+    "RoutingDecision",
+    "RoutingRequest",
+    "RoutingService",
+    "RuleRouter",
 ]

@@ -15,7 +15,7 @@ from ..core.protocols import LLMProvider
 from ..core.streaming import StreamHandler
 from ..providers.manager import ModelSelection
 from ..tools import ApprovalHandler
-from .intent import Intent
+from .routing import RoutingDecision
 
 if TYPE_CHECKING:
     from ..observability import RunRecorder
@@ -39,7 +39,7 @@ class TurnRequest:
     model_selection: ModelSelection | None = None
     followups: tuple[str, ...] = ()
     interaction_source: str = "application"
-    intent: Intent | None = None
+    routing: RoutingDecision | None = None
 
 
 @dataclass(frozen=True, slots=True)

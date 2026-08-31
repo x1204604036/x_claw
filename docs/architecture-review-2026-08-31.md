@@ -219,6 +219,11 @@ class MultiAgentExecutor:
 
 ### 4.5 P1：意图识别只能作为演示规则，不能承担稳定路由
 
+> 实施状态（2026-09-01）：分层路由边界已完成。`IntentService` 只产生不含
+> Agent 的 `Intent`；`RoutingService` 编排显式路由、`RuleRouter` 和
+> `RoutePolicy`，输出不可变 `RoutingDecision`。LLM Router、多标签和会话状态
+> 路由仍是后续扩展项。本节保留为改造前问题与后续路线。
+
 当前 `IntentService` 只有两个关键词集合：review 优先于 research，命中后返回一个固定 Agent。缺少：
 
 - 置信度和候选 Intent。
@@ -647,7 +652,7 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | P1 | Turn Pipeline + TurnState（已完成） | 让单轮执行过程可读、可测、可扩展 | 中 |
 | P1 | 显式 Composition Root、消除反向依赖（已完成） | 测试隔离和依赖方向更可靠 | 中 |
 | P1 | MultiAgentExecutor 参数收敛（已完成） | 多 Agent 入口与单 Agent 对称 | 中 |
-| P1 | RoutingDecision 分层路由 | 为 Agent/RAG/Web 分流建立稳定边界 | 中 |
+| P1 | RoutingDecision 分层路由（已完成） | 为 Agent/RAG/Web 分流建立稳定边界 | 中 |
 | P1 | Memory 与 RAG 拆分 | 避免未来数据模型和检索逻辑失控 | 中高 |
 | P2 | Context token 预算 | 防止 Skill/Memory 挤占历史上下文 | 中 |
 | P2 | Skill Registry 生命周期 | 降低每轮扫描和职责耦合 | 低 |
@@ -657,5 +662,5 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | P3 | 删除兼容层、统一文档 | 显著改善新读者体验 | 低 |
 
 当前 `ModelInvoker`、**Turn Pipeline + TurnState**、`ToolCallDispatcher`、
-`AgentRunState`、显式 Composition Root 与 `MultiAgentExecutor + MultiAgentRequest`
-参数收敛已完成。下一项推荐引入 `RoutingDecision` 分层意图路由。
+`AgentRunState`、显式 Composition Root、`MultiAgentExecutor + MultiAgentRequest`
+参数收敛与 `RoutingDecision` 分层路由已完成。下一项推荐拆分 Memory 与 RAG 边界。

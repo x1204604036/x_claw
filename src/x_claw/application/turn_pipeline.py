@@ -191,13 +191,17 @@ class TurnPipeline:
         )
         if agent:
             recorder.emit("agent.resolved", agent.resolution_snapshot())
-        if request.intent:
+        if request.routing:
+            decision = request.routing
             recorder.emit(
                 "intent.detected",
                 {
-                    "name": request.intent.name,
-                    "recommended_agent": request.intent.recommended_agent,
-                    "reason": request.intent.reason,
+                    "name": decision.intent.name,
+                    "recommended_agent": decision.primary_agent,
+                    "confidence": decision.confidence,
+                    "reason": decision.reason,
+                    "strategy": decision.strategy,
+                    "execution_mode": decision.execution_mode,
                 },
             )
         return state

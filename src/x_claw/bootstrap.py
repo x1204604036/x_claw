@@ -9,7 +9,7 @@ from .agents import AgentRegistry
 from .application.context import MemoryContextLoader
 from .application.conversation import ConversationService
 from .application.inbox import AgentInbox
-from .application.intent import IntentService
+from .application.routing import RoutingService
 from .application.multi_agent import MultiAgentDependencies, MultiAgentExecutor
 from .application.request_tasks import RequestTaskService
 from .application.turn import TurnExecutor
@@ -45,7 +45,7 @@ class ApplicationServices:
     models: ProviderManager
     tools: ToolRegistry
     memory_context: MemoryContextLoader
-    intents: IntentService
+    routing: RoutingService
     request_tasks: RequestTaskService
     inbox: AgentInbox
     turn_executor: TurnExecutor
@@ -77,7 +77,7 @@ def build_application(
     models = ProviderManager(config, provider_factory)
     tools = build_tool_registry(config)
     memory_context = MemoryContextLoader(config, memories)
-    intents = IntentService()
+    routing = RoutingService()
     request_tasks = RequestTaskService()
     inbox = AgentInbox(request_tasks)
     turn_executor = TurnExecutor(
@@ -102,7 +102,7 @@ def build_application(
     conversations = ConversationService(
         config,
         agents,
-        intents,
+        routing,
         models,
         inbox,
         turn_executor,
@@ -121,7 +121,7 @@ def build_application(
         models=models,
         tools=tools,
         memory_context=memory_context,
-        intents=intents,
+        routing=routing,
         request_tasks=request_tasks,
         inbox=inbox,
         turn_executor=turn_executor,
