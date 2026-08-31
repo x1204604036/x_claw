@@ -105,7 +105,11 @@ class OllamaProvider:
             "model": self.model,
             "messages": serialized,
             "stream": False,
-            "options": {"temperature": self.config.temperature},
+            "options": {
+                "temperature": self.config.temperature,
+                "num_ctx": self.config.context_window,
+                "num_predict": self.config.max_output_tokens,
+            },
         }
         if self.config.think:
             payload["think"] = True

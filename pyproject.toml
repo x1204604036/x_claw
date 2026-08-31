@@ -15,8 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
-x-claw = "x_claw.cli:main"
-x-claw-api = "x_claw.api:run"
+x-claw = "x_claw.api:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]

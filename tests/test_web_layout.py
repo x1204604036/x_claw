@@ -19,6 +19,20 @@ class WebLayoutTest(unittest.TestCase):
         self.assertIn('id="modelSelect"', page)
         self.assertIn('api("/v1/models")', page)
         self.assertIn("provider:selected.provider,model:selected.model", page)
+        self.assertIn('id="manageBtn"', page)
+        self.assertIn('api("/v1/skills")', page)
+        self.assertIn('api("/v1/config")', page)
+        self.assertIn('method:"PATCH"', page)
+        self.assertIn("执行说明", page)
+        self.assertIn('e==="tool.started"', page)
+        self.assertIn('e==="tool.completed"', page)
+        self.assertIn('e==="turn.started"', page)
+        self.assertIn('e==="step.started"', page)
+        self.assertIn('e==="step.ended"', page)
+        self.assertIn('e==="turn.ended"', page)
+        self.assertIn("不包含模型内部隐式推理", page)
+        self.assertIn("streamEl.dataset.raw=data.answer", page)
+        self.assertIn('event.event_type==="run.completed"', page)
 
 
 if __name__ == "__main__":

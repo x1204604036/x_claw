@@ -91,6 +91,23 @@ class SkillRegistryTest(unittest.TestCase):
             self.assertEqual(selection.matches, ())
             self.assertEqual(selection.skipped[0]["reason"], "missing_tools")
 
+    def test_web_research_skill_matches_realtime_source_query(self) -> None:
+        root = Path(__file__).resolve().parents[1] / "workspace" / "skills"
+        registry = SkillRegistry()
+        registry.discover([root])
+
+        selection = SkillSelector().select(
+            "联网查询最新 Python 版本并给出官方来源",
+            registry,
+            available_tools={"web_search", "web_fetch"},
+        )
+
+        names = [item.descriptor.metadata.name for item in selection.matches]
+        self.assertIn("web-research", names)
+        content = registry.load("web-research")
+        self.assertIn("web_search", content.instructions)
+        self.assertIn("来源", content.instructions)
+
 
 class SkillRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_matching_skill_is_injected_and_traced(self) -> None:
@@ -131,4 +148,3 @@ class SkillRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

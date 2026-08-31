@@ -6,6 +6,7 @@ from .qwen import QwenProvider
 from .errors import ProviderError
 from .retry import RetryingProvider
 from .concurrency import ConcurrencyLimitedProvider
+from .manager import ModelSelection, ModelTransition, ProviderManager
 
 __all__ = [
     "FakeProvider",
@@ -13,6 +14,9 @@ __all__ = [
     "OllamaProvider",
     "OpenAICompatibleProvider",
     "ProviderError",
+    "ProviderManager",
+    "ModelSelection",
+    "ModelTransition",
     "QwenProvider",
     "RetryingProvider",
     "create_provider",

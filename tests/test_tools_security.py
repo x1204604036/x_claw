@@ -5,9 +5,16 @@ from typing import Any
 
 from x_claw.core.events import NullObserver
 from x_claw.core.models import Message, ModelResponse, ToolCall
-from x_claw.core.runtime import AgentRuntime
+from x_claw.core.react import ReActAgent
 from x_claw.providers.fake import FakeProvider
-from x_claw.tools import CalculatorTool, ToolContext, ToolExecutor, ToolPolicy, ToolRegistry
+from x_claw.tools import (
+    CalculatorTool,
+    ToolContext,
+    ToolExecutor,
+    ToolPipeline,
+    ToolPolicy,
+    ToolRegistry,
+)
 from x_claw.tools.builtin import (
     FileInfoTool,
     ListFilesTool,
@@ -94,6 +101,31 @@ class FileToolsSecurityTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ToolExecutorTest(unittest.IsolatedAsyncioTestCase):
+    async def test_pipeline_separates_model_content_from_display_data(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            tool = EchoTool()
+            registry = ToolRegistry()
+            registry.register(tool)
+            observer = CaptureObserver()
+            pipeline = ToolPipeline(
+                registry,
+                ToolPolicy({"echo": "allow"}),
+                _context(root, max_result_chars=20),
+            )
+
+            outcome = await pipeline.execute(
+                ToolCall("call-large", "echo", {"text": "x" * 100}),
+                observer,
+                step=1,
+            )
+
+            self.assertTrue(outcome.success)
+            self.assertTrue(outcome.model_content["truncated"])
+            self.assertEqual(outcome.display_data["original_chars"], 102)
+            self.assertTrue(Path(outcome.display_data["artifact_path"]).is_file())
+            self.assertGreaterEqual(outcome.duration_ms, 0)
+
     async def test_policy_deny_blocks_execution(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             tool = EchoTool()
@@ -205,7 +237,7 @@ class ToolExecutorTest(unittest.IsolatedAsyncioTestCase):
                 [ModelResponse(Message(role="assistant", content="没有工具"))]
             )
 
-            await AgentRuntime(
+            await ReActAgent(
                 provider,
                 registry,
                 tool_executor=executor,

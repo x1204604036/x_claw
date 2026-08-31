@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from x_claw import dependencies
 from x_claw.api import _relay_stream, _stream_channel, create_app
 from x_claw.core.models import Message, ModelResponse, ToolCall, Usage
 from x_claw.providers.fake import FakeProvider
@@ -30,9 +31,14 @@ model = "reviewer-test"
     path = root / "config.toml"
     path.write_text(
         f"""
+default_provider = "fake"
 workspace = "{(root / "workspace").as_posix()}"
 tool_workspace = "{root.as_posix()}"
 provider_max_concurrency = 2
+
+[providers.qwen]
+base_url = "https://example.test/v1"
+model = "qwen-test"
 
 [agents.assistant]
 provider = "fake"
@@ -45,6 +51,71 @@ model = "assistant-test"
 
 
 class WebApiTest(unittest.TestCase):
+    def test_agent_inbox_accepts_followup_and_steer_for_existing_session(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = create_app(write_config(root))
+
+            with TestClient(app) as client:
+                session_id = client.post("/v1/sessions").json()["session_id"]
+                followup = client.post(
+                    f"/v1/sessions/{session_id}/followup",
+                    json={"message": "下一轮处理"},
+                )
+                steer = client.post(
+                    f"/v1/sessions/{session_id}/steer",
+                    json={"message": "当前任务改为简短回答"},
+                )
+
+            self.assertEqual(followup.status_code, 202)
+            self.assertEqual(steer.status_code, 202)
+            self.assertEqual(
+                dependencies.agent_inbox.consume_followups(session_id),
+                ("下一轮处理",),
+            )
+            self.assertEqual(
+                dependencies.agent_inbox.consume_steers(session_id),
+                ("当前任务改为简短回答",),
+            )
+
+    def test_web_management_exposes_skills_config_and_session_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = write_config(root)
+            skill_dir = root / "workspace" / "skills" / "demo-skill"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                """---
+name: demo-skill
+description: Demo workflow
+version: 1.0.0
+keywords: [demo]
+---
+Always explain the result clearly.
+""",
+                encoding="utf-8",
+            )
+            app = create_app(config)
+
+            with TestClient(app) as client:
+                session_id = client.post("/v1/sessions").json()["session_id"]
+                renamed = client.patch(
+                    f"/v1/sessions/{session_id}",
+                    json={"title": "新的会话名称"},
+                )
+                skills = client.get("/v1/skills")
+                skill = client.get("/v1/skills/demo-skill")
+                runtime_config = client.get("/v1/config")
+
+            self.assertEqual(renamed.status_code, 200)
+            self.assertEqual(renamed.json()["session"]["title"], "新的会话名称")
+            self.assertEqual(skills.status_code, 200)
+            self.assertEqual(skills.json()["skills"][0]["name"], "demo-skill")
+            self.assertIn("explain the result", skill.json()["instructions"])
+            self.assertEqual(runtime_config.status_code, 200)
+            self.assertEqual(runtime_config.json()["default_agent"], "assistant")
+            self.assertNotIn("api_key", runtime_config.json()["providers"][0])
+
     def test_default_provider_is_inherited_by_builtin_agents_and_web_chat(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -56,6 +127,7 @@ workspace = "{(root / "workspace").as_posix()}"
 tool_workspace = "{root.as_posix()}"
 
 [providers.ollama]
+base_url = "http://localhost:11434"
 model = "local-test-model"
 models = ["local-test-model"]
 """,
@@ -83,7 +155,7 @@ models = ["local-test-model"]
 
             self.assertEqual(response.status_code, 200)
             self.assertEqual(selected, [("ollama", "local-test-model")])
-            run = app.state.services.runs.get(response.json()["run_id"])
+            run = dependencies.run_service.get(response.json()["run_id"])
             self.assertEqual(run["provider"], "ollama")
             self.assertEqual(run["model"], "local-test-model")
 
@@ -98,6 +170,7 @@ workspace = "{(root / "workspace").as_posix()}"
 tool_workspace = "{root.as_posix()}"
 
 [providers.qwen]
+base_url = "https://example.test/v1"
 model = "model-a"
 models = ["model-a", "model-b"]
 
@@ -146,7 +219,7 @@ model = "model-a"
                 self.assertEqual(first.json()["session_id"], second.json()["session_id"])
                 self.assertEqual(selected, [("qwen", "model-a"), ("qwen", "model-b")])
                 self.assertEqual(
-                    {row["model"] for row in app.state.services.runs.list()},
+                    {row["model"] for row in dependencies.run_service.list()},
                     {"model-a", "model-b"},
                 )
 
@@ -190,7 +263,9 @@ model = "model-a"
             self.assertTrue(
                 all(event["session_id"] == first.json()["session_id"] for event in model_calls)
             )
-            self.assertTrue(all(event["context"] for event in model_calls))
+            self.assertTrue(all(event["messages"] for event in model_calls))
+            self.assertTrue(all("input" not in event for event in model_calls))
+            self.assertTrue(all("context" not in event for event in model_calls))
             self.assertIn("来自 model-a", model_log_path.read_text(encoding="utf-8"))
 
     def test_memory_candidates_can_be_managed_from_web_api(self) -> None:
@@ -213,6 +288,7 @@ model = "model-a"
                     "/v1/chat",
                     json={"message": "我更喜欢使用 Python。"},
                 )
+                self.assertEqual(first.status_code, 200, first.text)
                 second = client.post(
                     "/v1/chat",
                     json={
@@ -322,6 +398,17 @@ model = "model-a"
                     f"/v1/sessions/{first_data['session_id']}"
                 ).json()
                 self.assertEqual(len(session["messages"]), 4)
+                assistant_message = next(
+                    message
+                    for message in session["messages"]
+                    if message["content"] == "第二轮回答"
+                )
+                self.assertTrue(
+                    any(
+                        item["event"] == "reasoning.summary"
+                        for item in assistant_message["trace"]
+                    )
+                )
                 run = client.get(f"/v1/runs/{second.json()['run_id']}").json()
                 self.assertEqual(
                     run["run"]["request_id"],
@@ -438,6 +525,7 @@ model = "model-a"
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertGreaterEqual(response.text.count('"type": "chunk"'), 3)
+                self.assertIn('"event": "reasoning.summary"', response.text)
                 self.assertIn('"type": "run_event"', response.text)
                 self.assertNotIn(
                     '"type": "chunk", "content": "abcdefghij"',
@@ -446,6 +534,10 @@ model = "model-a"
                 runs = client.get("/v1/runs").json()["runs"]
                 detail = client.get(f"/v1/runs/{runs[0]['id']}").json()
                 event_names = [item["event_type"] for item in detail["events"]]
+                self.assertIn("turn.started", event_names)
+                self.assertIn("step.started", event_names)
+                self.assertIn("step.ended", event_names)
+                self.assertIn("turn.ended", event_names)
                 self.assertIn("model.stream.started", event_names)
                 self.assertIn("model.stream.completed", event_names)
                 self.assertIsNotNone(detail["metrics"]["time_to_first_token_ms"])
@@ -565,7 +657,7 @@ model = "model-a"
                 thread.start()
                 request_id = None
                 for _ in range(100):
-                    active = list(app.state.services.active_requests)
+                    active = list(dependencies.request_task_service.tasks)
                     if active:
                         request_id = active[0]
                         break
@@ -601,6 +693,17 @@ class StreamRelayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await channel.get())["content"], "first")
         await blocked
         self.assertEqual((await channel.get())["content"], "second")
+
+    async def test_approval_event_waits_for_space_instead_of_being_dropped(self) -> None:
+        channel, handle_delta, event_listener, _detach = _stream_channel(1)
+        await handle_delta("first")
+
+        event_listener("approval.required", {"approval_id": "approval-1"}, 1, "run")
+        self.assertEqual((await channel.get())["content"], "first")
+        await asyncio.sleep(0)
+
+        approval = await channel.get()
+        self.assertEqual(approval["event"], "approval.required")
 
     async def test_client_disconnect_cancels_background_task(self) -> None:
         class DisconnectedRequest:

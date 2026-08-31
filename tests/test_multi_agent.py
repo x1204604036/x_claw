@@ -14,6 +14,7 @@ from x_claw.cli import _execute_turn
 from x_claw.config import AppConfig
 from x_claw.core.budget import BudgetExceeded, BudgetLimits
 from x_claw.core.models import Message, ModelResponse, Usage
+from x_claw.core.model_invoker import ModelInvoker
 from x_claw.observability import RunRecorder
 from x_claw.providers.fake import FakeProvider
 from x_claw.storage import AgentTaskStore, Database, RunStore, SessionStore
@@ -49,6 +50,57 @@ class MultiAgentSupervisorTest(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self) -> None:
         self.temp.cleanup()
+
+    async def test_supervisor_uses_one_invoker_for_planning_and_synthesis(self) -> None:
+        class CountingInvoker(ModelInvoker):
+            def __init__(self) -> None:
+                self.stages = []
+
+            async def invoke(self, request, **kwargs):
+                self.stages.append(request.stage)
+                return await super().invoke(request, **kwargs)
+
+        provider = FakeProvider(
+            [
+                ModelResponse(
+                    Message(
+                        role="assistant",
+                        content=(
+                            '{"tasks":['
+                            '{"agent":"researcher","objective":"检查实现"}'
+                            "]}"
+                        ),
+                    )
+                ),
+                ModelResponse(Message(role="assistant", content="综合结论")),
+            ]
+        )
+        invoker = CountingInvoker()
+
+        async def runner(task, _limits, _budget):
+            return AgentTaskResult(
+                task.id,
+                task.assigned_agent,
+                "completed",
+                "检查完成",
+            )
+
+        result = await MultiAgentSupervisor(
+            provider,
+            self.registry,
+            self.tasks,
+            self.recorder,
+            root_run_id=self.root_run_id,
+            worker_names=["researcher"],
+            worker_runner=runner,
+            model_invoker=invoker,
+        ).run("分析项目")
+
+        self.assertEqual(result.answer, "综合结论")
+        self.assertEqual(
+            invoker.stages,
+            ["supervisor.planning", "supervisor.synthesis"],
+        )
 
     async def test_workers_run_in_parallel_and_are_persisted(self) -> None:
         provider = FakeProvider(

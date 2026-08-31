@@ -2,7 +2,7 @@ import unittest
 
 from x_claw.core.budget import BudgetExceeded, BudgetLimits, BudgetTracker
 from x_claw.core.models import Message, ModelResponse, Usage
-from x_claw.core.runtime import AgentRuntime
+from x_claw.core.react import ReActAgent
 from x_claw.providers.fake import FakeProvider
 from x_claw.tools import ToolRegistry
 
@@ -35,8 +35,8 @@ class BudgetTrackerTest(unittest.TestCase):
         self.assertEqual(caught.exception.dimension, "tool_calls")
 
 
-class RuntimeBudgetTest(unittest.IsolatedAsyncioTestCase):
-    async def test_runtime_stops_when_model_exceeds_token_budget(self) -> None:
+class ReActBudgetTest(unittest.IsolatedAsyncioTestCase):
+    async def test_react_agent_stops_when_model_exceeds_token_budget(self) -> None:
         class Observer:
             def __init__(self):
                 self.events = []
@@ -56,21 +56,22 @@ class RuntimeBudgetTest(unittest.IsolatedAsyncioTestCase):
             ]
         )
         observer = Observer()
-        runtime = AgentRuntime(
+        react_agent = ReActAgent(
             provider,
             ToolRegistry(),
             budget_limits=BudgetLimits(max_total_tokens=10),
         )
 
         with self.assertRaises(BudgetExceeded):
-            await runtime.run("hello", observer=observer)
+            await react_agent.run("hello", observer=observer)
 
+        self.assertEqual(react_agent.budget.snapshot()["total_tokens"], 16)
         exceeded = next(
             payload for event, payload in observer.events if event == "budget.exceeded"
         )
         self.assertEqual(exceeded["dimension"], "total_tokens")
 
-    async def test_runtime_enforces_shared_multi_agent_budget(self) -> None:
+    async def test_react_agent_enforces_shared_multi_agent_budget(self) -> None:
         class Observer:
             def __init__(self):
                 self.events = []
@@ -91,7 +92,7 @@ class RuntimeBudgetTest(unittest.IsolatedAsyncioTestCase):
         )
         root_observer = Observer()
         root_budget = BudgetTracker(BudgetLimits(max_total_tokens=10))
-        runtime = AgentRuntime(
+        react_agent = ReActAgent(
             provider,
             ToolRegistry(),
             budget_limits=BudgetLimits(max_total_tokens=100),
@@ -101,7 +102,7 @@ class RuntimeBudgetTest(unittest.IsolatedAsyncioTestCase):
         )
 
         with self.assertRaises(BudgetExceeded):
-            await runtime.run("hello")
+            await react_agent.run("hello")
 
         event, payload = next(
             item

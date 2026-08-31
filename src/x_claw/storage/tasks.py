@@ -32,6 +32,18 @@ class AgentTaskStore:
                 ),
             )
 
+    def recover_interrupted(self) -> int:
+        with self.database.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE agent_tasks
+                SET status = 'cancelled', error = 'process_restarted', ended_at = ?
+                WHERE status IN ('pending', 'running')
+                """,
+                (utc_now(),),
+            )
+        return cursor.rowcount
+
     def start(self, task_id: str) -> None:
         with self.database.connect() as connection:
             connection.execute(

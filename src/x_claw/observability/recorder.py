@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from pathlib import Path
 from collections.abc import Callable
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..core.models import Message, ModelResponse
-from .model_calls import ModelCallLogger
-from .system import system_log_path, write_system_event
+from ..core.events import AgentEvent, EventType
+from .location import caller_location
+from .loggers import logging_manager_for
+from .model_calls import ModelRequestSnapshot
+from ..storage.time import beijing_now
 
 if TYPE_CHECKING:
     from ..storage.runs import RunStore
@@ -28,7 +30,7 @@ class RunRecorder:
         request_id: str | None = None,
         provider: str | None = None,
         model: str | None = None,
-        source: str = "runtime",
+        source: str = "agent",
         agent_name: str | None = None,
         event_listener: EventListener | None = None,
     ) -> None:
@@ -43,35 +45,39 @@ class RunRecorder:
         self.agent_name = agent_name
         self.event_listener = event_listener
         self.log_dir = log_dir
-        self.system_log_path = system_log_path(log_dir)
-        self.model_logger = ModelCallLogger(log_dir)
+        loggers = logging_manager_for(log_dir)
+        self.system_logger = loggers.system
+        self.model_logger = loggers.model
+        self.system_log_path = self.system_logger.path
         self.model_log_path = self.model_logger.path
+        self.prompt_sections: tuple[dict[str, Any], ...] = ()
         # Backwards-compatible alias: TurnResult.log_path now points to system logs.
         self.log_path = self.system_log_path
 
     def emit(
         self,
-        event_type: str,
+        event_type: str | EventType,
         payload: dict[str, Any],
         *,
         step: int | None = None,
     ) -> None:
-        created_at = datetime.now(UTC).isoformat()
+        event_name = event_type.value if isinstance(event_type, EventType) else event_type
+        created_at = beijing_now().isoformat(timespec="milliseconds")
+        code_location = caller_location(skip=1)
         safe_payload = _sanitize(payload)
         if self.request_id:
             safe_payload = {"request_id": self.request_id, **safe_payload}
         self.run_store.add_event(
             self.run_id,
             self.session_id,
-            event_type,
+            event_name,
             safe_payload,
             step=step,
             created_at=created_at,
         )
-        if event_type != "model.stream.delta":
-            write_system_event(
-                self.log_dir,
-                event_type,
+        if event_name != "model.stream.delta":
+            self.system_logger.info(
+                event_name,
                 safe_payload,
                 source=self.source,
                 session_id=self.session_id,
@@ -81,13 +87,17 @@ class RunRecorder:
                 model=self.model,
                 step=step,
                 timestamp=created_at,
+                code_location=code_location,
             )
         if self.event_listener is not None:
             try:
-                self.event_listener(event_type, safe_payload, step, self.run_id)
+                self.event_listener(event_name, safe_payload, step, self.run_id)
             except Exception:
                 # Live UI updates must never make the persisted run fail.
                 pass
+
+    def emit_event(self, event: AgentEvent) -> None:
+        self.emit(event.event_type, event.payload, step=event.step)
 
     def record_message(self, message: Message, *, step: int | None = None) -> None:
         self.session_store.append_message(
@@ -96,6 +106,9 @@ class RunRecorder:
             run_id=self.run_id,
             step=step,
         )
+
+    def set_prompt_sections(self, sections: Sequence[dict[str, Any]]) -> None:
+        self.prompt_sections = tuple(dict(section) for section in sections)
 
     def record_model_call(
         self,
@@ -111,9 +124,11 @@ class RunRecorder:
         time_to_first_token_ms: float | None = None,
         chunk_count: int = 0,
         partial_output: str = "",
+        snapshot: ModelRequestSnapshot | None = None,
     ) -> None:
         if not self.provider or not self.model:
             return
+        code_location = caller_location(skip=1)
         self.model_logger.write(
             session_id=self.session_id,
             run_id=self.run_id,
@@ -132,6 +147,34 @@ class RunRecorder:
             time_to_first_token_ms=time_to_first_token_ms,
             chunk_count=chunk_count,
             partial_output=partial_output,
+            code_location=code_location,
+            snapshot=snapshot,
+        )
+
+    def capture_model_request(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]],
+        *,
+        step: int | None = None,
+        stage: str = "agent_loop",
+        fallback_from: str | None = None,
+        fallback_reason: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> ModelRequestSnapshot | None:
+        if not self.provider or not self.model:
+            return None
+        return ModelRequestSnapshot.capture(
+            provider=provider or self.provider,
+            model=model or self.model,
+            messages=messages,
+            tools=tools,
+            step=step,
+            stage=stage,
+            fallback_from=fallback_from,
+            fallback_reason=fallback_reason,
+            prompt_sections=self.prompt_sections,
         )
 
 

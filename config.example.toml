@@ -39,13 +39,22 @@ list_files = "allow"
 read_file = "allow"
 file_info = "allow"
 search_text = "allow"
+web_search = "allow"
+web_fetch = "allow"
 write_file = "ask"
 shell = "deny"
 
+# 可复用的 Agent 配置。Agent 使用 preset 后，只需声明自己的差异项。
+[agent_presets.readonly]
+tools = ["list_files", "read_file", "file_info", "search_text"]
+skills = ["project-summary"]
+max_steps = 10
+memory_scope = "none"
+
 [agents.assistant]
 description = "通用个人助手"
-tools = ["calculator", "list_files", "read_file", "file_info", "search_text", "write_file"]
-skills = ["calculator-guide", "project-summary"]
+tools = ["calculator", "list_files", "read_file", "file_info", "search_text", "web_search", "web_fetch", "write_file"]
+skills = ["calculator-guide", "project-summary", "web-research"]
 max_steps = 10
 memory_scope = "shared"
 
@@ -58,17 +67,14 @@ memory_scope = "shared"
 
 [agents.researcher]
 description = "只读分析代码、文档和项目结构"
-tools = ["list_files", "read_file", "file_info", "search_text"]
-skills = ["project-summary"]
+tools = ["list_files", "read_file", "file_info", "search_text", "web_search", "web_fetch"]
+skills = ["project-summary", "web-research"]
 max_steps = 10
 memory_scope = "none"
 
 [agents.reviewer]
+preset = "readonly"
 description = "审查测试、安全边界和潜在风险"
-tools = ["list_files", "read_file", "file_info", "search_text"]
-skills = ["project-summary"]
-max_steps = 10
-memory_scope = "none"
 
 [providers.qwen]
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -103,3 +109,15 @@ think = false
 max_retries = 2
 retry_base_seconds = 0.5
 retry_max_seconds = 4.0
+context_window = 4096
+max_output_tokens = 1024
+
+[web]
+enabled = true
+provider = "tavily"
+api_key_env = "TAVILY_API_KEY"
+base_url = "https://api.tavily.com"
+timeout_seconds = 30.0
+search_depth = "advanced"
+max_results = 5
+fetch_max_chars = 20000

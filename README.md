@@ -1,14 +1,23 @@
 # MiniClaw
 
-一个用于学习和展示的、从零实现的本地优先 Agent Runtime。项目目标不是复刻 OpenClaw 的全部生态，而是亲手实现其中最值得学习、也最适合写进简历的核心能力：多模型接入、Agent Loop、工具调用、会话与长期记忆、Skill 加载，以及单 Agent / 多 Agent 协作。
+一个用于学习和展示的本地优先 ReAct Agent 项目。通过一个 Web 工作台提供多模型对话、思考与工具轨迹、会话与长期记忆、Skill 加载，以及单 Agent / 多 Agent 协作。
 
-> 当前阶段只做 CLI 和 HTTP API，不接微信、飞书等消息渠道，也暂不做复杂前端。
+## 一条命令启动
+
+```bash
+cd /Users/xionglinhu/code/x_claw
+./start.sh
+```
+
+然后访问 `http://127.0.0.1:8000`。首次启动会自动准备本地 Python 环境、安装依赖并创建配置文件。API Key 可以写入项目根目录的 `.env`，格式参考 `.env.example`。
+
+日常操作全部集中在网页：对话、模型切换、单/多 Agent、Session、Memory、Skill、Tool、Run 轨迹和运行配置。命令行只负责启动服务。
 
 ## 当前进度
 
-目前已经完成可运行的核心链路：Qwen（默认）、OpenAI-compatible、Ollama 三种模型连接与真实流式输出，支持配置化模型目录和同一 Session 逐轮切换 Provider/模型，统一 Provider 错误与指数退避重试、带时间/Token/工具/费用预算的 Agent Loop、SQLite Session/Run 持久化、交互式多轮对话、上下文窗口裁剪、Session 摘要、需人工批准且支持 shared/session/none 作用域和关键词/向量/重要性/时间混合检索的长期 Memory、Web 记忆审批与检索解释、按需加载的 `SKILL.md` 系统、带权限策略和 Web 人工审批的 Tool Executor、安全文件工具、具备根级聚合预算、Worker 公平配额、阶段状态和取消传播的 Supervisor / Worker 多 Agent 并行调度、FastAPI 服务与 Web 对话工作台、持久化流事件与断线游标恢复、有限队列背压、请求取消和 Provider 并发限制、首字耗时等 Run 指标、实时执行状态，以及相互隔离的系统生命周期日志和包含输入、上下文、输出、Token、模型与关联 ID 的 LLM 调用日志。
+目前已经完成可运行的核心链路：Qwen（默认）、OpenAI-compatible、Ollama 三种模型连接与真实流式输出，支持配置化模型目录和同一 Session 逐轮切换 Provider/模型，统一 Provider 错误与指数退避重试、带时间/Token/工具/费用预算的 Agent Loop、SQLite Session/Run 持久化、交互式多轮对话、上下文窗口裁剪、Session 摘要、需人工批准且支持 shared/session/none 作用域和关键词/向量/重要性/时间混合检索的长期 Memory、Web 记忆审批与检索解释、按需加载的 `SKILL.md` 系统、集中管理的 Prompt 模块、带权限策略和 Web 人工审批的 Tool Executor、安全文件工具、基于 Tavily 的实时 `web_search` / `web_fetch` Tool 与来源核验 Skill、具备根级聚合预算、Worker 公平配额、阶段状态和取消传播的 Supervisor / Worker 多 Agent 并行调度、FastAPI 服务与 Web 对话工作台、逐轮执行说明和 Tool 时间线、持久化流事件与断线游标恢复、有限队列背压、请求取消和 Provider 并发限制、首字耗时等 Run 指标、实时执行状态，以及相互隔离的系统生命周期日志和包含完整请求 messages、输出、Token、模型与关联 ID 的 LLM 调用日志。
 
-启动、切换 Provider、继续会话和查看执行轨迹的方法见 [当前实现与启动方式](docs/getting-started.md)。
+网页使用和配置方法见 [当前实现与启动方式](docs/getting-started.md)。
 
 如果要从代码层理解一次 Query 的完整调用链，包括项目目录职责、所有 Prompt、Skill
 发现与延迟加载、Memory 保存触发与混合检索、Tool 审批、数据库、日志、多 Agent
@@ -25,7 +34,7 @@
 - 同一会话保留短期上下文，跨会话检索长期记忆；
 - 通过 `SKILL.md` 动态加载面向特定任务的操作说明；
 - 单 Agent 独立完成任务，或由 Supervisor 将子任务委派给多个 Agent；
-- 在命令行中查看完整执行轨迹、工具耗时、Token 用量和失败重试；
+- 在网页中查看完整执行轨迹、工具耗时、Token 用量和失败重试；
 - 对高风险工具进行权限控制和人工确认。
 
 OpenClaw 对本项目的主要启发是：Agent Runtime 负责循环与工具装配，Tool 是可执行动作，Skill 是教 Agent 如何完成某类任务的说明，Workspace 则承载 Agent 的身份、规则和记忆。可参考 [OpenClaw Agent Runtime](https://docs.openclaw.ai/agent) 与 [Tools / Skills 概览](https://docs.openclaw.ai/tools)。
@@ -49,22 +58,28 @@ OpenClaw 对本项目的主要启发是：Agent Runtime 负责循环与工具装
 
 ```mermaid
 flowchart TD
-    Client["CLI / HTTP API"] --> Runtime["Agent Runtime"]
-    Runtime --> Context["Context Builder"]
-    Context --> Session["Session Store"]
+    Client["Web / HTTP API"] --> Middleware["Request Middleware"]
+    Middleware --> Route["Chat Router"]
+    Route --> SessionService["Session Service"]
+    Route --> Conversation["Conversation Service"]
+    Conversation --> Intent["Intent / Agent Selection"]
+    Conversation --> Context["Memory / Context Builder"]
+    Context --> SessionStore["Session Store"]
     Context --> Memory["Memory Manager"]
     Context --> Skills["Skill Registry"]
-    Runtime --> LLM["LLM Provider"]
-    LLM --> Runtime
-    Runtime --> Policy["Permission Policy"]
+    Conversation --> Turn["Conversation Turn"]
+    Turn --> React["ReAct Agent"]
+    React --> LLM["LLM Provider"]
+    LLM --> React
+    React --> Policy["Permission Policy"]
     Policy --> Tools["Tool Registry / Executor"]
-    Tools --> Runtime
-    Runtime --> Events["Event Bus / Trace Store"]
-    Runtime --> Supervisor["Multi-Agent Supervisor"]
+    Tools --> React
+    React --> Events["Event Bus / Trace Store"]
+    Conversation --> Supervisor["Multi-Agent Supervisor"]
     Supervisor --> Workers["Worker Agents"]
 ```
 
-最重要的设计原则是依赖倒置：`AgentRuntime` 依赖 `LLMProvider`、`MemoryStore`、`ToolExecutor` 等协议，而不依赖 OpenAI、SQLite 或某个具体工具。这样可以在测试中替换为 Fake Provider，也可以逐步增加新的实现。
+最重要的设计原则是调用链显式、基础服务直接可用：长生命周期服务在 `dependencies.py` 中初始化一次并按名称导入；`ReActAgent` 依赖统一的 `LLMProvider`、`ToolExecutor` 等协议，不依赖某个模型厂商。请求级数据始终保留在局部变量和本轮对象中。
 
 ## 4. 建议的目录结构
 
@@ -84,7 +99,7 @@ miniclaw/
 │       ├── core/
 │       │   ├── models.py           # Message、ToolCall、Run、Event 等领域模型
 │       │   ├── protocols.py        # Provider、Store、Tool 等抽象协议
-│       │   ├── runtime.py          # 核心 Agent Loop
+│       │   ├── react.py            # 核心 ReAct Agent Loop
 │       │   ├── context.py          # Prompt / Context 组装与截断
 │       │   ├── events.py           # 运行事件与 Event Bus
 │       │   └── errors.py           # 统一异常层次
@@ -504,7 +519,7 @@ agents:
     tools: [http_get, read_file]
     max_steps: 8
 
-runtime:
+limits:
   max_concurrency: 4
   model_timeout_seconds: 90
   tool_timeout_seconds: 30
@@ -612,19 +627,19 @@ calculator -> 返回 42
 - 完全自治、无限递归的 Agent Swarm；
 - 自己实现向量数据库或模型推理服务。
 
-它们会显著增加工作量，但对理解 Agent Runtime 的核心帮助有限。先把单进程、可观测、可测试的 Runtime 做扎实。
+它们会显著增加工作量，但对理解 ReAct 对话链路的核心帮助有限。先把单进程、可观测、可测试的对话服务做扎实。
 
 ## 17. 简历表述参考
 
-项目名称可以写成：**MiniClaw：本地优先的可扩展 AI Agent Runtime**。
+项目名称可以写成：**MiniClaw：本地优先的可扩展 ReAct Agent**。
 
 完成核心功能后，可以按实际数据修改为：
 
-> 从零设计并实现异步 AI Agent Runtime，抽象统一 LLM Provider 协议，支持多模型切换、流式输出、结构化 Tool Calling 与错误重试；实现基于 SQLite 与向量检索的分层记忆、按需加载的 Markdown Skill 系统，以及 Supervisor / Worker 多 Agent 并行调度；通过权限策略、执行预算、运行 Trace 和 Provider 契约测试提升系统的安全性、可观测性与可扩展性。
+> 从零设计并实现异步 ReAct Agent，抽象统一 LLM Provider 协议，支持多模型切换、流式输出、结构化 Tool Calling 与错误重试；实现基于 SQLite 与向量检索的分层记忆、按需加载的 Markdown Skill 系统，以及 Supervisor / Worker 多 Agent 并行调度；通过权限策略、执行预算、运行 Trace 和 Provider 契约测试提升系统的安全性、可观测性与可扩展性。
 
 如果有量化结果，可再拆成三条：
 
-- 设计统一 Provider Adapter，接入 3 类模型服务，核心 Runtime 不依赖厂商 SDK；
+- 设计统一 Provider Adapter，接入 3 类模型服务，核心 ReAct 流程不依赖厂商 SDK；
 - 基于 `asyncio.TaskGroup` 实现多 Agent 并行调度，在固定 Demo 任务上将串行耗时降低 X%；
 - 建立覆盖 Agent Loop、Tool、Memory 和故障注入的测试体系，达到 X% 核心模块覆盖率。
 
@@ -651,7 +666,7 @@ calculator -> 返回 42
 pyproject.toml
 src/miniclaw/core/models.py
 src/miniclaw/core/protocols.py
-src/miniclaw/core/runtime.py
+src/miniclaw/core/react.py
 src/miniclaw/providers/fake.py
 src/miniclaw/tools/base.py
 src/miniclaw/tools/calculator.py

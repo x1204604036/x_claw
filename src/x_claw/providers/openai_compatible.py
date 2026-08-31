@@ -128,6 +128,7 @@ class OpenAICompatibleProvider:
             "model": self.model,
             "messages": [self._serialize_message(message) for message in messages],
             "temperature": self.config.temperature,
+            "max_tokens": self.config.max_output_tokens,
             "stream": False,
         }
         if tools:

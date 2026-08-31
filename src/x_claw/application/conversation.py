@@ -1,0 +1,142 @@
+"""Entry-point-neutral orchestration for single- and multi-Agent conversations."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .intent import Intent
+from .multi_agent import run_multi_agent
+from .turn import TurnExecutor
+from .turn_models import TurnHooks, TurnRequest
+
+
+@dataclass(frozen=True, slots=True)
+class ChatCommand:
+    message: str
+    session_id: str | None = None
+    agent: str | None = None
+    provider: str | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MultiAgentCommand:
+    message: str
+    session_id: str | None = None
+    supervisor: str = "supervisor"
+    workers: tuple[str, ...] | None = None
+    provider: str | None = None
+    model: str | None = None
+
+
+class ConversationService:
+    def __init__(
+        self,
+        config,
+        agents,
+        intents,
+        models,
+        inbox,
+        turn_executor: TurnExecutor,
+        *,
+        multi_runner=run_multi_agent,
+    ) -> None:
+        self.config = config
+        self.agents = agents
+        self.intents = intents
+        self.models = models
+        self.inbox = inbox
+        self.turn_executor = turn_executor
+        self.multi_runner = multi_runner
+
+    async def chat(
+        self,
+        command: ChatCommand,
+        history,
+        request_id: str,
+        *,
+        stream_handler=None,
+        event_listener=None,
+        approval_handler=None,
+        interaction_source: str = "application",
+    ):
+        session_id = command.session_id
+        if session_id is None:
+            raise ValueError("ConversationService.chat 需要明确的 session_id")
+
+        intent = self.intents.detect(
+            command.message,
+            default_agent=self.config.default_agent,
+        )
+        if command.agent:
+            intent = Intent("explicit", command.agent, "用户明确选择 Agent")
+        agent = self.agents.get(intent.recommended_agent)
+        provider_name = command.provider or agent.provider
+        model_name = command.model or (
+            agent.model if provider_name == agent.provider else None
+        )
+        selection_source = (
+            "request_override"
+            if command.provider is not None or command.model is not None
+            else "agent_default"
+        )
+        model_selection = self.models.select(
+            provider_name,
+            model=model_name,
+            source=selection_source,
+        )
+        provider = self.models.get(
+            model_selection.provider,
+            model=model_selection.model,
+        )
+        fallback_providers = self.models.fallback_chain(model_selection)
+        followups = self.inbox.consume_followups(session_id)
+
+        request = TurnRequest(
+            session_id=session_id,
+            request_id=request_id,
+            query=command.message,
+            history=tuple(history),
+            agent_spec=agent,
+            provider=provider,
+            fallback_providers=fallback_providers,
+            model_selection=model_selection,
+            followups=followups,
+            interaction_source=interaction_source,
+            intent=intent,
+        )
+        hooks = TurnHooks(
+            stream_handler=stream_handler,
+            event_listener=event_listener,
+            approval_handler=approval_handler,
+            steer_supplier=lambda: self.inbox.consume_steers(session_id),
+            cancel_reason_supplier=lambda: self.inbox.consume_cancel_reason(request_id),
+        )
+        return await self.turn_executor.execute(request, hooks=hooks)
+
+    async def multi(
+        self,
+        command: MultiAgentCommand,
+        request_id: str,
+        *,
+        stream_handler=None,
+        event_listener=None,
+        approval_handler=None,
+        interaction_source: str = "application",
+    ):
+        return await self.multi_runner(
+            command.message,
+            command.session_id,
+            command.supervisor,
+            list(command.workers) if command.workers else None,
+            supervisor_provider=command.provider,
+            supervisor_model=command.model,
+            interaction_source=interaction_source,
+            request_id=request_id,
+            stream_handler=stream_handler,
+            event_listener=event_listener,
+            web_approval_handler=approval_handler,
+        )
+
+    run_chat = chat
+    run_multi = multi

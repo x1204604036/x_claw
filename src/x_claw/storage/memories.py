@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from .database import Database
-from .time import utc_now
+from .time import beijing_now, utc_now
 
 
 @dataclass(frozen=True, slots=True)
@@ -444,7 +444,7 @@ def _cosine(left: list[float], right: list[float]) -> float:
 
 def _recency_score(timestamp: str, *, half_life_days: float) -> float:
     created_at = datetime.fromisoformat(timestamp)
-    now = datetime.now().astimezone()
+    now = beijing_now()
     if created_at.tzinfo is None:
         created_at = created_at.astimezone()
     age_days = max(0.0, (now - created_at).total_seconds() / 86_400)

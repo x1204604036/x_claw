@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from .database import Database
-from .time import utc_now
+from .time import beijing_now, utc_now
 
 
 class RunStore:
@@ -60,6 +60,64 @@ class RunStore:
                 """,
                 (status, status, error, utc_now(), run_id),
             )
+
+    def finish_if_running(
+        self,
+        run_id: str,
+        *,
+        status: str,
+        error: str | None = None,
+    ) -> bool:
+        with self.database.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE runs
+                SET status = ?, phase = ?, error = ?, ended_at = ?
+                WHERE id = ? AND status = 'running'
+                """,
+                (status, status, error, utc_now(), run_id),
+            )
+        return cursor.rowcount > 0
+
+    def recover_interrupted(self) -> list[str]:
+        ended_at = utc_now()
+        event_time = beijing_now().isoformat(timespec="milliseconds")
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, session_id FROM runs WHERE status = 'running' ORDER BY started_at"
+            ).fetchall()
+            if not rows:
+                return []
+            run_ids = [str(row["id"]) for row in rows]
+            connection.executemany(
+                """
+                UPDATE runs
+                SET status = 'interrupted', phase = 'interrupted',
+                    error = 'process_restarted', ended_at = ?
+                WHERE id = ? AND status = 'running'
+                """,
+                [(ended_at, run_id) for run_id in run_ids],
+            )
+            connection.executemany(
+                """
+                INSERT INTO run_events(
+                    run_id, session_id, step, event_type, payload_json, created_at
+                ) VALUES (?, ?, NULL, 'run.interrupted', ?, ?)
+                """,
+                [
+                    (
+                        row["id"],
+                        row["session_id"],
+                        json.dumps(
+                            {"reason": "process_restarted"},
+                            ensure_ascii=False,
+                        ),
+                        event_time,
+                    )
+                    for row in rows
+                ],
+            )
+        return run_ids
 
     def set_phase(self, run_id: str, phase: str) -> None:
         with self.database.connect() as connection:
@@ -159,6 +217,29 @@ class RunStore:
                 ORDER BY run_events.id
                 """,
                 (request_id, max(0, after_id)),
+            ).fetchall()
+        events = []
+        for row in rows:
+            event = dict(row)
+            event["payload"] = json.loads(event.pop("payload_json"))
+            events.append(event)
+        return events
+
+    def events_for_session(
+        self,
+        session_id: str,
+        *,
+        after_id: int = 0,
+    ) -> list[dict[str, Any]]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM run_events
+                WHERE session_id = ? AND id > ?
+                ORDER BY id
+                """,
+                (session_id, max(0, after_id)),
             ).fetchall()
         events = []
         for row in rows:
@@ -353,6 +434,6 @@ def _run_duration_ms(run: dict[str, Any]) -> float:
     ended_at = (
         datetime.fromisoformat(run["ended_at"])
         if run.get("ended_at")
-        else datetime.now().astimezone()
+        else beijing_now()
     )
     return round((ended_at - started_at).total_seconds() * 1000, 3)

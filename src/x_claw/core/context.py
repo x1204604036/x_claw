@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Sequence
 
 from .models import Message
@@ -15,6 +15,92 @@ class ContextSelection:
     selected_count: int
     dropped_count: int
     estimated_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionResult:
+    messages: list[Message]
+    loaded_count: int
+    selected_count: int
+    dropped_count: int
+    estimated_tokens: int
+    trimmed_tool_results: int
+    reason: str
+
+
+class ContextCompactor:
+    """Compact model context in a visible order: tool results, then old turns."""
+
+    def __init__(
+        self,
+        *,
+        max_messages: int = 40,
+        max_tokens: int = 12000,
+        max_tool_result_chars: int = 4000,
+    ) -> None:
+        if max_tool_result_chars < 1:
+            raise ValueError("工具结果压缩长度必须大于 0")
+        self.max_messages = max_messages
+        self.max_tokens = max_tokens
+        self.max_tool_result_chars = max_tool_result_chars
+
+    def compact(
+        self,
+        history: Sequence[Message],
+        *,
+        current_query: str = "",
+        reason: str = "threshold",
+    ) -> CompactionResult:
+        compacted, trimmed_tool_results = self._trim_tool_results(history)
+        system_message = (
+            compacted[0] if compacted and compacted[0].role == "system" else None
+        )
+        conversation = compacted[1:] if system_message is not None else compacted
+        reserved_messages = 1 if system_message is not None else 0
+        reserved_tokens = (
+            estimate_message_tokens(system_message) if system_message is not None else 0
+        )
+        selection = ContextWindow(
+            max_messages=max(1, self.max_messages - reserved_messages),
+            max_tokens=max(1, self.max_tokens - reserved_tokens),
+        ).select(conversation, current_query=current_query)
+        selected = list(selection.messages)
+        if system_message is not None:
+            selected.insert(0, system_message)
+        return CompactionResult(
+            messages=selected,
+            loaded_count=len(history),
+            selected_count=len(selected),
+            dropped_count=len(history) - len(selected),
+            estimated_tokens=sum(estimate_message_tokens(item) for item in selected)
+            + estimate_text_tokens(current_query)
+            + 16,
+            trimmed_tool_results=trimmed_tool_results,
+            reason=reason,
+        )
+
+    def _trim_tool_results(
+        self,
+        history: Sequence[Message],
+    ) -> tuple[list[Message], int]:
+        compacted: list[Message] = []
+        trimmed = 0
+        for message in history:
+            content = message.content or ""
+            if message.role != "tool" or len(content) <= self.max_tool_result_chars:
+                compacted.append(message)
+                continue
+            trimmed += 1
+            marker = json.dumps(
+                {
+                    "tool_result_compacted": True,
+                    "original_chars": len(content),
+                    "content": content[: self.max_tool_result_chars],
+                },
+                ensure_ascii=False,
+            )
+            compacted.append(replace(message, content=marker))
+        return compacted, trimmed
 
 
 class ContextWindow:

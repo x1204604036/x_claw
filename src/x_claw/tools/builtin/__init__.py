@@ -5,6 +5,7 @@ from .filesystem import (
     SearchTextTool,
     WriteFileTool,
 )
+from .web import WebFetchTool, WebSearchTool
 
 __all__ = [
     "FileInfoTool",
@@ -12,4 +13,6 @@ __all__ = [
     "ReadFileTool",
     "SearchTextTool",
     "WriteFileTool",
+    "WebFetchTool",
+    "WebSearchTool",
 ]

@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,18 @@ class ToolApprovalDenied(PermissionError):
     pass
 
 
-class ToolExecutor:
+@dataclass(frozen=True, slots=True)
+class ToolOutcome:
+    tool_call_id: str
+    name: str
+    success: bool
+    model_content: Any
+    display_data: Any
+    duration_ms: float
+    error: str | None = None
+
+
+class ToolPipeline:
     def __init__(
         self,
         registry: ToolRegistry,
@@ -44,7 +56,16 @@ class ToolExecutor:
         observer: RuntimeObserver,
         *,
         step: int,
-    ) -> Any:
+    ) -> ToolOutcome:
+        return await self.execute_outcome(call, observer, step=step)
+
+    async def execute_outcome(
+        self,
+        call: ToolCall,
+        observer: RuntimeObserver,
+        *,
+        step: int,
+    ) -> ToolOutcome:
         tool = self.registry.get(call.name)
         action = self.policy.action_for(call.name)
         observer.emit(
@@ -111,28 +132,41 @@ class ToolExecutor:
                 step=step,
             )
             raise
-        processed = self._limit_result(result, call, observer, step)
+        model_content, display_data = self._normalize_result(
+            result,
+            call,
+            observer,
+            step,
+        )
+        duration_ms = _elapsed_ms(started_at)
         observer.emit(
             "tool.execution.completed",
             {
                 "tool_call_id": call.id,
                 "name": call.name,
-                "duration_ms": _elapsed_ms(started_at),
+                "duration_ms": duration_ms,
             },
             step=step,
         )
-        return processed
+        return ToolOutcome(
+            tool_call_id=call.id,
+            name=call.name,
+            success=True,
+            model_content=model_content,
+            display_data=display_data,
+            duration_ms=duration_ms,
+        )
 
-    def _limit_result(
+    def _normalize_result(
         self,
         result: Any,
         call: ToolCall,
         observer: RuntimeObserver,
         step: int,
-    ) -> Any:
+    ) -> tuple[Any, Any]:
         serialized = json.dumps(result, ensure_ascii=False, default=str)
         if len(serialized) <= self.context.max_result_chars:
-            return result
+            return result, result
         artifact_path = _write_artifact(
             self.context.artifact_dir,
             self.context.run_id,
@@ -150,12 +184,33 @@ class ToolExecutor:
             },
             step=step,
         )
-        return {
+        model_content = {
             "truncated": True,
             "original_chars": len(serialized),
             "content": serialized[: self.context.max_result_chars],
             "artifact_path": str(artifact_path),
         }
+        display_data = {
+            "truncated": True,
+            "original_chars": len(serialized),
+            "preview": serialized[: self.context.max_result_chars],
+            "artifact_path": str(artifact_path),
+        }
+        return model_content, display_data
+
+
+class ToolExecutor(ToolPipeline):
+    """Compatibility API returning only the model-facing tool result."""
+
+    async def execute(
+        self,
+        call: ToolCall,
+        observer: RuntimeObserver,
+        *,
+        step: int,
+    ) -> Any:
+        outcome = await self.execute_outcome(call, observer, step=step)
+        return outcome.model_content
 
 
 def _write_artifact(root: Path, run_id: str, call_id: str, content: str) -> Path:

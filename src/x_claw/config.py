@@ -7,6 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from .agents.spec import AgentSpec
+from .prompts import (
+    ASSISTANT_SYSTEM_PROMPT,
+    RESEARCHER_SYSTEM_PROMPT,
+    REVIEWER_SYSTEM_PROMPT,
+    SUPERVISOR_SYSTEM_PROMPT,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +30,8 @@ class ProviderConfig:
     retry_max_seconds: float = 4.0
     input_cost_per_million: float = 0.0
     output_cost_per_million: float = 0.0
+    context_window: int = 32768
+    max_output_tokens: int = 2048
 
     def __post_init__(self) -> None:
         configured_models = self.models or (self.model,)
@@ -43,6 +51,42 @@ class ProviderConfig:
             raise ValueError(f"Provider {self.name} 重试等待时间不能小于 0")
         if self.input_cost_per_million < 0 or self.output_cost_per_million < 0:
             raise ValueError(f"Provider {self.name} Token 价格不能小于 0")
+        if self.context_window < 2:
+            raise ValueError(f"Provider {self.name} context_window 必须大于 1")
+        if self.max_output_tokens < 1:
+            raise ValueError(f"Provider {self.name} max_output_tokens 必须大于 0")
+        if self.max_output_tokens >= self.context_window:
+            raise ValueError(
+                f"Provider {self.name} max_output_tokens 必须小于 context_window"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class WebConfig:
+    enabled: bool = True
+    provider: str = "tavily"
+    api_key_env: str = "TAVILY_API_KEY"
+    base_url: str = "https://api.tavily.com"
+    timeout_seconds: float = 30.0
+    search_depth: str = "advanced"
+    max_results: int = 5
+    fetch_max_chars: int = 20000
+
+    def __post_init__(self) -> None:
+        if self.provider != "tavily":
+            raise ValueError("web.provider 当前只支持 tavily")
+        if not self.api_key_env.strip():
+            raise ValueError("web.api_key_env 不能为空")
+        if not self.base_url.startswith("https://"):
+            raise ValueError("web.base_url 必须使用 HTTPS")
+        if self.timeout_seconds <= 0:
+            raise ValueError("web.timeout_seconds 必须大于 0")
+        if self.search_depth not in {"basic", "advanced"}:
+            raise ValueError("web.search_depth 必须是 basic 或 advanced")
+        if not 1 <= self.max_results <= 20:
+            raise ValueError("web.max_results 必须在 1 到 20 之间")
+        if self.fetch_max_chars < 1000:
+            raise ValueError("web.fetch_max_chars 不能小于 1000")
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +120,8 @@ class AppConfig:
             "read_file": "allow",
             "file_info": "allow",
             "search_text": "allow",
+            "web_search": "allow",
+            "web_fetch": "allow",
             "write_file": "ask",
             "shell": "deny",
         }
@@ -96,6 +142,7 @@ class AppConfig:
     max_total_tokens_per_run: int = 100_000
     max_estimated_cost_usd: float = 0.0
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
+    web: WebConfig = field(default_factory=WebConfig)
 
     def __post_init__(self) -> None:
         if self.provider_max_concurrency < 1:
@@ -155,28 +202,43 @@ class AppConfig:
     @classmethod
     def load(cls, path: str | Path | None = None) -> "AppConfig":
         config_path = Path(path or os.getenv("X_CLAW_CONFIG", "config.toml"))
-        raw: dict[str, Any] = {}
-        if config_path.exists():
-            with config_path.open("rb") as stream:
-                raw = tomllib.load(stream)
+        if not config_path.exists():
+            raise ValueError(f"配置文件不存在: {config_path}")
+        with config_path.open("rb") as stream:
+            raw: dict[str, Any] = tomllib.load(stream)
 
-        defaults = _default_provider_data()
+        configured_default_provider = raw.get("default_provider")
+        default_provider = os.getenv(
+            "X_CLAW_PROVIDER",
+            str(configured_default_provider) if configured_default_provider else "",
+        ).lower()
+        if not default_provider:
+            raise ValueError("config.toml 必须配置 default_provider")
+
         configured = raw.get("providers", {})
+        if not isinstance(configured, dict):
+            raise ValueError("providers 必须是 TOML 表")
+        if not configured and default_provider != "fake":
+            raise ValueError("config.toml 至少需要声明一个 Provider")
         providers: dict[str, ProviderConfig] = {}
-        for name, values in defaults.items():
-            configured_values = configured.get(name, {})
+        for name, configured_values in configured.items():
             if not isinstance(configured_values, dict):
                 raise ValueError(f"providers.{name} 必须是 TOML 表")
-            merged = {**values, **configured_values}
-            raw_models = configured_values.get("models", [merged["model"]])
+            for required_field in ("base_url", "model"):
+                if not configured_values.get(required_field):
+                    raise ValueError(
+                        f"providers.{name}.{required_field} 必须明确配置"
+                    )
+            provider_values = dict(configured_values)
+            raw_models = provider_values.get("models", [provider_values["model"]])
             if not isinstance(raw_models, (list, tuple)):
                 raise ValueError(f"providers.{name}.models 必须是字符串数组")
-            merged["models"] = tuple(raw_models)
-            providers[name] = ProviderConfig(name=name, **merged)
+            provider_values["models"] = tuple(raw_models)
+            try:
+                providers[name] = ProviderConfig(name=name, **provider_values)
+            except TypeError as exc:
+                raise ValueError(f"providers.{name} 包含未知配置项: {exc}") from exc
 
-        default_provider = os.getenv(
-            "X_CLAW_PROVIDER", raw.get("default_provider", "qwen")
-        ).lower()
         if default_provider not in providers and default_provider != "fake":
             supported = ", ".join([*providers, "fake"])
             raise ValueError(f"未知 Provider: {default_provider}；支持: {supported}")
@@ -198,6 +260,7 @@ class AppConfig:
             raise ValueError("tool_policy 必须是工具名到 allow/ask/deny 的映射")
         agents = _load_agents(
             raw.get("agents", {}),
+            raw_presets=raw.get("agent_presets", {}),
             default_provider=default_provider,
         )
         default_agent = str(raw.get("default_agent", "assistant"))
@@ -215,6 +278,20 @@ class AppConfig:
                         f"Agent {agent.name} 使用的模型 {agent.model!r} 未在 "
                         f"providers.{agent.provider}.models 中配置"
                     )
+
+        raw_web = raw.get("web", {})
+        if not isinstance(raw_web, dict):
+            raise ValueError("web 必须是 TOML 表")
+        web = WebConfig(
+            enabled=bool(raw_web.get("enabled", True)),
+            provider=str(raw_web.get("provider", "tavily")).lower(),
+            api_key_env=str(raw_web.get("api_key_env", "TAVILY_API_KEY")),
+            base_url=str(raw_web.get("base_url", "https://api.tavily.com")),
+            timeout_seconds=float(raw_web.get("timeout_seconds", 30.0)),
+            search_depth=str(raw_web.get("search_depth", "advanced")).lower(),
+            max_results=int(raw_web.get("max_results", 5)),
+            fetch_max_chars=int(raw_web.get("fetch_max_chars", 20000)),
+        )
 
         return cls(
             default_provider=default_provider,
@@ -270,54 +347,8 @@ class AppConfig:
             max_total_tokens_per_run=int(raw.get("max_total_tokens_per_run", 100_000)),
             max_estimated_cost_usd=float(raw.get("max_estimated_cost_usd", 0.0)),
             providers=providers,
+            web=web,
         )
-
-
-def _default_provider_data() -> dict[str, dict[str, Any]]:
-    return {
-        "qwen": {
-            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "model": "qwen3.6-plus",
-            "models": ["qwen3.6-plus"],
-            "api_key_env": "DASHSCOPE_API_KEY",
-            "temperature": 0.7,
-            "timeout": 120.0,
-            "think": False,
-            "max_retries": 2,
-            "retry_base_seconds": 0.5,
-            "retry_max_seconds": 4.0,
-            "input_cost_per_million": 0.0,
-            "output_cost_per_million": 0.0,
-        },
-        "openai": {
-            "base_url": "https://api.openai.com/v1",
-            "model": "gpt-4o",
-            "models": ["gpt-4o"],
-            "api_key_env": "OPENAI_API_KEY",
-            "temperature": 0.7,
-            "timeout": 120.0,
-            "think": False,
-            "max_retries": 2,
-            "retry_base_seconds": 0.5,
-            "retry_max_seconds": 4.0,
-            "input_cost_per_million": 0.0,
-            "output_cost_per_million": 0.0,
-        },
-        "ollama": {
-            "base_url": "http://localhost:11434",
-            "model": "qwen2.5:3b",
-            "models": ["qwen2.5:3b"],
-            "api_key_env": None,
-            "temperature": 0.7,
-            "timeout": 120.0,
-            "think": False,
-            "max_retries": 2,
-            "retry_base_seconds": 0.5,
-            "retry_max_seconds": 4.0,
-            "input_cost_per_million": 0.0,
-            "output_cost_per_million": 0.0,
-        },
-    }
 
 
 def _resolve_from(base_dir: Path, value: str) -> Path:
@@ -334,6 +365,8 @@ def _default_tool_policy() -> dict[str, str]:
         "read_file": "allow",
         "file_info": "allow",
         "search_text": "allow",
+        "web_search": "allow",
+        "web_fetch": "allow",
         "write_file": "ask",
         "shell": "deny",
     }
@@ -342,17 +375,86 @@ def _default_tool_policy() -> dict[str, str]:
 def _load_agents(
     raw_agents: Any,
     *,
+    raw_presets: Any | None = None,
     default_provider: str = "qwen",
 ) -> dict[str, AgentSpec]:
     if not isinstance(raw_agents, dict):
         raise ValueError("agents 必须是 TOML 表")
-    definitions = _default_agent_data()
+    if raw_presets is None:
+        raw_presets = {}
+    if not isinstance(raw_presets, dict):
+        raise ValueError("agent_presets 必须是 TOML 表")
+
     for name, values in raw_agents.items():
         if not isinstance(values, dict):
             raise ValueError(f"agents.{name} 必须是 TOML 表")
-        definitions[name] = {**definitions.get(name, {}), **values}
+    for name, values in raw_presets.items():
+        if not isinstance(values, dict):
+            raise ValueError(f"agent_presets.{name} 必须是 TOML 表")
+
+    builtins = _default_agent_data()
+    agent_names = dict.fromkeys((*builtins, *raw_agents))
+
+    def merge_values(
+        parent: dict[str, Any],
+        child: dict[str, Any],
+    ) -> dict[str, Any]:
+        merged = {**parent, **child}
+        parent_policy = parent.get("tool_policy", {})
+        child_policy = child.get("tool_policy", {})
+        if parent_policy or child_policy:
+            if not isinstance(parent_policy, dict) or not isinstance(child_policy, dict):
+                raise ValueError("Agent tool_policy 必须是 TOML 表")
+            merged["tool_policy"] = {**parent_policy, **child_policy}
+        return merged
+
+    def resolve(
+        kind: str,
+        name: str,
+        trail: tuple[str, ...] = (),
+    ) -> tuple[dict[str, Any], tuple[str, ...]]:
+        key = f"{kind}:{name}"
+        if key in trail:
+            path = " -> ".join((*trail, key))
+            raise ValueError(f"Agent 继承循环: {path}")
+
+        if kind == "preset":
+            if name not in raw_presets:
+                raise ValueError(f"未知 Agent 预设: {name}")
+            values = dict(raw_presets[name])
+            builtin_values: dict[str, Any] = {}
+        else:
+            if name not in agent_names:
+                raise ValueError(f"未知父 Agent: {name}")
+            values = dict(raw_agents.get(name, {}))
+            builtin_values = dict(builtins.get(name, {}))
+
+        preset_name = values.pop("preset", None)
+        extends_name = values.pop("extends", None)
+        if preset_name and extends_name:
+            raise ValueError(f"{key} 不能同时配置 preset 和 extends")
+        parent_name = preset_name or extends_name
+        if not parent_name:
+            return merge_values(builtin_values, values), ()
+        if not isinstance(parent_name, str) or not parent_name:
+            raise ValueError(f"{key} 的继承目标必须是非空字符串")
+
+        if preset_name or kind == "preset" or parent_name in raw_presets:
+            parent_kind = "preset"
+        else:
+            parent_kind = "agent"
+        parent_values, parent_chain = resolve(
+            parent_kind,
+            parent_name,
+            (*trail, key),
+        )
+        resolved = merge_values(builtin_values, parent_values)
+        resolved = merge_values(resolved, values)
+        return resolved, (*parent_chain, f"{parent_kind}:{parent_name}")
+
     agents: dict[str, AgentSpec] = {}
-    for name, values in definitions.items():
+    for name in agent_names:
+        values, inherits_from = resolve("agent", name)
         tools = _string_tuple(values.get("tools", ()), f"agents.{name}.tools")
         skills = _string_tuple(values.get("skills", ()), f"agents.{name}.skills")
         agent_policy = values.get("tool_policy", {})
@@ -364,13 +466,14 @@ def _load_agents(
             provider=str(values.get("provider", default_provider)),
             model=str(values["model"]) if values.get("model") else None,
             system_prompt=str(
-                values.get("system_prompt", "你是一个可靠的个人 AI 助手。")
+                values.get("system_prompt", ASSISTANT_SYSTEM_PROMPT)
             ),
             tools=tools,
             skills=skills,
             max_steps=int(values.get("max_steps", 10)),
             memory_scope=str(values.get("memory_scope", "shared")),
             tool_policy={str(key): str(value) for key, value in agent_policy.items()},
+            inherits_from=inherits_from,
         )
     return agents
 
@@ -387,22 +490,24 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
     return {
         "assistant": {
             "description": "通用个人助手",
-            "system_prompt": "你是一个可靠的个人 AI 助手。",
+            "system_prompt": ASSISTANT_SYSTEM_PROMPT,
             "tools": [
                 "calculator",
                 "list_files",
                 "read_file",
                 "file_info",
                 "search_text",
+                "web_search",
+                "web_fetch",
                 "write_file",
             ],
-            "skills": ["calculator-guide", "project-summary"],
+            "skills": ["calculator-guide", "project-summary", "web-research"],
             "max_steps": 10,
             "memory_scope": "shared",
         },
         "supervisor": {
             "description": "负责拆解任务、委派 Worker 并汇总结果",
-            "system_prompt": "你是多 Agent Supervisor，负责生成有限、清晰、可验证的子任务。",
+            "system_prompt": SUPERVISOR_SYSTEM_PROMPT,
             "tools": [],
             "skills": [],
             "max_steps": 4,
@@ -410,15 +515,22 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
         },
         "researcher": {
             "description": "只读分析代码、文档和项目结构",
-            "system_prompt": "你是只读研究员。基于文件证据分析问题，不修改任何文件。",
-            "tools": ["list_files", "read_file", "file_info", "search_text"],
-            "skills": ["project-summary"],
+            "system_prompt": RESEARCHER_SYSTEM_PROMPT,
+            "tools": [
+                "list_files",
+                "read_file",
+                "file_info",
+                "search_text",
+                "web_search",
+                "web_fetch",
+            ],
+            "skills": ["project-summary", "web-research"],
             "max_steps": 10,
             "memory_scope": "none",
         },
         "reviewer": {
             "description": "审查测试、安全边界和潜在风险",
-            "system_prompt": "你是审查员。关注测试、安全、失败路径和可维护性，提供具体依据。",
+            "system_prompt": REVIEWER_SYSTEM_PROMPT,
             "tools": ["list_files", "read_file", "file_info", "search_text"],
             "skills": ["project-summary"],
             "max_steps": 10,

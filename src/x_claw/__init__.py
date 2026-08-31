@@ -1,7 +1,6 @@
-"""x_claw: a small provider-neutral agent runtime."""
+"""x_claw: a small provider-neutral ReAct Agent application."""
 
-from .core.runtime import AgentRuntime
+from .core.react import AgentLoop, ReActAgent
 
-__all__ = ["AgentRuntime"]
+__all__ = ["AgentLoop", "ReActAgent"]
 __version__ = "0.1.0"
-

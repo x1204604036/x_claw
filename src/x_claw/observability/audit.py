@@ -3,7 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .system import write_system_event
+from .location import caller_location
+from .loggers import logging_manager_for
 
 
 def write_audit_event(
@@ -14,11 +15,10 @@ def write_audit_event(
     session_id: str | None = None,
     run_id: str | None = None,
 ) -> Path:
-    return write_system_event(
-        log_dir,
+    return logging_manager_for(log_dir).audit.info(
         event_type,
         payload,
-        source="audit",
         session_id=session_id,
         run_id=run_id,
+        code_location=caller_location(skip=1),
     )

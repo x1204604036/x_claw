@@ -3,11 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any
 
 from .database import Database
-from .time import utc_now
+from .time import beijing_now, utc_now
 
 
 class ApprovalNotPending(RuntimeError):
@@ -22,10 +22,10 @@ class ApprovalStore:
             connection.execute(
                 """
                 UPDATE tool_approvals
-                SET status = 'expired', decided_at = ?
-                WHERE status = 'pending' AND expires_at <= ?
+                SET status = 'cancelled', decided_at = ?
+                WHERE status = 'pending'
                 """,
-                (utc_now(), utc_now()),
+                (utc_now(),),
             )
 
     def create(
@@ -41,7 +41,7 @@ class ApprovalStore:
     ) -> dict[str, Any]:
         approval_id = uuid.uuid4().hex
         expires_at = (
-            datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds)
+            beijing_now() + timedelta(seconds=timeout_seconds)
         ).isoformat()
         with self.database.connect() as connection:
             connection.execute(

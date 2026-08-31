@@ -4,7 +4,6 @@ from .extractor import (
     MemoryExtractor,
     RuleBasedMemoryExtractor,
 )
-from .prompt import build_augmented_system_prompt
 from .summary import ExtractiveSummarizer
 
 __all__ = [
@@ -13,5 +12,4 @@ __all__ = [
     "MemoryExtractionReport",
     "MemoryExtractor",
     "RuleBasedMemoryExtractor",
-    "build_augmented_system_prompt",
 ]

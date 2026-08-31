@@ -4,6 +4,7 @@ import asyncio
 import json
 import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import AsyncIterator
 from typing import Any
@@ -46,7 +47,10 @@ async def stream_json(
     """Read OpenAI SSE or Ollama NDJSON without buffering the response."""
     request_headers = {"Content-Type": "application/json", **(headers or {})}
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            trust_env=not _is_local_url(url),
+        ) as client:
             async with client.stream(
                 "POST",
                 url,
@@ -135,7 +139,12 @@ def _post_json_sync(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        opener = (
+            urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            if _is_local_url(url)
+            else urllib.request.build_opener()
+        )
+        with opener.open(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read(2048).decode("utf-8", errors="replace")
@@ -169,3 +178,8 @@ def _post_json_sync(
         raise ProviderTimeoutError(
             f"模型服务请求超时: {exc}", retryable=True
         ) from exc
+
+
+def _is_local_url(url: str) -> bool:
+    hostname = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return hostname in {"localhost", "127.0.0.1", "::1"}

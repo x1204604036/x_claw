@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from x_claw.config import ProviderConfig
 from x_claw.core.models import Message, ModelResponse, ModelStreamEvent
-from x_claw.core.runtime import AgentRuntime
+from x_claw.core.react import ReActAgent
 from x_claw.providers.errors import (
     ProviderAuthenticationError,
     ProviderRateLimitError,
@@ -15,9 +15,15 @@ from x_claw.providers.concurrency import ConcurrencyLimitedProvider
 from x_claw.tools import ToolRegistry
 from x_claw.providers.ollama import OllamaProvider
 from x_claw.providers.qwen import QwenProvider
+from x_claw.providers.http import _is_local_url
 
 
 class ProviderContractTest(unittest.TestCase):
+    def test_local_model_urls_bypass_environment_proxy(self) -> None:
+        self.assertTrue(_is_local_url("http://localhost:11434/api/chat"))
+        self.assertTrue(_is_local_url("http://127.0.0.1:11434/api/chat"))
+        self.assertFalse(_is_local_url("https://api.openai.com/v1/chat"))
+
     def test_qwen_uses_openai_tool_schema_and_thinking_flag(self) -> None:
         provider = QwenProvider(
             ProviderConfig(
@@ -68,6 +74,25 @@ class ProviderContractTest(unittest.TestCase):
         )
 
         self.assertEqual(response.message.tool_calls[0].name, "calculator")
+
+    def test_ollama_payload_applies_context_and_output_limits(self) -> None:
+        provider = OllamaProvider(
+            ProviderConfig(
+                name="ollama",
+                base_url="http://localhost:11434",
+                model="qwen-test",
+                context_window=8192,
+                max_output_tokens=1536,
+            )
+        )
+
+        payload = provider._build_payload(
+            [Message(role="user", content="hello")],
+            [],
+        )
+
+        self.assertEqual(payload["options"]["num_ctx"], 8192)
+        self.assertEqual(payload["options"]["num_predict"], 1536)
 
     def test_missing_api_key_has_non_retryable_category(self) -> None:
         provider = QwenProvider(
@@ -243,7 +268,7 @@ class RetryingProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(inner.calls, 1)
         self.assertEqual(caught.exception.attempts, 1)
 
-    async def test_final_failure_is_classified_in_runtime_event(self) -> None:
+    async def test_final_failure_is_classified_in_react_event(self) -> None:
         class AlwaysLimited:
             name = "limited"
             model = "test"
@@ -267,9 +292,9 @@ class RetryingProviderTest(unittest.IsolatedAsyncioTestCase):
             base_delay_seconds=0,
         )
         observer = Observer()
-        runtime = AgentRuntime(provider, ToolRegistry())
+        react_agent = ReActAgent(provider, ToolRegistry())
         with self.assertRaises(ProviderRateLimitError):
-            await runtime.run("hello", observer=observer)
+            await react_agent.run("hello", observer=observer)
 
         failure = next(
             payload for event, payload in observer.events if event == "model.failed"

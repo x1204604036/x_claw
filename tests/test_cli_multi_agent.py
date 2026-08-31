@@ -1,24 +1,27 @@
+import asyncio
 import contextlib
 import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from x_claw.cli import main
+from x_claw import dependencies
+from x_claw.application import run_multi_agent
 from x_claw.core.budget import BudgetExceeded
 from x_claw.core.models import Message, ModelResponse, Usage
 from x_claw.providers.fake import FakeProvider
 from x_claw.storage import AgentTaskStore, Database, RunStore
 
 
-class MultiAgentCliEndToEndTest(unittest.TestCase):
+class MultiAgentApplicationEndToEndTest(unittest.TestCase):
     def test_multi_run_command_persists_trace_and_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             config_path = root / "config.toml"
             config_path.write_text(
                 f"""
-default_provider = "qwen"
+default_provider = "fake"
 workspace = "{(root / "workspace").as_posix()}"
 tool_workspace = "{root.as_posix()}"
 worker_timeout_seconds = 2
@@ -79,20 +82,20 @@ model = "reviewer-test"
             def provider_factory(config, name=None, *, model=None):
                 return providers[model]
 
-            stdout = io.StringIO()
-            stderr = io.StringIO()
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                main(
-                    [
-                        "--config",
-                        str(config_path),
-                        "multi-run",
-                        "检查项目",
-                    ],
-                    provider_factory=provider_factory,
+            dependencies.initialize_dependencies(
+                config_path,
+                provider_factory=provider_factory,
+            )
+            with patch(
+                "x_claw.application.multi_agent.execute_turn",
+                side_effect=AssertionError("Multi-Agent 不得调用兼容适配器"),
+                create=True,
+            ):
+                result = asyncio.run(
+                    run_multi_agent("检查项目", None, "supervisor", None)
                 )
 
-            self.assertIn("最终报告", stdout.getvalue())
+            self.assertIn("最终报告", result.answer)
             database = Database(root / "workspace" / "x_claw.db")
             runs = RunStore(database)
             root_run = runs.list(agent_name="supervisor")[0]
@@ -110,21 +113,8 @@ model = "reviewer-test"
             self.assertEqual(metrics["aggregate_budget"]["model_requests"], 4)
             self.assertEqual(metrics["aggregate_budget"]["total_tokens"], 159)
 
-            listed = io.StringIO()
-            with contextlib.redirect_stdout(listed):
-                main(
-                    [
-                        "--config",
-                        str(config_path),
-                        "run",
-                        "list",
-                        "--agent",
-                        "supervisor",
-                    ],
-                    provider_factory=provider_factory,
-                )
-            self.assertIn(root_run["id"], listed.getvalue())
-            self.assertIn('"model_requests": 4', listed.getvalue())
+            listed = dependencies.run_service.list(agent_name="supervisor")
+            self.assertEqual(listed[0]["id"], root_run["id"])
 
     def test_planning_over_root_budget_persists_terminal_status(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -132,6 +122,7 @@ model = "reviewer-test"
             config_path = root / "config.toml"
             config_path.write_text(
                 f"""
+default_provider = "fake"
 workspace = "{(root / "workspace").as_posix()}"
 max_total_tokens_per_run = 5
 
@@ -165,17 +156,18 @@ model = "worker-budget"
                     return supervisor
                 self.fail("规划超限后不应创建 Worker Provider")
 
+            dependencies.initialize_dependencies(
+                config_path,
+                provider_factory=provider_factory,
+            )
             with self.assertRaises(BudgetExceeded):
-                main(
-                    [
-                        "--config",
-                        str(config_path),
-                        "multi-run",
+                asyncio.run(
+                    run_multi_agent(
                         "测试根预算",
-                        "--worker",
-                        "researcher",
-                    ],
-                    provider_factory=provider_factory,
+                        None,
+                        "supervisor",
+                        ["researcher"],
+                    )
                 )
 
             database = Database(root / "workspace" / "x_claw.db")

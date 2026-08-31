@@ -1,10 +1,37 @@
 import unittest
 
-from x_claw.core.context import ContextWindow
+from x_claw.core.context import ContextCompactor, ContextWindow
 from x_claw.core.models import Message, ToolCall
 
 
 class ContextWindowTest(unittest.TestCase):
+    def test_compactor_trims_large_tool_results_before_dropping_turns(self) -> None:
+        history = [
+            Message(role="user", content="读取文件"),
+            Message(
+                role="assistant",
+                tool_calls=[ToolCall("call-1", "read_file", {"path": "a.txt"})],
+            ),
+            Message(
+                role="tool",
+                content="x" * 500,
+                tool_call_id="call-1",
+                name="read_file",
+            ),
+            Message(role="assistant", content="读取完成"),
+        ]
+
+        result = ContextCompactor(
+            max_messages=10,
+            max_tokens=1000,
+            max_tool_result_chars=80,
+        ).compact(history, reason="threshold")
+
+        self.assertEqual(result.trimmed_tool_results, 1)
+        self.assertEqual(result.dropped_count, 0)
+        self.assertIn("tool_result_compacted", result.messages[2].content or "")
+        self.assertEqual(result.reason, "threshold")
+
     def test_keeps_latest_complete_user_turn(self) -> None:
         history = [
             Message(role="user", content="第一轮"),

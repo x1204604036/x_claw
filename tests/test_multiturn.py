@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from x_claw.cli import _execute_turn, build_parser
+from x_claw.application import execute_turn
 from x_claw.config import AppConfig
 from x_claw.core.models import Message, ModelResponse
 from x_claw.providers.fake import FakeProvider
@@ -26,8 +26,8 @@ class MultiTurnTest(unittest.IsolatedAsyncioTestCase):
                 ]
             )
 
-            await _execute_turn(config, sessions, runs, provider, session_id, "我叫小林")
-            second = await _execute_turn(
+            await execute_turn(config, sessions, runs, provider, session_id, "我叫小林")
+            second = await execute_turn(
                 config,
                 sessions,
                 runs,
@@ -44,13 +44,5 @@ class MultiTurnTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(conversation[-1], ("user", "我叫什么？"))
             self.assertEqual(len(sessions.get_messages(session_id)), 4)
 
-    def test_chat_without_message_selects_interactive_mode(self) -> None:
-        args = build_parser().parse_args(["chat", "--session", "demo"])
-
-        self.assertIsNone(args.message)
-        self.assertEqual(args.session, "demo")
-
-
 if __name__ == "__main__":
     unittest.main()
-

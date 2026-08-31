@@ -12,10 +12,10 @@
 
 ## 1. 项目定位
 
-x_claw 是一个不依赖 LangChain、LangGraph、CrewAI 的轻量 Agent Runtime。当前已经形成以下闭环：
+x_claw 是一个不依赖 LangChain、LangGraph、CrewAI 的轻量 ReAct Agent 项目。当前已经形成以下闭环：
 
 ```text
-CLI / Web 输入
+Web 输入
   → 选择 Agent 和 Provider
   → 加载会话历史、摘要、长期记忆和 Skill
   → 组装 System Prompt
@@ -37,70 +37,34 @@ CLI / Web 输入
 - 如果改用 Ollama，需要本地 Ollama 服务；
 - SQLite 由 Python 标准库提供，无需单独安装。
 
-### 2.2 安装
+### 2.2 一条命令启动
 
 ```bash
 cd /Users/xionglinhu/code/x_claw
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-cp config.example.toml config.toml
+./start.sh
 ```
 
-`python -m pip install -e .` 会：
+`start.sh` 会：
 
-1. 读取 `pyproject.toml`；
-2. 以 editable 模式安装 `src/x_claw`；
-3. 安装 FastAPI、HTTPX、Uvicorn；
-4. 注册 `x-claw` 和 `x-claw-api` 两个命令。
+1. 创建或复用 `.venv`；
+2. 在依赖缺失时安装项目；
+3. 在配置缺失时创建 `config.toml`；
+4. 加载可选的 `.env`；
+5. 启动 FastAPI 和 Web 工作台。
 
-它不会创建或安装环境变量文件，也不会自动读取 `.env`。API Key 需要显式导出：
+API Key 可写入根目录 `.env`：
 
 ```bash
-export DASHSCOPE_API_KEY="你的 DashScope API Key"
+DASHSCOPE_API_KEY="你的 DashScope API Key"
 ```
 
 ### 2.3 最小验证
 
-```bash
-x-claw chat "你好，请介绍一下你自己"
-```
-
-继续同一会话：
-
-```bash
-x-claw chat "我叫小林" --session demo
-x-claw chat "我叫什么？" --session demo
-```
-
-交互式多轮：
-
-```bash
-x-claw chat --session demo
-```
-
-交互命令：
-
-- `/history`：查看当前 Session 的持久化历史；
-- `/session`：显示 Session ID；
-- `/exit`、`/quit`：退出。
-
-启动 Web：
-
-```bash
-x-claw serve --host 127.0.0.1 --port 8000
-```
-
-然后访问 `http://127.0.0.1:8000`。
+访问 `http://127.0.0.1:8000`，在页面顶部选择 Agent 和模型后直接对话。历史 Session、Memory、Skill、Tool、Run 与运行配置均从网页查看或管理。
 
 ### 2.4 切换 Provider
 
-```bash
-export OPENAI_API_KEY="你的 OpenAI API Key"
-x-claw chat --provider openai "你好"
-
-x-claw chat --provider ollama "你好"
-```
+Provider 和模型直接从网页顶部选择。需要持久修改默认值时编辑 `config.toml`，然后重启 `./start.sh`。
 
 默认 Provider 是 Qwen：
 
@@ -125,7 +89,8 @@ api_key_env = DASHSCOPE_API_KEY
 
 ```text
 x_claw/
-├── pyproject.toml                 # 包、依赖和 CLI 入口
+├── start.sh                       # 唯一推荐的本地启动入口
+├── pyproject.toml                 # 包、依赖和 Web 服务入口
 ├── config.example.toml           # 完整配置示例
 ├── README.md                     # 项目背景、设计目标和路线
 ├── docs/
@@ -134,19 +99,39 @@ x_claw/
 ├── scripts/
 │   └── benchmark_multi_agent.py  # 多 Agent 性能对比
 ├── src/x_claw/
-│   ├── __main__.py               # python -m x_claw 入口
-│   ├── cli.py                    # CLI 命令和主要业务装配
-│   ├── api.py                    # FastAPI、SSE 和 Web 请求生命周期
+│   ├── __main__.py               # python -m x_claw 启动 Web
+│   ├── api.py                    # 兼容启动入口，不放业务逻辑
+│   ├── dependencies.py           # 配置与长生命周期服务的一次性初始化
+│   ├── application/
+│   │   ├── conversation.py       # 对话用例编排和入口无关 Command
+│   │   ├── turn.py               # 单 Agent 完整执行用例
+│   │   ├── multi_agent.py        # Supervisor / Worker 执行用例
+│   │   ├── context.py            # 记忆、摘要和 Skill 上下文准备
+│   │   ├── intent.py             # Query 意图识别和 Agent 推荐
+│   │   └── request_tasks.py      # Web 请求任务跟踪与取消
+│   ├── webapp/
+│   │   ├── app.py                # 初始化全局依赖、组装中间件和 Router
+│   │   ├── middleware.py         # 请求 ID、耗时和访问日志
+│   │   ├── schemas.py            # HTTP 请求模型
+│   │   ├── routers/
+│   │   │   ├── catalog.py        # 配置、模型、Agent、Tool、Skill
+│   │   │   ├── records.py        # Session、Run、Memory、审批
+│   │   │   └── chat.py           # 对话、流式输出、取消请求
+│   │   └── utils/
+│   │       ├── streaming.py      # SSE 与实时事件转发
+│   │       └── trace.py          # 前端可见执行轨迹整理
+│   ├── cli.py                    # 仅保留 Web 服务启动入口
 │   ├── config.py                 # TOML、环境变量、Provider/Agent 默认值
 │   ├── core/
 │   │   ├── models.py             # Message、ToolCall、Usage、ModelResponse
 │   │   ├── protocols.py          # LLMProvider 协议
-│   │   ├── runtime.py            # Agent Loop
+│   │   ├── react.py              # ReAct Agent Loop
 │   │   ├── context.py            # 历史分轮、裁剪和 Token 估算
 │   │   ├── streaming.py          # 流式/非流式统一入口
 │   │   ├── budget.py             # 时间、请求、工具、Token、费用预算
 │   │   └── events.py             # RuntimeObserver 协议
 │   ├── providers/
+│   │   ├── manager.py            # Provider 缓存、模型选择和降级候选
 │   │   ├── factory.py            # Provider 工厂与重试装配
 │   │   ├── qwen.py               # Qwen 特有参数
 │   │   ├── openai_compatible.py  # OpenAI Chat Completions 协议
@@ -161,14 +146,25 @@ x_claw/
 │   │   ├── registry.py           # Agent 注册与查询
 │   │   ├── supervisor.py         # 规划、并行委派、汇总
 │   │   └── tasks.py              # AgentTask / AgentTaskResult
+│   ├── prompts/
+│   │   ├── agents.py             # 内置 Agent System Prompt
+│   │   ├── context.py            # 摘要、记忆和 Skill Prompt 拼接
+│   │   └── multi_agent.py        # 多 Agent 规划与汇总消息
 │   ├── tools/
+│   │   ├── factory.py            # 显式注册所有内置 Tool
 │   │   ├── registry.py           # Tool 注册、Schema 和执行分发
 │   │   ├── executor.py           # 策略、校验、审批、超时、结果截断
 │   │   ├── policy.py             # allow / ask / deny
 │   │   ├── validation.py         # JSON Schema 子集校验
 │   │   ├── context.py            # 工具工作区和运行限制
 │   │   ├── calculator.py         # 安全算术工具
-│   │   └── builtin/filesystem.py # 文件列表、读取、信息、搜索、写入
+│   │   ├── builtin/filesystem.py # 文件列表、读取、信息、搜索、写入
+│   │   └── builtin/web.py        # Tavily 搜索与网页正文读取 Tool
+│   ├── web/
+│   │   ├── models.py             # 标准化搜索和提取结果
+│   │   ├── security.py           # 公网 HTTP(S) URL 安全校验
+│   │   ├── errors.py             # 联网 Provider 错误
+│   │   └── providers/tavily.py   # Tavily Search / Extract HTTP 适配
 │   ├── skills/
 │   │   ├── schema.py             # Skill 元数据、描述符和正文模型
 │   │   ├── loader.py             # Front Matter 解析和安全校验
@@ -176,8 +172,7 @@ x_claw/
 │   │   └── selector.py           # Query 规则匹配
 │   ├── memory/
 │   │   ├── extractor.py          # 用户自述候选提取
-│   │   ├── summary.py            # extractive-v1 Session 摘要
-│   │   └── prompt.py             # 摘要、记忆和 Skill 的 Prompt 注入
+│   │   └── summary.py            # extractive-v1 Session 摘要
 │   ├── storage/
 │   │   ├── database.py           # SQLite Schema 和轻量列迁移
 │   │   ├── sessions.py           # Session / Message
@@ -187,17 +182,20 @@ x_claw/
 │   │   ├── tasks.py              # 多 Agent Task 状态
 │   │   └── approvals.py          # Web Tool 审批状态机
 │   ├── observability/
+│   │   ├── loggers.py            # 全局线程安全 Logger 与日志中心
 │   │   ├── recorder.py           # SQLite Trace + 两类文件日志协调器
 │   │   ├── jsonl.py              # JSONL 文件落盘
-│   │   ├── system.py             # Web / CLI / Runtime 系统生命周期日志
+│   │   ├── system.py             # Web / Agent 系统生命周期日志
 │   │   ├── model_calls.py        # LLM 输入、上下文、输出、Token 与耗时
-│   │   └── audit.py              # 非 Run 管理操作审计
+│   │   ├── audit.py              # 非 Run 管理操作审计
+│   │   └── location.py           # 调用代码文件、函数和行号
 │   └── web/index.html            # 单页 Web 工作台
 ├── workspace/
 │   └── skills/
 │       ├── calculator-guide/SKILL.md
-│       └── project-summary/SKILL.md
-└── tests/                         # 80 个自动化测试（含可选 Live 测试）
+│       ├── project-summary/SKILL.md
+│       └── web-research/SKILL.md
+└── tests/                         # 106 个自动化测试（含可选 Live 测试）
 ```
 
 运行后会生成：
@@ -214,7 +212,7 @@ workspace/
 
 ## 4. 核心领域对象
 
-`core/models.py` 定义 Provider 和 Runtime 之间唯一认可的数据形态：
+`core/models.py` 定义 Provider 和 ReAct 对话流程之间唯一认可的数据形态：
 
 | 对象 | 关键字段 | 用途 |
 |---|---|---|
@@ -228,48 +226,119 @@ workspace/
 
 ## 5. 单 Agent 完整调用链
 
-入口在 `cli.py::_execute_turn()`，核心循环在 `core/runtime.py::AgentRuntime.run()`。
+Web 组装入口在 `webapp/app.py`，`api.py` 只保留启动兼容。应用加载时由
+`dependencies.py::initialize_dependencies()` 一次性创建配置、数据库、Session、Run、
+Memory、Agent、ProviderManager、ConversationService 和请求任务服务。业务模块需要某项
+能力时直接从 `dependencies.py` 导入具名实例，不使用 Runtime、Container 或逐层参数传递。
+
+一次请求中的可变数据仍然是显式局部变量，例如 `request_id`、`session_id`、`history`、
+`provider_name`、`model_name` 和 `result`，不会写回全局服务。当前实现面向单进程、单配置的
+Web 服务；Provider 降级只改变当前对话轮次选中的 Provider，不修改全局默认模型。
 
 ```mermaid
 sequenceDiagram
-    participant U as CLI/Web
-    participant E as _execute_turn
-    participant C as Context/Memory/Skill
-    participant R as AgentRuntime
+    participant U as Web
+    participant M as Request Middleware
+    participant A as Chat Router
+    participant S as Session Service
+    participant V as Conversation Service
+    participant I as Intent Service
+    participant G as Agent Registry
+    participant P as Provider Manager
+    participant E as TurnExecutor
+    participant R as ReActAgent
     participant L as LLM Provider
     participant T as ToolExecutor
-    participant S as SQLite/JSONL
+    participant D as SQLite/JSONL
 
-    U->>E: message + session + agent
-    E->>S: 创建 running Run
-    E->>C: Skill 发现与选择
-    E->>C: 历史裁剪与摘要
-    E->>C: 长期记忆混合检索
+    U->>M: message + session + agent
+    M->>M: 生成 request_id、记录入口日志和耗时
+    M->>A: 已校验的请求
+    A->>S: 获取或创建 session_id
+    A->>S: 加载 history
+    A->>V: chat(command, history, request_id)
+    V->>I: 根据 Query 识别意图并选择 Agent
+    V->>G: 取得 AgentSpec
+    V->>P: 选择 Provider 与模型
+    V->>E: TurnRequest + TurnHooks
+    E->>D: 创建 running Run
+    E->>E: Memory、Skill、历史裁剪与摘要
     E->>R: history + system_prompt + user message
-    R->>S: 保存 user message
+    R->>D: 保存 user message
     loop 最多 max_steps
         R->>L: messages + 可见 Tool Schema
         L-->>R: 文本和/或 ToolCall
-        R->>S: 保存 assistant message 与事件
+        R->>D: 保存 assistant message 与事件
         opt 存在 ToolCall
             R->>T: 校验策略、参数、审批、执行
             T-->>R: Tool Result
-            R->>S: 保存 tool message
+            R->>D: 保存 tool message
         end
     end
     R-->>E: 最终回答
-    E->>C: 从本轮用户原文提取候选记忆
-    E->>S: Run completed
-    E-->>U: answer + session_id + run_id
+    E->>E: 从本轮用户原文提取候选记忆
+    E->>D: Run completed
+    E-->>V: answer + session_id + run_id
+    V-->>A: TurnResult
+    A-->>U: JSON 或 SSE
 ```
+
+从 Web 请求开始阅读代码时，推荐固定按下面顺序走，不需要先理解旧 CLI：
+
+1. `webapp/middleware.py`：请求边界和 request_id。
+2. `webapp/routers/chat.py`：将 HTTP Schema 转换为 Application Command。
+3. `application/conversation.py`：业务步骤的总编排。
+4. `application/turn_models.py`：理解 `TurnRequest`、`TurnHooks` 和 `TurnOptions`。
+5. `application/turn.py`：`TurnExecutor` 构造 Prompt、Memory、预算和 Skill。
+6. `core/react.py`：模型与 Tool 的 ReAct 循环。
+7. `storage/` 与 `observability/`：数据库持久化和 JSONL 日志。
+
+这里不使用依赖注入框架。`dependencies.py` 在应用启动时显式构造稳定依赖，并把它们
+注入 `TurnExecutor` 和 `ConversationService`；Router 只使用已经组装好的具名服务：
+
+```python
+from x_claw.dependencies import (
+    config,
+    conversation_service,
+    model_service,
+    session_service,
+)
+
+history = session_service.get_history(session_id)
+result = await conversation_service.chat(command, history, request_id)
+```
+
+日志也遵循相同用法：应用加载时会为当前 workspace 初始化一个
+`LoggingManager`，业务模块直接导入对应 Logger，不再传递日志目录。
+
+```python
+from x_claw.observability import audit_logger, model_logger, system_logger
+
+system_logger.info("request.received", {"path": "/v1/chat"}, source="web")
+audit_logger.info("memory.approved", {"memory_id": "memory-1"})
+```
+
+`system_logger`、`audit_logger` 和 `model_logger` 共享长期存在的底层
+`logging.FileHandler`。Python logging 的 Handler 锁与日志中心的初始化锁共同保证
+多线程写入安全；日志按北京时间日期自动切换文件。Logger 在依赖初始化时配置，业务模块
+直接导入 `system_logger`、`audit_logger` 或 `model_logger` 使用。
+
+`dependencies.py` 在模块加载时建立默认实例；`create_app(config_path)` 会在组装 Router 前
+按指定配置重新初始化一次。Config、Store 和 ToolRegistry 等稳定依赖由构造函数注入；
+Session、Run、Budget、ToolContext 等请求级状态则保存在 `TurnRequest`、`TurnHooks`、
+`TurnOptions` 或本轮局部变量中。
+
+`ProviderManager` 按 `provider + model` 缓存 Provider，并提供 `fallback_models()` 和
+`next_fallback()`。降级选择属于当前 Run，不修改全局 `current_model`，避免一个会话的
+降级影响其他会话。
 
 ### 5.1 执行前装配
 
-`_execute_turn()` 依次完成：
+`TurnExecutor.execute()` 依次完成：
 
 1. 创建 Run，初始状态为 `running`；
 2. 创建 `RunRecorder`；
-3. 注册内置 Tool；
+3. 从全局 `tool_service` 取得已经注册的内置 Tool；
 4. 合并全局 Tool Policy 和 Agent Tool Policy；
 5. 将 Agent 未授权的 Tool 强制改为 `deny`；
 6. 创建 `ToolExecutor` 和 `ToolContext`；
@@ -280,11 +349,11 @@ sequenceDiagram
 11. 必要时更新 Session Summary；
 12. 检索长期记忆并记录使用；
 13. 组装最终 System Prompt；
-14. 进入 `AgentRuntime.run()`。
+14. 进入 `ReActAgent.run()`。
 
-### 5.2 Agent Loop
+### 5.2 ReAct Agent Loop
 
-Runtime 先把 System Message 放在消息首位，再追加本轮 User Message。每一步：
+`ReActAgent` 先把 System Message 放在消息首位，再追加本轮 User Message。每一步：
 
 1. 仅把 Policy 可见的 Tool Schema 暴露给模型；
 2. 检查模型请求预算；
@@ -295,6 +364,23 @@ Runtime 先把 System Message 放在消息首位，再追加本轮 User Message�
 7. 有 ToolCall 时逐个执行；
 8. 把工具结果序列化为 Tool Message；
 9. 带着 Tool Message 进入下一次模型调用。
+
+其中第 2～4 步由 `core/model_invoker.py::ModelInvoker` 统一实现。`AgentLoop`
+仍负责 Step 推进、Provider fallback 和上下文溢出策略；`ModelInvoker` 只负责“一次模型
+调用”的共同生命周期：请求快照、预算/扩展 Hook、普通或流式调用、首 Token 与分片统计、
+成功/失败/取消日志。多 Agent 的 planning 与 synthesis 也复用同一个组件，因此两条执行链
+使用一致的模型调用日志格式。
+
+```text
+AgentLoop / MultiAgentSupervisor
+        ↓ ModelInvocationRequest + ModelInvocationHooks
+ModelInvoker.invoke()
+        ├─ capture_model_request
+        ├─ before_call
+        ├─ generate_with_stream
+        ├─ validate_response / after_call
+        └─ record_model_call + stream events
+```
 
 成功工具结果：
 
@@ -375,6 +461,11 @@ dropped_count > 0
 ```
 
 ## 7. Prompt 全清单
+
+所有模型可见的固定 Prompt 集中在 `src/x_claw/prompts/`：`agents.py` 保存角色定义，
+`context.py` 负责动态上下文模板，`multi_agent.py` 构造规划和汇总消息。业务模块只准备
+输入数据并调用这些构造函数。Skill 正文仍放在 `workspace/skills/*/SKILL.md`，Tool Schema
+描述仍和 Tool 实现放在一起，因为它们分别属于可配置资源和工具自身元数据。
 
 ### 7.1 普通单 Agent 的消息排列
 
@@ -519,7 +610,7 @@ workspace/skills/
     └── SKILL.md
 ```
 
-不会递归扫描多层 Skill 入口。`references/` 或 `scripts/` 可以作为 Skill 自己的资源存在，但当前 Runtime 不会自动读取或执行它们。
+不会递归扫描多层 Skill 入口。`references/` 或 `scripts/` 可以作为 Skill 自己的资源存在，但当前 Agent 不会自动读取或执行它们。
 
 ### 8.2 Front Matter
 
@@ -636,7 +727,7 @@ Memory 分为三类：
 
 候选提取只在以下条件同时满足时发生：
 
-1. `_execute_turn()` 成功得到最终回答；
+1. `TurnExecutor.execute()` 成功得到最终回答；
 2. Run 没有超时、失败或取消；
 3. 当前 Agent 的长期记忆开关有效；
 4. 用户原文命中明确规则；
@@ -664,7 +755,7 @@ Session 候选的去重键包含 `session_id`，因此不同 Session 可以分�
 
 只提取明确自述，不猜测隐含事实。
 
-提取层通过 `MemoryExtractor` 协议注入 `_execute_turn()`，默认实现仍是
+提取层通过 `MemoryExtractor` 协议注入 `TurnExecutor`，默认实现仍是
 `RuleBasedMemoryExtractor`，后续可以替换成返回同一 `MemoryExtractionReport`
 结构的 LLM 提取器。候选还会统一检查允许类型、非空、最大 500 字符和数据库重复
 项；跳过原因写入 `memory.candidate.skipped`。
@@ -787,6 +878,8 @@ score = (
 | read_file | allow | 读取 UTF-8 文本 |
 | file_info | allow | 文件/目录元数据 |
 | search_text | allow | 文本字面搜索 |
+| web_search | allow | 使用 Tavily 搜索实时互联网信息 |
+| web_fetch | allow | 使用 Tavily Extract 读取公网网页正文 |
 | write_file | ask | 写入 UTF-8 文本 |
 | shell | deny | 仅有策略占位，当前未注册实现 |
 
@@ -825,7 +918,34 @@ Registry 查找 Tool
 - 读取超过 `max_file_read_bytes`；
 - 搜索结果超过 `max_search_results`。
 
-### 10.5 大结果
+### 10.5 联网 Tool
+
+`build_tool_registry(config)` 在 `[web].enabled = true` 时注册两个联网 Tool。
+二者共享进程级 `TavilyClient` 配置，但每次调用仍经过 ToolPolicy、参数校验、执行超时、
+Run Tool 次数预算和审计事件。
+
+```text
+web_search(query)
+  → Tavily /search
+  → title / url / snippet / score / published_date
+
+web_fetch(url)
+  → 公网 URL 安全校验
+  → Tavily /extract
+  → Markdown content / truncated / failed_results
+```
+
+Tavily Key 只从 `web.api_key_env` 指向的环境变量读取，默认是
+`TAVILY_API_KEY`。Authorization Header 不会进入 Tool 结果、System Log 或模型日志。
+`web_fetch` 在请求前拒绝非 HTTP(S)、含账号密码、localhost、`.local`、云元数据主机和
+非公网 IP。返回正文受 `web.fetch_max_chars` 限制，外层 ToolExecutor 仍会应用全局
+`max_tool_result_chars` 限制。
+
+`web-research` Skill 依赖这两个 Tool，负责触发条件、官方来源优先、关键事实交叉验证、
+网页提示注入防护和引用格式。Tool 提供联网能力，Skill 提供使用方法，二者都不会提升
+Agent 原有权限。
+
+### 10.6 大结果
 
 工具结果序列化后如果超过 `max_tool_result_chars`：
 
@@ -833,7 +953,7 @@ Registry 查找 Tool
 2. 模型只收到截断内容、原长度和 Artifact 路径；
 3. 记录 `tool.result.truncated`。
 
-### 10.6 审批
+### 10.7 审批
 
 CLI 交互模式会在终端显示工具名和参数，用户输入 `y/yes` 才允许。
 
@@ -943,7 +1063,7 @@ x-claw multi-run "分析项目" \
 
 根级 `BudgetTracker` 覆盖规划、所有并发 Worker 和汇总。规划完成后会为汇总预留
 一次模型请求和最多 2000 Token（或剩余 Token 的 20%），其余模型请求、Token、
-工具次数和启用时的费用额度尽量平均分给 Worker。Worker Runtime 每次调用模型或
+工具次数和启用时的费用额度尽量平均分给 Worker。Worker 每次调用模型或
 工具时先检查自己的配额，再同步扣减根预算；因此并发不会绕过总上限。
 
 根 Run 的持久化 `phase` 为 `planning`、`delegating`、`worker_running`、
@@ -1004,6 +1124,10 @@ Session，因此切换后仍会读取同一个 Session 的历史消息、摘要�
 | provider_max_concurrency | 4 | Web Provider 并发 |
 | stream_queue_maxsize | 64 | SSE 内存队列容量 |
 | approval_timeout_seconds | 300 | Web 审批等待时间 |
+| web.enabled | true | 是否注册联网 Tool |
+| web.search_depth | advanced | Tavily 搜索深度 |
+| web.max_results | 5 | 单次搜索结果上限 |
+| web.fetch_max_chars | 20000 | 单页返回给模型的正文上限 |
 
 相对路径以实际存在的 `config.toml` 所在目录为基准；没有配置文件时以当前工作目录为基准。
 
@@ -1050,6 +1174,9 @@ SQLite 使用 WAL 模式并开启外键。
   "provider": "qwen",
   "model": "qwen3.6-plus",
   "step": 1,
+  "code_file": "src/x_claw/api.py",
+  "code_function": "chat",
+  "code_line": 560,
   "payload": {}
 }
 ```
@@ -1068,8 +1195,14 @@ SQLite 使用 WAL 模式并开启外键。
   "request_id": "...",
   "provider": "qwen",
   "model": "qwen3.6-plus",
-  "input": {"role": "user", "content": "..."},
-  "context": [{"role": "system", "content": "..."}],
+  "code_file": "src/x_claw/core/react.py",
+  "code_function": "_record_model_call",
+  "code_line": 520,
+  "messages": [
+    {"role": "system", "content": "..."},
+    {"role": "user", "content": "..."}
+  ],
+  "message_count": 2,
   "tool_schemas": [],
   "output": {"role": "assistant", "content": "..."},
   "input_tokens": 100,
@@ -1080,6 +1213,16 @@ SQLite 使用 WAL 模式并开启外键。
   "time_to_first_token_ms": 240
 }
 ```
+
+所有时间使用 `Asia/Shanghai`，例如 `2026-08-20T14:30:00.123+08:00`；日志文件名日期同样按北京时间生成。`code_file` 使用项目相对路径，配合函数名和行数可定位事件来源。行数会随代码调整而变化，文档中的数字仅为格式示例。
+
+`messages` 是这一轮传给 Provider 的唯一权威消息列表。旧版日志同时保存
+`input`、`context` 和 `messages`，其中前两者拼接后等于第三者，容易被误认为发送了
+三遍；新版已移除这两个冗余字段。Provider 的请求体只序列化一次 `messages`。
+
+Agent Loop 调用 Tool 后会再次请求模型，并携带 system、历史消息、ToolCall 和
+Tool Result。模型 HTTP 接口是无状态的，因此跨 Step 重复携带历史属于必要上下文，
+并不代表同一次请求内重复发送。
 
 消息通过 `record_message()` 写入 `messages`。
 
@@ -1131,14 +1274,8 @@ tool.completed / failed
 
 ### 15.4 查看
 
-```bash
-x-claw run list
-x-claw run list --status failed
-x-claw run list --agent researcher
-x-claw run show <run-id>
-x-claw session list
-x-claw session show <session-id>
-```
+Run、Session、Memory、审批和配置均通过 Web 工作台查看；命令行只用于 `./start.sh`
+启动服务，不再提供额外的管理命令。
 
 Run 指标从事件聚合，包括模型请求/失败/尝试次数、Tool 调用、Worker 成败、Token、费用、首字耗时和流式时长。
 
@@ -1200,7 +1337,7 @@ GET /v1/requests/{request_id}/events?after_id={cursor}
 7. 在 `factory.py` 注册；
 8. 添加普通、ToolCall、流式、错误和重试测试。
 
-不要让厂商字段泄漏到 Runtime。
+不要让厂商字段泄漏到 ReAct 和业务编排层。
 
 ### 17.2 新增 Tool
 
@@ -1262,7 +1399,7 @@ memory_scope = "none"
 运行：
 
 ```bash
-python -m pytest -q
+.venv/bin/python -m unittest discover -s tests -v
 ```
 
 测试覆盖：
@@ -1281,8 +1418,8 @@ Live Provider 测试依赖真实环境变量，未配置时会跳过。
 
 排查一次异常 Query 的建议顺序：
 
-1. 从 CLI 输出拿到 `session_id` 和 `run_id`；
-2. `x-claw run show <run-id>` 查看阶段和首次失败；
+1. 从 Web 对话响应或浏览器开发工具拿到 `session_id` 和 `run_id`；
+2. 在 Web 的 Run 记录中查看阶段和首次失败；
 3. 看 `model.responded` 是否有 ToolCall；
 4. 看 `tool.policy.checked` 和审批事件；
 5. 看 `memory.search.completed` 的四项分数；
@@ -1303,6 +1440,7 @@ Live Provider 测试依赖真实环境变量，未配置时会跳过。
 - SQLite 迁移是加列式兼容，不是版本化 Migration；
 - 当前没有认证，Web 服务应默认只监听 `127.0.0.1`；
 - Shell Tool 未实现并默认 deny；
+- 联网查询当前只实现 Tavily，不包含浏览器自动化或需要登录的网页操作；
 - README 中部分“建议架构”是早期蓝图，不代表当前代码存在对应文件。
 
 这些边界也正好构成后续迭代路线：真实 Embedding、LLM Memory Extractor、版本化 Migration、鉴权和更成熟的 Skill 资源系统。
@@ -1311,4 +1449,4 @@ Live Provider 测试依赖真实环境变量，未配置时会跳过。
 
 面试时可以这样概括：
 
-> x_claw 是我从零实现的本地优先 Agent Runtime：用统一协议接入 Qwen、OpenAI-compatible 和 Ollama，自行实现带预算的 Agent Loop、JSON Schema Tool Calling 与人工审批、多轮上下文和可解释的混合长期记忆、按需 Skill 注入，以及带父子 Run、流式事件、断线恢复和完整审计日志的 Supervisor/Worker 多 Agent 调度。
+> x_claw 是我从零实现的本地优先 ReAct Agent：用统一协议接入 Qwen、OpenAI-compatible 和 Ollama，以显式调用链实现带预算的模型与 Tool 循环、人工审批、多轮上下文和可解释的混合长期记忆、按需 Skill 注入，以及带父子 Run、流式事件、断线恢复和完整审计日志的 Supervisor/Worker 多 Agent 调度。
