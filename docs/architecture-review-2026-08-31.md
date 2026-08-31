@@ -4,9 +4,9 @@
 > 评审范围：`src/x_claw/`、`tests/`、`README.md`、`docs/`、`pyproject.toml` 和示例配置。
 > 本文只给出分析与建议，没有修改任何业务代码。
 
-> 实施状态（2026-08-31）：阶段 A 第 1 项 `ModelInvoker` 已完成。单 Agent 和
-> Multi-Agent Supervisor 已共用统一的模型调用生命周期；Turn Pipeline + TurnState
-> 与 ToolCallDispatcher 也已完成，本文其余内容仍是后续建议。
+> 实施状态（2026-09-01）：阶段 A 第 1 项 `ModelInvoker` 已完成。单 Agent 和
+> Multi-Agent Supervisor 已共用统一的模型调用生命周期；`Turn Pipeline + TurnState`、
+> `ToolCallDispatcher` 与 `AgentRunState` 均已完成，本文其余内容仍是后续建议。
 
 ## 1. 结论摘要
 
@@ -16,7 +16,7 @@ x_claw 已经不是一个简单的 LLM API 包装器。它具备 Provider 适配
 
 最值得优先处理的五件事是：
 
-1. ~~把 `AgentLoop` 中的模型调用、流式统计和 Tool 调度拆成独立组件。~~（已完成）
+1. ~~把 `AgentLoop` 中的运行状态、模型调用、流式统计和 Tool 调度拆成独立组件。~~（已完成）
 2. ~~把 `_execute_resolved_turn()` 拆成显式的 Turn Pipeline，并让中间状态成为类型化 `TurnState`。~~（已完成）
 3. 移除 `dependencies.py` 的导入时初始化和反向动态导入，消除当前 3 组静态循环依赖。
 4. 用 `MultiAgentExecutor + MultiAgentRequest` 收敛 `execute_multi_run()` 的 20 个参数，并复用统一的模型调用组件。
@@ -37,8 +37,8 @@ x_claw 已经不是一个简单的 LLM API 包装器。它具备 Provider 适配
 
 | 位置 | 当前规模 | 主要问题 |
 |---|---:|---|
-| `core/react.py::AgentLoop` | 约 786 行（实施后） | 已移出模型调用与 Tool 调度生命周期，仍负责循环、降级、上下文和收尾 |
-| `core/react.py::_request_model()` | 246 行（实施后） | fallback 和上下文溢出仍在 Loop，后续可继续下沉策略对象 |
+| `core/react.py::AgentLoop` | 约 772 行（实施后） | 已移出运行状态、模型调用与 Tool 调度生命周期，仍负责循环策略、降级、上下文和收尾 |
+| `core/react.py::_request_model()` | 240 行、4 个参数（实施后） | 已通过 AgentRunState 收敛参数；fallback 和上下文溢出仍在 Loop，后续可继续下沉策略对象 |
 | `application/turn_pipeline.py::TurnPipeline.execute()` | 22 行（实施后） | 只推进 begin、capabilities、context、agent、memory 和终态阶段 |
 | `application/turn.py::execute_turn()` | 30 个参数 | 已是兼容层，但仍扩大公开 API 面积和测试迁移成本 |
 | `application/multi_agent.py::execute_multi_run()` | 265 行、20 个参数 | 稳定依赖、请求数据、Hooks 和执行策略混在一个入口 |
@@ -93,7 +93,7 @@ observability.loggers
 
 证据：
 
-- `AgentLoop.run()` 负责 Turn 状态机、消息追加、Step 循环、Steer 消费、模型请求、Tool 调用和最终结束。
+- `AgentLoop.run()` 负责 Turn 状态机、Step 循环、Steer 消费和最终结束；消息、预算、Step、计时与 fallback 游标已收敛到 `AgentRunState`。
 - `_request_model()` 又负责 Hook、预算、流式统计、Provider 降级、上下文溢出处理、日志记录和错误分类。
 - Tool 调度原本内嵌在 `AgentLoop`，同时负责顺序执行、预算、事件、消息回填和失败转换。
 
@@ -565,7 +565,7 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | `_execute_resolved_turn(executor, request, hooks, options)` | `TurnExecutor` 的多个私有阶段方法 | 参数少但职责仍过多，不能只看签名 |
 | `execute_multi_run(20 params)` | `MultiAgentExecutor.execute(MultiAgentRequest, hooks)` | 稳定依赖进入构造器，请求数据进入 request |
 | `AgentLoop.__init__(15 params)` | `AgentRunner(deps, policy)` | provider/tools/invoker 是依赖；预算、fallback、step 是运行策略 |
-| `_request_model(9 params)` | `ModelInvoker.invoke(ModelInvocation)` | messages、tools、trace、stream、budget 形成一次调用对象 |
+| `_request_model(4 params)` | `AgentRunState + tool schemas + stream handler`（已完成） | messages、observer、budget、step 和计时不再分散传递 |
 | `MultiAgentSupervisor.__init__(12 params)` | `Supervisor(deps)` + `run(SupervisorRequest)` | worker 列表、预算、root id 属于单次运行 |
 | `ModelCallLogger.write(19 params)` | `write(ModelCallRecord)` | 记录对象应可校验、序列化和版本化 |
 | `ConversationService.chat(7 params)` | `chat(ChatCommand, RunHooks)` | history 应由用例自己加载，避免 Router 和 Service 共同拥有 Session 读取职责 |
@@ -583,7 +583,7 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 
 1. ~~提取 `ModelInvoker`，让 AgentLoop 和 Supervisor 共用。~~（已完成）
 2. ~~提取 `ToolCallDispatcher`。~~（已完成，保持顺序执行语义）
-3. 引入 `AgentRunState`，把 Loop 改成清晰状态推进。
+3. ~~引入 `AgentRunState`，把 Loop 改成清晰状态推进。~~（已完成）
 4. ~~把 `_execute_resolved_turn()` 拆成 Turn 阶段方法。~~（已完成）
 5. 保持所有现有测试通过，不同时调整目录。
 
@@ -632,6 +632,7 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 |---|---|---|---|
 | P1 | 提取 ModelInvoker（已完成） | 同时显著缩短 AgentLoop 和 Supervisor | 中 |
 | P1 | 提取 ToolCallDispatcher（已完成） | 集中 Tool 预算、Hook、事件和消息回填 | 中 |
+| P1 | AgentRunState（已完成） | 隔离单次运行的消息、预算、Step 和 fallback 状态 | 中 |
 | P1 | Turn Pipeline + TurnState（已完成） | 让单轮执行过程可读、可测、可扩展 | 中 |
 | P1 | 显式 Container、消除循环依赖 | 测试隔离和依赖方向更可靠 | 中 |
 | P1 | MultiAgentExecutor 参数收敛 | 多 Agent 入口与单 Agent 对称 | 中 |
@@ -644,6 +645,6 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | P2 | 类型化错误与日志事件 | 降低跨层错误和参数膨胀 | 中 |
 | P3 | 删除兼容层、统一文档 | 显著改善新读者体验 | 低 |
 
-当前 `ModelInvoker`、**Turn Pipeline + TurnState** 与 `ToolCallDispatcher` 已完成。
-下一项推荐引入 `AgentRunState`，把 AgentLoop 中分散的 messages、step、provider fallback
-位置和预算状态收敛为明确的状态推进对象，同时保持 ReAct 与流式协议不变。
+当前 `ModelInvoker`、**Turn Pipeline + TurnState**、`ToolCallDispatcher` 与
+`AgentRunState` 已完成。下一项推荐建立显式 Container，移除 `dependencies.py` 的导入时
+初始化和 Application 层反向动态导入，并用架构测试固定依赖方向。

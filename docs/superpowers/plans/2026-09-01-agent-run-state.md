@@ -156,24 +156,24 @@ Commit: `refactor: drive agent loop with run state`
 **Interfaces:**
 - Documents: `AgentRunState` 文件边界、运行状态生命周期和下一项架构工作。
 
-- [ ] **Step 1: 更新架构实施状态与代码导读**
+- [x] **Step 1: 更新架构实施状态与代码导读**
 
 将阶段 A 的 `AgentRunState` 标记为完成，说明 `AgentLoop`、`AgentRunState`、
 `ModelInvoker` 和 `ToolCallDispatcher` 的协作边界；下一项指向显式 Container。
 
-- [ ] **Step 2: 运行完整测试**
+- [x] **Step 2: 运行完整测试**
 
 Run: `PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 /Users/xionglinhu/code/x_claw/.venv/bin/python -m unittest discover -s tests -v`
 
 Expected: 0 failures, 0 errors。
 
-- [ ] **Step 3: 运行编译与差异检查**
+- [x] **Step 3: 运行编译与差异检查**
 
 Run: `PYTHONPYCACHEPREFIX=/tmp/x-claw-agent-state /Users/xionglinhu/code/x_claw/.venv/bin/python -m compileall -q src tests`
 
 Run: `git diff --check`
 
-- [ ] **Step 4: 审阅最终差异并提交文档**
+- [x] **Step 4: 审阅最终差异并提交文档**
 
 Run: `git status --short && git diff main...HEAD --stat`
 

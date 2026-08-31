@@ -125,7 +125,10 @@ x_claw/
 │   ├── core/
 │   │   ├── models.py             # Message、ToolCall、Usage、ModelResponse
 │   │   ├── protocols.py          # LLMProvider 协议
-│   │   ├── react.py              # ReAct Agent Loop
+│   │   ├── react.py              # ReAct Agent Loop 与运行策略
+│   │   ├── agent_state.py        # 单次 Agent 运行的消息、预算、Step 和 fallback 状态
+│   │   ├── model_invoker.py      # 单次模型调用、流式统计与调用日志
+│   │   ├── tool_dispatcher.py    # ToolCall 执行、预算、事件与消息回填
 │   │   ├── context.py            # 历史分轮、裁剪和 Token 估算
 │   │   ├── streaming.py          # 流式/非流式统一入口
 │   │   ├── budget.py             # 时间、请求、工具、Token、费用预算
@@ -380,13 +383,20 @@ TurnExecutor.execute(request, hooks, options)
 8. 把工具结果序列化为 Tool Message；
 9. 带着 Tool Message 进入下一次模型调用。
 
+每次 `run()` 都会通过 `core/agent_state.py::AgentRunState.start()` 创建独立状态。
+`AgentRunState` 只保存该次运行会变化的消息、预算、当前 Step、计时、active provider 和
+fallback 游标；Invoker、Dispatcher、Hook 与 Tool Registry 等稳定依赖仍由 `AgentLoop`
+持有。fallback 只推进本次状态，`AgentLoop.provider` 始终表示 primary provider，因此复用
+同一个 Loop 时不会继承上一次运行的降级模型。
+
 第 7～8 步由 `core/tool_dispatcher.py::ToolCallDispatcher` 负责。它接收一个
 `ToolDispatchRequest`，统一执行 Tool 预算检查、aggregate budget、前后 Hook、
 成功/失败/取消事件以及 Tool Message 回填。当前为保持可预测的副作用顺序，同一批
 ToolCall 仍按模型返回顺序串行执行；以后若增加并发策略，只需要修改 Dispatcher。
 
 其中第 2～4 步由 `core/model_invoker.py::ModelInvoker` 统一实现。`AgentLoop`
-仍负责 Step 推进、Provider fallback 和上下文溢出策略；`ModelInvoker` 只负责“一次模型
+仍负责 Step 推进、Provider fallback 和上下文溢出策略，但通过 `AgentRunState` 读取本次
+运行状态；`ModelInvoker` 只负责“一次模型
 调用”的共同生命周期：请求快照、预算/扩展 Hook、普通或流式调用、首 Token 与分片统计、
 成功/失败/取消日志。多 Agent 的 planning 与 synthesis 也复用同一个组件，因此两条执行链
 使用一致的模型调用日志格式。
