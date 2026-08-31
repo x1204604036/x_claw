@@ -10,6 +10,7 @@ dist/
 build/
 *.egg-info/
 .DS_Store
+.worktrees/
 # workspace 中的运行数据不提交，但 Skill 属于项目源码，需要提交。
 workspace/*
 !workspace/skills/
