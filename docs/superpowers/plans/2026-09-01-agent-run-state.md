@@ -33,7 +33,7 @@
 - Produces: `AgentRunState.append(message: Message) -> None`
 - Produces: `AgentRunState.next_fallback(*, retryable: bool) -> LLMProvider | None`
 
-- [ ] **Step 1: 写状态初始化失败测试**
+- [x] **Step 1: 写状态初始化失败测试**
 
 ```python
 state = AgentRunState.start(
@@ -51,13 +51,13 @@ self.assertEqual(state.fallback_index, 0)
 self.assertEqual(state.budget.limits.max_model_requests, 3)
 ```
 
-- [ ] **Step 2: 运行测试并确认因模块不存在而失败**
+- [x] **Step 2: 运行测试并确认因模块不存在而失败**
 
 Run: `PYTHONPATH=src .venv/bin/python -m unittest tests.test_agent_run_state -v`
 
 Expected: FAIL with `ModuleNotFoundError: x_claw.core.agent_state`。
 
-- [ ] **Step 3: 最小实现状态类型**
+- [x] **Step 3: 最小实现状态类型**
 
 ```python
 @dataclass(slots=True)
@@ -84,11 +84,11 @@ class AgentRunState:
         self.messages.append(message)
 ```
 
-- [ ] **Step 4: 增加 fallback 推进测试与实现**
+- [x] **Step 4: 增加 fallback 推进测试与实现**
 
 测试 retryable 错误按顺序返回 fallback、推进游标；非 retryable 错误和链耗尽返回 `None`。
 
-- [ ] **Step 5: 运行状态测试并提交**
+- [x] **Step 5: 运行状态测试并提交**
 
 Run: `PYTHONPATH=src .venv/bin/python -m unittest tests.test_agent_run_state -v`
 

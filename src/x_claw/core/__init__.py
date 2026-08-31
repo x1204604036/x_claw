@@ -1,3 +1,4 @@
+from .agent_state import AgentRunState
 from .context import ContextSelection, ContextWindow
 from .model_invoker import (
     ModelInvocationFailure,
@@ -14,6 +15,7 @@ from .tool_dispatcher import ToolCallDispatcher, ToolDispatchRequest
 
 __all__ = [
     "AgentLoop",
+    "AgentRunState",
     "ReActAgent",
     "ContextSelection",
     "ContextWindow",
