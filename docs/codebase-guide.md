@@ -380,6 +380,11 @@ TurnExecutor.execute(request, hooks, options)
 8. 把工具结果序列化为 Tool Message；
 9. 带着 Tool Message 进入下一次模型调用。
 
+第 7～8 步由 `core/tool_dispatcher.py::ToolCallDispatcher` 负责。它接收一个
+`ToolDispatchRequest`，统一执行 Tool 预算检查、aggregate budget、前后 Hook、
+成功/失败/取消事件以及 Tool Message 回填。当前为保持可预测的副作用顺序，同一批
+ToolCall 仍按模型返回顺序串行执行；以后若增加并发策略，只需要修改 Dispatcher。
+
 其中第 2～4 步由 `core/model_invoker.py::ModelInvoker` 统一实现。`AgentLoop`
 仍负责 Step 推进、Provider fallback 和上下文溢出策略；`ModelInvoker` 只负责“一次模型
 调用”的共同生命周期：请求快照、预算/扩展 Hook、普通或流式调用、首 Token 与分片统计、

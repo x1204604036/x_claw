@@ -10,6 +10,7 @@ from .model_invoker import (
 )
 from .models import Message, ModelResponse, ToolCall, Usage
 from .react import AgentLoop, ReActAgent
+from .tool_dispatcher import ToolCallDispatcher, ToolDispatchRequest
 
 __all__ = [
     "AgentLoop",
@@ -25,6 +26,8 @@ __all__ = [
     "Message",
     "ModelResponse",
     "ToolCall",
+    "ToolCallDispatcher",
+    "ToolDispatchRequest",
     "Usage",
     "invocation_failure",
 ]

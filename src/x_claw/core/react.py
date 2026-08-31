@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import tempfile
 import time
 from collections.abc import Callable, Sequence
@@ -13,14 +12,12 @@ from .loop_hooks import (
     ModelErrorHookContext,
     ModelRequestHookContext,
     StepHookContext,
-    ToolCallHookContext,
-    ToolResultHookContext,
     TurnEndHookContext,
 )
 from .budget import BudgetExceeded, BudgetLimits, BudgetTracker
 from .context import ContextCompactor
 from .events import AgentEvent, EventType, NullObserver, RuntimeObserver, emit_agent_event
-from .models import Message, ModelResponse, ToolCall
+from .models import Message, ModelResponse
 from .model_invoker import (
     ModelInvocationHooks,
     ModelInvocationRequest,
@@ -30,6 +27,7 @@ from .model_invoker import (
 )
 from .protocols import LLMProvider
 from .streaming import StreamHandler
+from .tool_dispatcher import ToolCallDispatcher, ToolDispatchRequest
 from ..providers.errors import ProviderError, ProviderResponseError
 from ..prompts.agents import ASSISTANT_SYSTEM_PROMPT
 from ..tools.context import ToolContext
@@ -62,6 +60,7 @@ class AgentLoop:
         fallback_providers: Sequence[LLMProvider] = (),
         steer_supplier: Callable[[], Sequence[str]] | None = None,
         model_invoker: ModelInvoker | None = None,
+        tool_dispatcher: ToolCallDispatcher | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps 必须大于 0")
@@ -94,6 +93,13 @@ class AgentLoop:
                 artifact_dir=Path(tempfile.gettempdir()) / "x_claw-artifacts",
                 timeout_seconds=tool_timeout,
             ),
+        )
+        self.tool_dispatcher = tool_dispatcher or ToolCallDispatcher(
+            self.tool_executor,
+            hooks=self.hooks,
+            aggregate_budget=self.aggregate_budget,
+            aggregate_observer=self.aggregate_observer,
+            aggregate_context=self.aggregate_context,
         )
 
     async def run(
@@ -276,15 +282,17 @@ class AgentLoop:
                 )
                 return answer, messages
 
-            await self._execute_tool_calls(
-                assistant_message.tool_calls,
-                messages,
-                observer,
-                budget,
-                step=step,
-                step_started_at=step_started_at,
-                turn_started_at=started_at,
+            tool_messages = await self.tool_dispatcher.dispatch(
+                ToolDispatchRequest(
+                    tool_calls=tuple(assistant_message.tool_calls),
+                    observer=observer,
+                    budget=budget,
+                    step=step,
+                    step_started_at=step_started_at,
+                    turn_started_at=started_at,
+                )
             )
+            messages.extend(tool_messages)
 
         error = StepLimitExceeded(f"Agent 超过最大执行步数: {self.max_steps}")
         await self.hooks.before_turn_end(
@@ -617,202 +625,6 @@ class AgentLoop:
         )
         return previous_model, error.category, snapshot
 
-    async def _execute_tool_calls(
-        self,
-        tool_calls: Sequence[ToolCall],
-        messages: list[Message],
-        observer: RuntimeObserver,
-        budget: BudgetTracker,
-        *,
-        step: int,
-        step_started_at: float,
-        turn_started_at: float,
-    ) -> None:
-        tool_names = ", ".join(call.name for call in tool_calls)
-        observer.emit(
-            "reasoning.summary",
-            {
-                "phase": "tool_selection",
-                "summary": f"模型选择调用工具：{tool_names}。",
-            },
-            step=step,
-        )
-        for call in tool_calls:
-            await self.hooks.before_tool_call(ToolCallHookContext(step, call))
-            try:
-                budget.before_tool()
-                self._aggregate_before_tool()
-            except BudgetExceeded as exc:
-                await self.hooks.before_turn_end(
-                    TurnEndHookContext(status="failed", steps=step, error=exc)
-                )
-                _emit_step_ended(
-                    observer,
-                    step,
-                    step_started_at,
-                    status="failed",
-                    error=type(exc).__name__,
-                )
-                _emit_turn_ended(
-                    observer,
-                    turn_started_at,
-                    status="failed",
-                    steps=step,
-                    error=type(exc).__name__,
-                )
-                observer.emit(
-                    "budget.exceeded",
-                    {
-                        "dimension": exc.dimension,
-                        "limit": exc.limit,
-                        "actual": exc.actual,
-                        **budget.snapshot(),
-                    },
-                    step=step,
-                )
-                raise
-            emit_agent_event(
-                observer,
-                AgentEvent.create(
-                    EventType.TOOL_STARTED,
-                    {
-                        "tool_call_id": call.id,
-                        "name": call.name,
-                        "arguments": call.arguments,
-                    },
-                    step=step,
-                ),
-            )
-            tool_started_at = time.monotonic()
-            try:
-                outcome = await self.tool_executor.execute_outcome(
-                    call,
-                    observer,
-                    step=step,
-                )
-                result = outcome.model_content
-                payload = {"ok": True, "result": result}
-                await self.hooks.after_tool_call(
-                    ToolResultHookContext(
-                        step=step,
-                        tool_call=call,
-                        success=True,
-                        result=result,
-                    )
-                )
-                emit_agent_event(
-                    observer,
-                    AgentEvent.create(
-                        EventType.TOOL_COMPLETED,
-                        {
-                            "tool_call_id": call.id,
-                            "name": call.name,
-                            "result": outcome.display_data,
-                            "model_content": outcome.model_content,
-                            "duration_ms": outcome.duration_ms,
-                        },
-                        step=step,
-                    ),
-                )
-                observer.emit(
-                    "reasoning.summary",
-                    {
-                        "phase": "tool_result",
-                        "summary": (
-                            f"工具 {call.name} 已完成，结果会加入上下文，"
-                            "供模型生成下一步答复。"
-                        ),
-                    },
-                    step=step,
-                )
-            except asyncio.CancelledError:
-                cancelled = asyncio.CancelledError()
-                await self.hooks.after_tool_call(
-                    ToolResultHookContext(
-                        step=step,
-                        tool_call=call,
-                        success=False,
-                        error=cancelled,
-                    )
-                )
-                await self.hooks.before_turn_end(
-                    TurnEndHookContext(
-                        status="cancelled",
-                        steps=step,
-                        error=cancelled,
-                    )
-                )
-                emit_agent_event(
-                    observer,
-                    AgentEvent.create(
-                        EventType.TOOL_CANCELLED,
-                        {
-                            "tool_call_id": call.id,
-                            "name": call.name,
-                            "cancelled_at": "tool_execution",
-                            "duration_ms": _elapsed_ms(tool_started_at),
-                        },
-                        step=step,
-                    ),
-                )
-                _emit_step_ended(
-                    observer,
-                    step,
-                    step_started_at,
-                    status="cancelled",
-                    error="CancelledError",
-                )
-                _emit_turn_ended(
-                    observer,
-                    turn_started_at,
-                    status="cancelled",
-                    steps=step,
-                    error="CancelledError",
-                )
-                raise
-            except Exception as exc:
-                payload = {
-                    "ok": False,
-                    "error": type(exc).__name__,
-                    "message": str(exc),
-                }
-                await self.hooks.after_tool_call(
-                    ToolResultHookContext(
-                        step=step,
-                        tool_call=call,
-                        success=False,
-                        error=exc,
-                    )
-                )
-                emit_agent_event(
-                    observer,
-                    AgentEvent.create(
-                        EventType.TOOL_FAILED,
-                        {
-                            "tool_call_id": call.id,
-                            "name": call.name,
-                            "error": type(exc).__name__,
-                            "message": str(exc),
-                            "duration_ms": _elapsed_ms(tool_started_at),
-                        },
-                        step=step,
-                    ),
-                )
-            tool_message = Message(
-                role="tool",
-                content=json.dumps(payload, ensure_ascii=False, default=str),
-                tool_call_id=call.id,
-                name=call.name,
-            )
-            messages.append(tool_message)
-            observer.record_message(tool_message, step=step)
-        _emit_step_ended(
-            observer,
-            step,
-            step_started_at,
-            status="continued",
-            tool_call_count=len(tool_calls),
-        )
 
     def _aggregate_before_model(self) -> None:
         if self.aggregate_budget is None:
@@ -844,15 +656,6 @@ class AgentLoop:
             raise
         self._emit_aggregate_usage()
 
-    def _aggregate_before_tool(self) -> None:
-        if self.aggregate_budget is None:
-            return
-        try:
-            self.aggregate_budget.before_tool()
-        except BudgetExceeded as exc:
-            self._emit_aggregate_exceeded(exc)
-            raise
-        self._emit_aggregate_usage()
 
     def _emit_aggregate_usage(self) -> None:
         if self.aggregate_observer is not None and self.aggregate_budget is not None:

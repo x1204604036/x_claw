@@ -5,6 +5,7 @@ from x_claw.core.events import NullObserver
 from x_claw.core.models import Message, ModelResponse, ToolCall
 from x_claw.core.model_invoker import ModelInvoker
 from x_claw.core.react import ReActAgent
+from x_claw.core.tool_dispatcher import ToolCallDispatcher
 from x_claw.agents.hooks import AgentLoopHooks
 from x_claw.providers.errors import ProviderRateLimitError, ProviderResponseError
 from x_claw.providers.fake import FakeProvider
@@ -12,6 +13,44 @@ from x_claw.tools import CalculatorTool, ToolRegistry
 
 
 class AgentLoopTest(unittest.IsolatedAsyncioTestCase):
+    async def test_agent_loop_uses_the_injected_tool_dispatcher(self) -> None:
+        class CountingDispatcher(ToolCallDispatcher):
+            def __init__(self, executor) -> None:
+                super().__init__(executor)
+                self.calls = 0
+
+            async def dispatch(self, request):
+                self.calls += 1
+                return await super().dispatch(request)
+
+        provider = FakeProvider(
+            [
+                ModelResponse(
+                    Message(
+                        role="assistant",
+                        tool_calls=[
+                            ToolCall("call-1", "calculator", {"expression": "6 * 7"})
+                        ],
+                    )
+                ),
+                ModelResponse(Message(role="assistant", content="42")),
+            ]
+        )
+        tools = ToolRegistry()
+        tools.register(CalculatorTool())
+        loop = ReActAgent(provider, tools)
+        dispatcher = CountingDispatcher(loop.tool_executor)
+
+        answer, _ = await ReActAgent(
+            provider,
+            tools,
+            tool_executor=loop.tool_executor,
+            tool_dispatcher=dispatcher,
+        ).run("计算")
+
+        self.assertEqual(answer, "42")
+        self.assertEqual(dispatcher.calls, 1)
+
     async def test_agent_loop_uses_the_injected_model_invoker(self) -> None:
         class CountingInvoker(ModelInvoker):
             def __init__(self) -> None:
