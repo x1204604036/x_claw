@@ -71,7 +71,7 @@ class AgentRunState:
 
 - `start(...)`：从 history、system prompt 和 user input 创建独立消息与预算状态；
 - `begin_step(step)`：记录 Step 与开始时间；
-- `next_fallback(error)`：在 retryable 错误下推进本次运行的 fallback；
+- `next_fallback(retryable=...)`：在可重试错误下推进本次运行的 fallback；
 - `append(message)`：把新消息加入本次运行历史。
 
 `AgentLoop` 继续拥有 provider 配置、Tool Registry、Hooks、Compactor、Invoker、Dispatcher
