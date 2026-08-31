@@ -187,6 +187,11 @@ create_container(config_path)
 
 ### 4.4 P1：多 Agent 入口仍有明显参数爆炸和重复实现
 
+> 实施状态（2026-09-01）：参数收敛已完成。稳定依赖进入
+> `MultiAgentDependencies`，请求字段进入 `MultiAgentRequest`，I/O 回调进入
+> `MultiAgentHooks`；`bootstrap.py` 构造唯一的 `MultiAgentExecutor` 并注入
+> `ConversationService`。本节保留为改造前问题和设计依据。
+
 `execute_multi_run()` 的 20 个参数包含四类数据：
 
 - 稳定依赖：config、stores、registry、executor、provider factory。
@@ -641,7 +646,7 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | P1 | AgentRunState（已完成） | 隔离单次运行的消息、预算、Step 和 fallback 状态 | 中 |
 | P1 | Turn Pipeline + TurnState（已完成） | 让单轮执行过程可读、可测、可扩展 | 中 |
 | P1 | 显式 Composition Root、消除反向依赖（已完成） | 测试隔离和依赖方向更可靠 | 中 |
-| P1 | MultiAgentExecutor 参数收敛 | 多 Agent 入口与单 Agent 对称 | 中 |
+| P1 | MultiAgentExecutor 参数收敛（已完成） | 多 Agent 入口与单 Agent 对称 | 中 |
 | P1 | RoutingDecision 分层路由 | 为 Agent/RAG/Web 分流建立稳定边界 | 中 |
 | P1 | Memory 与 RAG 拆分 | 避免未来数据模型和检索逻辑失控 | 中高 |
 | P2 | Context token 预算 | 防止 Skill/Memory 挤占历史上下文 | 中 |
@@ -652,5 +657,5 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | P3 | 删除兼容层、统一文档 | 显著改善新读者体验 | 低 |
 
 当前 `ModelInvoker`、**Turn Pipeline + TurnState**、`ToolCallDispatcher`、
-`AgentRunState` 与显式 Composition Root 已完成。下一项推荐使用
-`MultiAgentExecutor + MultiAgentRequest` 收敛多 Agent 入口参数。
+`AgentRunState`、显式 Composition Root 与 `MultiAgentExecutor + MultiAgentRequest`
+参数收敛已完成。下一项推荐引入 `RoutingDecision` 分层意图路由。

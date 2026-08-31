@@ -11,7 +11,12 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from x_claw.api import create_app
-from x_claw.application import ChatCommand, ConversationService, execute_turn
+from x_claw.application import (
+    ChatCommand,
+    ConversationService,
+    MultiAgentCommand,
+    execute_turn,
+)
 from x_claw.config import AppConfig
 from x_claw.observability import logging_manager_for
 from x_claw.providers.manager import ProviderManager
@@ -338,6 +343,61 @@ class ConversationServiceInjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(executor.hooks.event_listener, event_listener)
         self.assertIs(executor.hooks.approval_handler, approval_handler)
         self.assertEqual(models.selected, ("fake", "model-a", "agent_default"))
+
+    async def test_multi_translates_command_into_request_and_hooks(self) -> None:
+        expected_result = SimpleNamespace(answer="multi ok")
+
+        class CapturingMultiExecutor:
+            async def execute(self, request, *, hooks=None):
+                self.request = request
+                self.hooks = hooks
+                return expected_result
+
+        multi_executor = CapturingMultiExecutor()
+        service = ConversationService(
+            SimpleNamespace(default_agent="assistant"),
+            SimpleNamespace(),
+            SimpleNamespace(),
+            SimpleNamespace(),
+            SimpleNamespace(),
+            SimpleNamespace(),
+            multi_executor=multi_executor,
+        )
+        stream_handler = object()
+        event_listener = object()
+        approval_handler = object()
+
+        result = await service.multi(
+            MultiAgentCommand(
+                message="分析项目",
+                session_id="session-1",
+                supervisor="supervisor",
+                workers=("researcher", "reviewer"),
+                provider="qwen",
+                model="model-a",
+            ),
+            "request-1",
+            stream_handler=stream_handler,
+            event_listener=event_listener,
+            approval_handler=approval_handler,
+            interaction_source="web",
+        )
+
+        self.assertIs(result, expected_result)
+        self.assertEqual(multi_executor.request.message, "分析项目")
+        self.assertEqual(multi_executor.request.session_id, "session-1")
+        self.assertEqual(multi_executor.request.supervisor, "supervisor")
+        self.assertEqual(
+            multi_executor.request.workers,
+            ("researcher", "reviewer"),
+        )
+        self.assertEqual(multi_executor.request.provider, "qwen")
+        self.assertEqual(multi_executor.request.model, "model-a")
+        self.assertEqual(multi_executor.request.request_id, "request-1")
+        self.assertEqual(multi_executor.request.interaction_source, "web")
+        self.assertIs(multi_executor.hooks.stream_handler, stream_handler)
+        self.assertIs(multi_executor.hooks.event_listener, event_listener)
+        self.assertIs(multi_executor.hooks.approval_handler, approval_handler)
 
 
 class DependencyDirectionTest(unittest.TestCase):

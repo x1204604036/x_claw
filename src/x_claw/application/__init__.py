@@ -1,7 +1,12 @@
 """Application use cases independent from HTTP and terminal entry points."""
 
 from .conversation import ChatCommand, ConversationService, MultiAgentCommand
-from .multi_agent import execute_multi_run
+from .multi_agent import (
+    MultiAgentDependencies,
+    MultiAgentExecutor,
+    MultiAgentHooks,
+    MultiAgentRequest,
+)
 from .turn import TurnExecutor, TurnResult, execute_turn
 from .turn_models import (
     BudgetScope,
@@ -27,5 +32,8 @@ __all__ = [
     "RunLineage",
     "BudgetScope",
     "execute_turn",
-    "execute_multi_run",
+    "MultiAgentDependencies",
+    "MultiAgentExecutor",
+    "MultiAgentHooks",
+    "MultiAgentRequest",
 ]

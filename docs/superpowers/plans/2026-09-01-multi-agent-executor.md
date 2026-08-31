@@ -20,19 +20,19 @@
 
 ### Task 1: Typed request and ConversationService contract
 
-- [ ] Add a failing test that injects a capturing executor and asserts the translated `MultiAgentRequest` and `MultiAgentHooks`.
-- [ ] Introduce the three dataclasses and change ConversationService to call `executor.execute()`.
-- [ ] Run focused conversation tests.
+- [x] Add a failing test that injects a capturing executor and asserts the translated `MultiAgentRequest` and `MultiAgentHooks`.
+- [x] Introduce the three dataclasses and change ConversationService to call `executor.execute()`.
+- [x] Run focused conversation tests.
 
 ### Task 2: Move orchestration into MultiAgentExecutor
 
-- [ ] Convert the long function into `MultiAgentExecutor.execute(request, hooks=None)` using injected dependencies.
-- [ ] Replace provider factory calls with `ProviderManager.get()` and worker calls with injected `TurnExecutor`.
-- [ ] Build and expose the executor from `bootstrap.py`; remove `execute_multi_run()` compatibility exports.
-- [ ] Run Supervisor, multi-Agent end-to-end and Web API tests.
+- [x] Convert the long function into `MultiAgentExecutor.execute(request, hooks=None)` using injected dependencies.
+- [x] Replace provider factory calls with `ProviderManager.get()` and worker calls with injected `TurnExecutor`.
+- [x] Build and expose the executor from `bootstrap.py`; remove `execute_multi_run()` compatibility exports.
+- [x] Run Supervisor, multi-Agent end-to-end and Web API tests.
 
 ### Task 3: Documentation and verification
 
-- [ ] Update the code guide and architecture implementation status.
-- [ ] Run the full tests, `compileall`, `git diff --check` and status checks.
+- [x] Update the code guide and architecture implementation status.
+- [x] Run the full tests, `compileall`, `git diff --check` and status checks.
 - [ ] Commit, merge to main and continue to RoutingDecision.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from dataclasses import replace
 
 from ..agents import AgentRegistry, AgentTaskResult, MultiAgentSupervisor
@@ -10,64 +11,94 @@ from ..config import AppConfig
 from ..core.budget import BudgetExceeded, BudgetLimits, BudgetTracker
 from ..core.models import Message
 from ..observability import RunRecorder
-from ..storage import AgentTaskStore, MemoryStore, RunStore, SessionStore, SummaryStore
-from ..tools import ApprovalHandler, build_tool_registry
+from ..providers import ProviderManager
+from ..storage import AgentTaskStore, RunStore, SessionStore
+from ..tools import ApprovalHandler
 from .turn import TurnExecutor, TurnResult
 from .turn_models import BudgetScope, RunLineage, TurnHooks, TurnOptions, TurnRequest
 
-async def execute_multi_run(
-    config: AppConfig,
-    sessions: SessionStore,
-    runs: RunStore,
-    memories: MemoryStore,
-    summaries: SummaryStore,
-    task_store: AgentTaskStore,
-    agent_registry: AgentRegistry,
-    message: str,
-    session_id: str | None,
-    supervisor_name: str,
-    worker_names: list[str] | None,
-    provider_factory=None,
-    *,
-    turn_executor: TurnExecutor | None = None,
-    supervisor_provider: str | None = None,
-    supervisor_model: str | None = None,
-    interaction_source: str = "cli",
-    request_id: str | None = None,
-    stream_handler=None,
-    event_listener=None,
-    web_approval_handler: ApprovalHandler | None = None,
+
+@dataclass(frozen=True, slots=True)
+class MultiAgentDependencies:
+    config: AppConfig
+    sessions: SessionStore
+    runs: RunStore
+    tasks: AgentTaskStore
+    agents: AgentRegistry
+    models: ProviderManager
+    turns: TurnExecutor
+
+
+@dataclass(frozen=True, slots=True)
+class MultiAgentRequest:
+    message: str
+    session_id: str | None
+    supervisor: str
+    workers: tuple[str, ...] | None = None
+    provider: str | None = None
+    model: str | None = None
+    interaction_source: str = "application"
+    request_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MultiAgentHooks:
+    stream_handler: object | None = None
+    event_listener: object | None = None
+    approval_handler: ApprovalHandler | None = None
+
+
+class MultiAgentExecutor:
+    """Execute one multi-Agent request with dependencies fixed at construction."""
+
+    def __init__(self, dependencies: MultiAgentDependencies) -> None:
+        self.dependencies = dependencies
+
+    async def execute(
+        self,
+        request: MultiAgentRequest,
+        *,
+        hooks: MultiAgentHooks | None = None,
+    ) -> TurnResult:
+        return await _execute_multi_run(
+            self.dependencies,
+            request,
+            hooks or MultiAgentHooks(),
+        )
+
+
+async def _execute_multi_run(
+    dependencies: MultiAgentDependencies,
+    request: MultiAgentRequest,
+    hooks: MultiAgentHooks,
 ) -> TurnResult:
-    turn_executor = turn_executor or TurnExecutor(
-        config,
-        sessions,
-        runs,
-        memories,
-        summaries,
-        build_tool_registry(config),
-    )
-    if provider_factory is None:
-        raise ValueError("execute_multi_run 需要显式 provider_factory")
-    supervisor_spec = agent_registry.get(supervisor_name)
-    workers = worker_names or [
+    config = dependencies.config
+    sessions = dependencies.sessions
+    runs = dependencies.runs
+    task_store = dependencies.tasks
+    agent_registry = dependencies.agents
+    turn_executor = dependencies.turns
+    message = request.message
+
+    supervisor_spec = agent_registry.get(request.supervisor)
+    workers = list(request.workers) if request.workers else [
         name
         for name in agent_registry.worker_names()
-        if name not in {config.default_agent, supervisor_name}
+        if name not in {config.default_agent, request.supervisor}
     ]
     if not workers:
         raise SystemExit("没有可用 Worker，请在 config.toml 中定义或传入 --worker")
     for name in workers:
         agent_registry.get(name)
 
-    session_id = sessions.ensure(session_id, title=f"multi: {message[:72]}")
-    provider = provider_factory(
-        config,
-        supervisor_provider or supervisor_spec.provider,
+    session_id = sessions.ensure(request.session_id, title=f"multi: {message[:72]}")
+    provider = dependencies.models.get(
+        request.provider or supervisor_spec.provider,
         model=(
-            supervisor_model
+            request.model
             or (
                 supervisor_spec.model
-                if supervisor_provider in {None, supervisor_spec.provider}
+                if request.provider in {None, supervisor_spec.provider}
                 else None
             )
         ),
@@ -77,7 +108,7 @@ async def execute_multi_run(
         provider.name,
         provider.model,
         agent_name=supervisor_spec.name,
-        request_id=request_id,
+        request_id=request.request_id,
     )
     recorder = RunRecorder(
         session_id,
@@ -85,12 +116,12 @@ async def execute_multi_run(
         sessions,
         runs,
         config.workspace / "logs",
-        request_id=request_id,
+        request_id=request.request_id,
         provider=provider.name,
         model=provider.model,
-        source=interaction_source,
+        source=request.interaction_source,
         agent_name=supervisor_spec.name,
-        event_listener=event_listener,
+        event_listener=hooks.event_listener,
     )
     recorder.emit(
         "run.started",
@@ -100,7 +131,7 @@ async def execute_multi_run(
             "agent": supervisor_spec.name,
             "root_run_id": root_run_id,
             "mode": "multi_agent",
-            "request_id": request_id,
+            "request_id": request.request_id,
         },
     )
     recorder.emit(
@@ -115,8 +146,7 @@ async def execute_multi_run(
         aggregate_budget: BudgetTracker,
     ) -> AgentTaskResult:
         worker_spec = agent_registry.get(task.assigned_agent)
-        worker_provider = provider_factory(
-            config,
+        worker_provider = dependencies.models.get(
             worker_spec.provider,
             model=worker_spec.model,
         )
@@ -141,7 +171,7 @@ async def execute_multi_run(
         turn = await turn_executor.execute(
             TurnRequest(
                 session_id=worker_session,
-                request_id=request_id,
+                request_id=request.request_id,
                 query=task.objective,
                 history=None,
                 agent_spec=worker_spec,
@@ -149,8 +179,8 @@ async def execute_multi_run(
                 interaction_source="multi_agent_worker",
             ),
             hooks=TurnHooks(
-                event_listener=event_listener,
-                approval_handler=web_approval_handler,
+                event_listener=hooks.event_listener,
+                approval_handler=hooks.approval_handler,
             ),
             options=TurnOptions(
                 lineage=RunLineage(
@@ -190,7 +220,7 @@ async def execute_multi_run(
         max_tasks=config.max_worker_tasks,
         max_concurrency=config.max_worker_concurrency,
         worker_timeout_seconds=config.worker_timeout_seconds,
-        stream_handler=stream_handler,
+        stream_handler=hooks.stream_handler,
         budget_limits=BudgetLimits(
             max_duration_seconds=config.run_timeout_seconds,
             max_model_requests=config.max_model_requests_per_run,

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .intent import Intent
+from .multi_agent import MultiAgentHooks, MultiAgentRequest
 from .turn import TurnExecutor
 from .turn_models import TurnHooks, TurnRequest
 
@@ -38,7 +39,7 @@ class ConversationService:
         inbox,
         turn_executor: TurnExecutor,
         *,
-        multi_runner=None,
+        multi_executor=None,
     ) -> None:
         self.config = config
         self.agents = agents
@@ -46,7 +47,7 @@ class ConversationService:
         self.models = models
         self.inbox = inbox
         self.turn_executor = turn_executor
-        self.multi_runner = multi_runner
+        self.multi_executor = multi_executor
 
     async def chat(
         self,
@@ -123,20 +124,24 @@ class ConversationService:
         approval_handler=None,
         interaction_source: str = "application",
     ):
-        if self.multi_runner is None:
+        if self.multi_executor is None:
             raise RuntimeError("ConversationService 未配置多 Agent 执行器")
-        return await self.multi_runner(
-            command.message,
-            command.session_id,
-            command.supervisor,
-            list(command.workers) if command.workers else None,
-            supervisor_provider=command.provider,
-            supervisor_model=command.model,
-            interaction_source=interaction_source,
-            request_id=request_id,
-            stream_handler=stream_handler,
-            event_listener=event_listener,
-            web_approval_handler=approval_handler,
+        return await self.multi_executor.execute(
+            MultiAgentRequest(
+                message=command.message,
+                session_id=command.session_id,
+                supervisor=command.supervisor,
+                workers=command.workers,
+                provider=command.provider,
+                model=command.model,
+                interaction_source=interaction_source,
+                request_id=request_id,
+            ),
+            hooks=MultiAgentHooks(
+                stream_handler=stream_handler,
+                event_listener=event_listener,
+                approval_handler=approval_handler,
+            ),
         )
 
     run_chat = chat

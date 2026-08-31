@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 from .agents import AgentRegistry
@@ -11,7 +10,7 @@ from .application.context import MemoryContextLoader
 from .application.conversation import ConversationService
 from .application.inbox import AgentInbox
 from .application.intent import IntentService
-from .application.multi_agent import execute_multi_run
+from .application.multi_agent import MultiAgentDependencies, MultiAgentExecutor
 from .application.request_tasks import RequestTaskService
 from .application.turn import TurnExecutor
 from .config import AppConfig
@@ -50,6 +49,7 @@ class ApplicationServices:
     request_tasks: RequestTaskService
     inbox: AgentInbox
     turn_executor: TurnExecutor
+    multi_agent_executor: MultiAgentExecutor
     conversations: ConversationService
 
 
@@ -88,20 +88,16 @@ def build_application(
         summaries,
         tools,
     )
-    multi_runner = partial(
-        execute_multi_run,
-        config,
-        sessions,
-        runs,
-        memories,
-        summaries,
-        agent_tasks,
-        agents,
-        provider_factory=lambda _config, name=None, model=None: models.get(
-            name,
-            model=model,
-        ),
-        turn_executor=turn_executor,
+    multi_agent_executor = MultiAgentExecutor(
+        MultiAgentDependencies(
+            config=config,
+            sessions=sessions,
+            runs=runs,
+            tasks=agent_tasks,
+            agents=agents,
+            models=models,
+            turns=turn_executor,
+        )
     )
     conversations = ConversationService(
         config,
@@ -110,7 +106,7 @@ def build_application(
         models,
         inbox,
         turn_executor,
-        multi_runner=multi_runner,
+        multi_executor=multi_agent_executor,
     )
     return ApplicationServices(
         config=config,
@@ -129,5 +125,6 @@ def build_application(
         request_tasks=request_tasks,
         inbox=inbox,
         turn_executor=turn_executor,
+        multi_agent_executor=multi_agent_executor,
         conversations=conversations,
     )

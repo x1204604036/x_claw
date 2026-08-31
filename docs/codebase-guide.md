@@ -235,6 +235,12 @@ Web 组装入口在 `webapp/app.py`，`api.py` 只保留启动兼容。`bootstra
 ProviderManager、ConversationService 和请求任务服务，并返回不可变的
 `ApplicationServices`。导入模块不会读取配置或连接数据库。
 
+多 Agent 入口采用同一依赖方向：`bootstrap.py` 构造一个
+`MultiAgentExecutor(MultiAgentDependencies(...))`，`ConversationService.multi()` 只把入口参数
+翻译成不可变的 `MultiAgentRequest`，把流式、事件和审批回调翻译成 `MultiAgentHooks`，再调用
+`MultiAgentExecutor.execute()`。这样配置、Store、Agent Registry、ProviderManager 和
+`TurnExecutor` 不再随每次请求重复传递。
+
 一次请求中的可变数据仍然是显式局部变量，例如 `request_id`、`session_id`、`history`、
 `provider_name`、`model_name` 和 `result`，不会写回全局服务。当前实现面向单进程、单配置的
 Web 服务；Provider 降级只改变当前对话轮次选中的 Provider，不修改全局默认模型。
