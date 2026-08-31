@@ -20,4 +20,4 @@ from the intent classifier.
 
 - [x] Update code guide and architecture implementation status.
 - [x] Run focused tests, full tests, compileall and diff checks.
-- [ ] Commit and merge to main.
+- [x] Commit and merge to main.
