@@ -125,4 +125,3 @@ Errors use 400 for invalid input and 404 for missing documents.
 - LLM query rewriting or answer generation inside RAG.
 - Automatic RAG injection on every turn.
 - Migrating or sharing Memory records with the knowledge base.
-
