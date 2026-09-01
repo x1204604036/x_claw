@@ -126,4 +126,4 @@ its existing store, lifecycle and prompt injection with no shared tables or code
 - [x] Document Memory/RAG responsibilities, schemas, data flow, Tool and API use.
 - [x] Run retrieval, Memory, Tool, API and architecture test groups.
 - [x] Run the full suite, `compileall`, `git diff --check` and status checks.
-- [ ] Commit, merge to main, run post-merge full verification and clean the worktree.
+- [x] Commit, merge to main, run post-merge full verification and clean the worktree.
