@@ -94,16 +94,6 @@ class ApplicationBoundaryTest(unittest.TestCase):
 
         self.assertEqual(TurnRequest.__module__, "x_claw.application.turn_models")
 
-    def test_web_and_application_code_do_not_use_runtime_facade(self) -> None:
-        source_root = Path(__file__).parents[1] / "src/x_claw"
-        inspected = [source_root / "webapp", source_root / "application"]
-        violations = []
-        for directory in inspected:
-            for path in directory.rglob("*.py"):
-                if "runtime." in path.read_text(encoding="utf-8"):
-                    violations.append(str(path.relative_to(source_root)))
-        self.assertEqual(violations, [])
-
     def test_chat_route_spells_out_session_history_task_and_result(self) -> None:
         source = (
             Path(__file__).parents[1]

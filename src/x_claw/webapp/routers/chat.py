@@ -8,7 +8,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ...application import ChatCommand, MultiAgentCommand
+from ...application.runtime import conversations, inbox, request_tasks
 from ...observability import system_logger
+from ...runtime.config import config
+from ...storage.runtime import approvals, runs, sessions
 from ..schemas import CancelRequest, ChatRequest, MultiRunRequest
 from ..utils.streaming import (
     relay_stream,
@@ -19,16 +22,7 @@ from ..utils.streaming import (
 )
 
 
-def build_chat_router(
-    *,
-    config,
-    conversations,
-    request_tasks,
-    sessions,
-    inbox,
-    approvals,
-    runs,
-) -> APIRouter:
+def build_chat_router() -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["chat"])
 
     @router.post("/chat")
