@@ -84,4 +84,6 @@ def reset() -> None:
         _domains.clear()
         _resolving.clear()
         _settings = RuntimeSettings(None, create_provider)
+        from .proxy import reset_all_proxies
 
+        reset_all_proxies()
