@@ -1,12 +1,15 @@
 """Lazy application configuration."""
 
 from ..config import AppConfig
+from ..observability import configure_logging
 from .lifecycle import RuntimeSettings, resolve_domain
 from .proxy import LazyProxy
 
 
 def _build(settings: RuntimeSettings) -> AppConfig:
-    return AppConfig.load(settings.config_path)
+    config = AppConfig.load(settings.config_path)
+    configure_logging(config.workspace / "logs")
+    return config
 
 
 def get_config() -> AppConfig:

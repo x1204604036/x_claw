@@ -466,6 +466,11 @@ class DependencyDirectionTest(unittest.TestCase):
 
 
 class RequestTaskServiceTest(unittest.IsolatedAsyncioTestCase):
+    def tearDown(self) -> None:
+        from x_claw.runtime import reset
+
+        reset()
+
     async def test_tracks_and_cancels_named_request_task(self) -> None:
         from x_claw.application.request_tasks import RequestTaskService
 
@@ -651,6 +656,11 @@ class GlobalLoggerTest(unittest.TestCase):
 
 
 class RequestMiddlewareTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        from x_claw.runtime import reset
+
+        reset()
+
     def test_request_id_is_reused_and_logged_with_code_location(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

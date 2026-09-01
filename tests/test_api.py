@@ -9,8 +9,11 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from x_claw.api import _relay_stream, _stream_channel, create_app
+from x_claw.application.runtime import inbox, request_tasks
 from x_claw.core.models import Message, ModelResponse, ToolCall, Usage
 from x_claw.providers.fake import FakeProvider
+from x_claw.runtime import reset
+from x_claw.storage.runtime import runs
 
 
 def write_config(root: Path, *, multi: bool = False) -> Path:
@@ -50,6 +53,9 @@ model = "assistant-test"
 
 
 class WebApiTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        reset()
+
     def test_knowledge_document_index_search_and_delete(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -101,11 +107,11 @@ class WebApiTest(unittest.TestCase):
             self.assertEqual(followup.status_code, 202)
             self.assertEqual(steer.status_code, 202)
             self.assertEqual(
-                app.state.services.inbox.consume_followups(session_id),
+                inbox.consume_followups(session_id),
                 ("下一轮处理",),
             )
             self.assertEqual(
-                app.state.services.inbox.consume_steers(session_id),
+                inbox.consume_steers(session_id),
                 ("当前任务改为简短回答",),
             )
 
@@ -186,7 +192,7 @@ models = ["local-test-model"]
 
             self.assertEqual(response.status_code, 200)
             self.assertEqual(selected, [("ollama", "local-test-model")])
-            run = app.state.services.runs.get(response.json()["run_id"])
+            run = runs.get(response.json()["run_id"])
             self.assertEqual(run["provider"], "ollama")
             self.assertEqual(run["model"], "local-test-model")
 
@@ -250,7 +256,7 @@ model = "model-a"
                 self.assertEqual(first.json()["session_id"], second.json()["session_id"])
                 self.assertEqual(selected, [("qwen", "model-a"), ("qwen", "model-b")])
                 self.assertEqual(
-                    {row["model"] for row in app.state.services.runs.list()},
+                    {row["model"] for row in runs.list()},
                     {"model-a", "model-b"},
                 )
 
@@ -688,7 +694,7 @@ model = "model-a"
                 thread.start()
                 request_id = None
                 for _ in range(100):
-                    active = list(app.state.services.request_tasks.tasks)
+                    active = list(request_tasks.tasks)
                     if active:
                         request_id = active[0]
                         break

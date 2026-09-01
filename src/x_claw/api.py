@@ -13,7 +13,10 @@ __all__ = ["create_app", "run", "_relay_stream", "_stream_channel"]
 
 async def _relay_stream(request, _services, request_id, task, channel, *, detach=None):
     """Compatibility adapter for the former infrastructure-parameter signature."""
-    runs = getattr(_services, "runs", None) if _services is not None else None
+    if _services is not None:
+        runs = getattr(_services, "runs", None)
+    else:
+        from .storage.runtime import runs
     async for event in relay_stream(
         request,
         request_id,
