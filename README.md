@@ -357,6 +357,23 @@ score = 0.55 * semantic_similarity
       + 0.10 * recency
 ```
 
+### 8.1 独立 RAG 知识库
+
+Memory 只保存用户身份、偏好、习惯和经过确认的事实；RAG 使用独立的
+`knowledge_documents`、`knowledge_chunks` 和 `knowledge_queries` 表保存项目文档。
+两者不共用 Store、写入触发或排序规则。
+
+```bash
+curl -X POST http://127.0.0.1:8000/v1/knowledge/documents \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"项目手册","source_uri":"manual://project","content":"项目文档正文"}'
+
+curl 'http://127.0.0.1:8000/v1/knowledge/search?q=项目架构'
+```
+
+Agent 在需要本地知识时调用 `knowledge_search`，结果包含 `[K1]` 格式引用、
+文档标题、`source_uri`、片段与混合检索分数。
+
 ## 9. Skill 系统
 
 Skill 不是 Tool。Tool 提供能力，Skill 提供完成某类任务的步骤、约束、示例和所需工具。一项 Skill 可以组合多个 Tool，但自身默认不执行代码。

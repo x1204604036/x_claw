@@ -175,7 +175,8 @@ x_claw/
 │   │   ├── loader.py             # Front Matter 解析和安全校验
 │   │   ├── registry.py           # 多目录发现、去重、延迟加载
 │   │   └── selector.py           # Query 规则匹配
-│   ├── memory/
+│   ├── memory/                    # 用户长期记忆
+│   ├── retrieval/                 # 独立 RAG 索引、检索和引用
 │   │   ├── extractor.py          # 用户自述候选提取
 │   │   └── summary.py            # extractive-v1 Session 摘要
 │   ├── storage/
@@ -764,7 +765,27 @@ skill.injected
 
 这些事件可以回答“扫描了什么、为什么没选中、加载了哪个版本和 Hash”。
 
-## 9. Memory 生命周期
+## 9. Memory 与 RAG 的边界
+
+Memory 面向“用户是谁、偏好什么”，成功回答后从用户输入提取候选，
+经人工审批后进入 `memories`，检索时考虑重要性和时间衰减。
+
+RAG 面向“项目文档说了什么”，只能通过 Knowledge API 显式索引。
+`KnowledgeIndexer` 负责分块和 embedding，`KnowledgeRetriever` 负责关键词+向量混合召回、
+重排和字符预算打包，最后由 `knowledge_search` Tool 返回 `Citation`。
+
+```text
+POST /v1/knowledge/documents
+  -> KnowledgeIndexer -> TextSplitter -> FeatureHashEmbedder
+  -> KnowledgeRepository -> knowledge_documents + knowledge_chunks
+
+Agent -> knowledge_search -> KnowledgeRetriever
+  -> hybrid score -> rerank -> context pack -> [K1] Citation
+```
+
+RAG 不 import `memory` 或 `storage.memories`，也不读写任何 Memory 表。
+
+### 9.1 Memory 生命周期
 
 Memory 分为三类：
 

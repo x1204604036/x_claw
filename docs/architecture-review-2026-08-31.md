@@ -256,6 +256,11 @@ RoutingDecision(intent, agents, confidence, reason, strategy)
 
 ### 4.6 P1：当前 Memory 不是完整 RAG，应拆成两个边界
 
+> 实施状态（2026-09-01）：Memory/RAG 子系统边界已拆分。新增独立
+> `retrieval` 包、Document/Chunk/Citation 模型、三张知识表、索引、混合检索、
+> 重排、上下文打包、Knowledge API 和 `knowledge_search` Tool。文档 Loader、
+> 外部向量库与离线 RAG 评测集仍是后续增强项。
+
 当前 Memory 的目标是保存用户身份、偏好、习惯和事实，并在后续对话中召回。它有关键词、特征哈希向量、重要性和时间衰减混合打分，这是一个合理的个人长期记忆 MVP。
 
 但完整知识库 RAG 还需要：
@@ -653,7 +658,7 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 | P1 | 显式 Composition Root、消除反向依赖（已完成） | 测试隔离和依赖方向更可靠 | 中 |
 | P1 | MultiAgentExecutor 参数收敛（已完成） | 多 Agent 入口与单 Agent 对称 | 中 |
 | P1 | RoutingDecision 分层路由（已完成） | 为 Agent/RAG/Web 分流建立稳定边界 | 中 |
-| P1 | Memory 与 RAG 拆分 | 避免未来数据模型和检索逻辑失控 | 中高 |
+| P1 | Memory 与 RAG 拆分（已完成） | 避免未来数据模型和检索逻辑失控 | 中高 |
 | P2 | Context token 预算 | 防止 Skill/Memory 挤占历史上下文 | 中 |
 | P2 | Skill Registry 生命周期 | 降低每轮扫描和职责耦合 | 低 |
 | P2 | Application Query Services | 减少 Router 直接访问 Store | 中 |
@@ -663,4 +668,5 @@ runtime/domain 不反向依赖 interfaces、bootstrap 或具体数据库
 
 当前 `ModelInvoker`、**Turn Pipeline + TurnState**、`ToolCallDispatcher`、
 `AgentRunState`、显式 Composition Root、`MultiAgentExecutor + MultiAgentRequest`
-参数收敛与 `RoutingDecision` 分层路由已完成。下一项推荐拆分 Memory 与 RAG 边界。
+参数收敛、`RoutingDecision` 分层路由与 Memory/RAG 边界拆分已完成。
+下一项推荐引入统一 Context token 预算。

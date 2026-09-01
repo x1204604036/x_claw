@@ -10,7 +10,12 @@ from fastapi.responses import HTMLResponse
 from ..bootstrap import ApplicationServices, build_application
 from ..providers import create_provider
 from .middleware import RequestLoggingMiddleware
-from .routers import build_catalog_router, build_chat_router, build_records_router
+from .routers import (
+    build_catalog_router,
+    build_chat_router,
+    build_knowledge_router,
+    build_records_router,
+)
 
 
 def create_app(
@@ -56,6 +61,13 @@ def create_app(
             runs=services.runs,
             sessions=services.sessions,
             inbox=services.inbox,
+        )
+    )
+    app.include_router(
+        build_knowledge_router(
+            repository=services.knowledge_repository,
+            indexer=services.knowledge_indexer,
+            retriever=services.knowledge_retriever,
         )
     )
     app.include_router(

@@ -34,11 +34,11 @@ its existing store, lifecycle and prompt injection with no shared tables or code
 **Produces:** `RetrievalConfig`, `KnowledgeDocument`, `KnowledgeChunk`, `Citation`,
 `RetrievalResult`, `FeatureHashEmbedder`, `TextSplitter`.
 
-- [ ] Write failing tests for config validation, deterministic embeddings and
+- [x] Write failing tests for config validation, deterministic embeddings and
   overlapping chunks.
-- [ ] Run focused tests and verify expected failures.
-- [ ] Implement the minimal contracts and algorithms.
-- [ ] Run focused tests and verify GREEN.
+- [x] Run focused tests and verify expected failures.
+- [x] Implement the minimal contracts and algorithms.
+- [x] Run focused tests and verify GREEN.
 
 ### Task 2: Independent persistence and indexing
 
@@ -52,11 +52,11 @@ its existing store, lifecycle and prompt injection with no shared tables or code
 
 **Produces:** `KnowledgeRepository` and `KnowledgeIndexer.index_text()`.
 
-- [ ] Write failing tests for independent tables, indexing, source replacement,
+- [x] Write failing tests for independent tables, indexing, source replacement,
   idempotent content and deletion.
-- [ ] Run tests and verify failures are caused by missing persistence behavior.
-- [ ] Add knowledge tables and implement repository/indexer transactions.
-- [ ] Run focused retrieval and Memory migration tests.
+- [x] Run tests and verify failures are caused by missing persistence behavior.
+- [x] Add knowledge tables and implement repository/indexer transactions.
+- [x] Run focused retrieval and Memory migration tests.
 
 ### Task 3: Hybrid retrieval, reranking and context packing
 
@@ -70,11 +70,11 @@ its existing store, lifecycle and prompt injection with no shared tables or code
 
 **Produces:** `KnowledgeRetriever.search(query, limit=None) -> RetrievalResult`.
 
-- [ ] Write failing ranking, citation provenance, document-diversity and context
+- [x] Write failing ranking, citation provenance, document-diversity and context
   budget tests.
-- [ ] Verify RED.
-- [ ] Implement keyword/vector candidate ranking, reranking and packing.
-- [ ] Verify focused tests are GREEN.
+- [x] Verify RED.
+- [x] Implement keyword/vector candidate ranking, reranking and packing.
+- [x] Verify focused tests are GREEN.
 
 ### Task 4: Agent Tool and explicit composition
 
@@ -92,11 +92,11 @@ its existing store, lifecycle and prompt injection with no shared tables or code
 **Produces:** registered `KnowledgeSearchTool` and explicit RAG services in
 `ApplicationServices`.
 
-- [ ] Write failing tests for Tool schema, citation output, registry availability
+- [x] Write failing tests for Tool schema, citation output, registry availability
   and built-in Agent allowlists.
-- [ ] Verify RED.
-- [ ] Implement Tool registration and Composition Root injection.
-- [ ] Run Tool, config, bootstrap and Agent isolation tests.
+- [x] Verify RED.
+- [x] Implement Tool registration and Composition Root injection.
+- [x] Run Tool, config, bootstrap and Agent isolation tests.
 
 ### Task 5: Knowledge HTTP API
 
@@ -111,9 +111,9 @@ its existing store, lifecycle and prompt injection with no shared tables or code
 
 **Produces:** document index/list/delete and search endpoints.
 
-- [ ] Write an API lifecycle test and verify RED.
-- [ ] Implement request schema and knowledge router.
-- [ ] Verify API and architecture tests are GREEN.
+- [x] Write an API lifecycle test and verify RED.
+- [x] Implement request schema and knowledge router.
+- [x] Verify API and architecture tests are GREEN.
 
 ### Task 6: Documentation and final verification
 
@@ -123,8 +123,7 @@ its existing store, lifecycle and prompt injection with no shared tables or code
 - Modify: `docs/architecture-review-2026-08-31.md`
 - Modify: this plan
 
-- [ ] Document Memory/RAG responsibilities, schemas, data flow, Tool and API use.
-- [ ] Run retrieval, Memory, Tool, API and architecture test groups.
-- [ ] Run the full suite, `compileall`, `git diff --check` and status checks.
+- [x] Document Memory/RAG responsibilities, schemas, data flow, Tool and API use.
+- [x] Run retrieval, Memory, Tool, API and architecture test groups.
+- [x] Run the full suite, `compileall`, `git diff --check` and status checks.
 - [ ] Commit, merge to main, run post-merge full verification and clean the worktree.
-

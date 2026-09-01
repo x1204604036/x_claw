@@ -50,6 +50,38 @@ model = "assistant-test"
 
 
 class WebApiTest(unittest.TestCase):
+    def test_knowledge_document_index_search_and_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = create_app(write_config(root))
+
+            with TestClient(app) as client:
+                indexed = client.post(
+                    "/v1/knowledge/documents",
+                    json={
+                        "title": "x_claw 架构",
+                        "source_uri": "manual://x-claw-architecture",
+                        "content": "x_claw 使用显式 Composition Root 组装依赖。" * 8,
+                        "metadata": {"team": "platform"},
+                    },
+                )
+                documents = client.get("/v1/knowledge/documents")
+                searched = client.get(
+                    "/v1/knowledge/search",
+                    params={"q": "Composition Root 依赖组装"},
+                )
+                document_id = indexed.json()["document"]["id"]
+                deleted = client.delete(f"/v1/knowledge/documents/{document_id}")
+                empty = client.get("/v1/knowledge/documents")
+
+            self.assertEqual(indexed.status_code, 201)
+            self.assertGreater(indexed.json()["chunk_count"], 0)
+            self.assertEqual(len(documents.json()["documents"]), 1)
+            self.assertEqual(searched.status_code, 200)
+            self.assertEqual(searched.json()["citations"][0]["source_uri"], "manual://x-claw-architecture")
+            self.assertEqual(deleted.status_code, 200)
+            self.assertEqual(empty.json()["documents"], [])
+
     def test_agent_inbox_accepts_followup_and_steer_for_existing_session(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

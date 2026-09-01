@@ -90,6 +90,35 @@ class WebConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class RetrievalConfig:
+    enabled: bool = True
+    chunk_size: int = 800
+    chunk_overlap: int = 120
+    top_k: int = 5
+    max_context_chars: int = 6000
+    embedding_dimensions: int = 256
+    keyword_weight: float = 0.5
+    vector_weight: float = 0.5
+    min_score: float = 0.12
+
+    def __post_init__(self) -> None:
+        if self.chunk_size < 20:
+            raise ValueError("retrieval.chunk_size 不能小于 20")
+        if self.chunk_overlap < 0 or self.chunk_overlap >= self.chunk_size:
+            raise ValueError("retrieval.chunk_overlap 必须小于 chunk_size")
+        if self.top_k < 1 or self.max_context_chars < 100:
+            raise ValueError("retrieval top_k 和 max_context_chars 过小")
+        if self.embedding_dimensions < 32:
+            raise ValueError("retrieval.embedding_dimensions 不能小于 32")
+        if min(self.keyword_weight, self.vector_weight) < 0 or (
+            self.keyword_weight + self.vector_weight <= 0
+        ):
+            raise ValueError("Retrieval 检索权重必须非负且总和大于 0")
+        if not 0 <= self.min_score <= 1:
+            raise ValueError("retrieval.min_score 必须在 0 到 1 之间")
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     default_provider: str = "qwen"
     max_steps: int = 10
@@ -122,6 +151,7 @@ class AppConfig:
             "search_text": "allow",
             "web_search": "allow",
             "web_fetch": "allow",
+            "knowledge_search": "allow",
             "write_file": "ask",
             "shell": "deny",
         }
@@ -143,6 +173,7 @@ class AppConfig:
     max_estimated_cost_usd: float = 0.0
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
     web: WebConfig = field(default_factory=WebConfig)
+    retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
 
     def __post_init__(self) -> None:
         if self.provider_max_concurrency < 1:
@@ -292,6 +323,20 @@ class AppConfig:
             max_results=int(raw_web.get("max_results", 5)),
             fetch_max_chars=int(raw_web.get("fetch_max_chars", 20000)),
         )
+        raw_retrieval = raw.get("retrieval", {})
+        if not isinstance(raw_retrieval, dict):
+            raise ValueError("retrieval 必须是 TOML 表")
+        retrieval = RetrievalConfig(
+            enabled=bool(raw_retrieval.get("enabled", True)),
+            chunk_size=int(raw_retrieval.get("chunk_size", 800)),
+            chunk_overlap=int(raw_retrieval.get("chunk_overlap", 120)),
+            top_k=int(raw_retrieval.get("top_k", 5)),
+            max_context_chars=int(raw_retrieval.get("max_context_chars", 6000)),
+            embedding_dimensions=int(raw_retrieval.get("embedding_dimensions", 256)),
+            keyword_weight=float(raw_retrieval.get("keyword_weight", 0.5)),
+            vector_weight=float(raw_retrieval.get("vector_weight", 0.5)),
+            min_score=float(raw_retrieval.get("min_score", 0.12)),
+        )
 
         return cls(
             default_provider=default_provider,
@@ -348,6 +393,7 @@ class AppConfig:
             max_estimated_cost_usd=float(raw.get("max_estimated_cost_usd", 0.0)),
             providers=providers,
             web=web,
+            retrieval=retrieval,
         )
 
 
@@ -367,6 +413,7 @@ def _default_tool_policy() -> dict[str, str]:
         "search_text": "allow",
         "web_search": "allow",
         "web_fetch": "allow",
+        "knowledge_search": "allow",
         "write_file": "ask",
         "shell": "deny",
     }
@@ -499,6 +546,7 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
                 "search_text",
                 "web_search",
                 "web_fetch",
+                "knowledge_search",
                 "write_file",
             ],
             "skills": ["calculator-guide", "project-summary", "web-research"],
@@ -523,6 +571,7 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
                 "search_text",
                 "web_search",
                 "web_fetch",
+                "knowledge_search",
             ],
             "skills": ["project-summary", "web-research"],
             "max_steps": 10,
@@ -531,7 +580,10 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
         "reviewer": {
             "description": "审查测试、安全边界和潜在风险",
             "system_prompt": REVIEWER_SYSTEM_PROMPT,
-            "tools": ["list_files", "read_file", "file_info", "search_text"],
+            "tools": [
+                "list_files", "read_file", "file_info", "search_text",
+                "knowledge_search",
+            ],
             "skills": ["project-summary"],
             "max_steps": 10,
             "memory_scope": "none",

@@ -43,17 +43,29 @@ web_search = "allow"
 web_fetch = "allow"
 write_file = "ask"
 shell = "deny"
+knowledge_search = "allow"
+
+[retrieval]
+enabled = true
+chunk_size = 800
+chunk_overlap = 120
+top_k = 5
+max_context_chars = 6000
+embedding_dimensions = 256
+keyword_weight = 0.5
+vector_weight = 0.5
+min_score = 0.12
 
 # 可复用的 Agent 配置。Agent 使用 preset 后，只需声明自己的差异项。
 [agent_presets.readonly]
-tools = ["list_files", "read_file", "file_info", "search_text"]
+tools = ["list_files", "read_file", "file_info", "search_text", "knowledge_search"]
 skills = ["project-summary"]
 max_steps = 10
 memory_scope = "none"
 
 [agents.assistant]
 description = "通用个人助手"
-tools = ["calculator", "list_files", "read_file", "file_info", "search_text", "web_search", "web_fetch", "write_file"]
+tools = ["calculator", "list_files", "read_file", "file_info", "search_text", "web_search", "web_fetch", "knowledge_search", "write_file"]
 skills = ["calculator-guide", "project-summary", "web-research"]
 max_steps = 10
 memory_scope = "shared"
@@ -67,7 +79,7 @@ memory_scope = "shared"
 
 [agents.researcher]
 description = "只读分析代码、文档和项目结构"
-tools = ["list_files", "read_file", "file_info", "search_text", "web_search", "web_fetch"]
+tools = ["list_files", "read_file", "file_info", "search_text", "web_search", "web_fetch", "knowledge_search"]
 skills = ["project-summary", "web-research"]
 max_steps = 10
 memory_scope = "none"

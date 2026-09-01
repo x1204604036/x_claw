@@ -16,6 +16,13 @@ from .application.turn import TurnExecutor
 from .config import AppConfig
 from .observability import configure_logging
 from .providers import ProviderManager, create_provider
+from .retrieval import (
+    FeatureHashEmbedder,
+    KnowledgeIndexer,
+    KnowledgeRepository,
+    KnowledgeRetriever,
+    TextSplitter,
+)
 from .storage import (
     AgentTaskStore,
     ApprovalStore,
@@ -38,6 +45,9 @@ class ApplicationServices:
     sessions: SessionStore
     runs: RunStore
     memories: MemoryStore
+    knowledge_repository: KnowledgeRepository
+    knowledge_indexer: KnowledgeIndexer
+    knowledge_retriever: KnowledgeRetriever
     summaries: SummaryStore
     agent_tasks: AgentTaskStore
     approvals: ApprovalStore
@@ -68,6 +78,23 @@ def build_application(
     runs = RunStore(database)
     runs.recover_interrupted()
     memories = create_memory_store(config, database)
+    knowledge_repository = KnowledgeRepository(database)
+    knowledge_embedder = FeatureHashEmbedder(
+        config.retrieval.embedding_dimensions
+    )
+    knowledge_indexer = KnowledgeIndexer(
+        knowledge_repository,
+        TextSplitter(
+            config.retrieval.chunk_size,
+            config.retrieval.chunk_overlap,
+        ),
+        knowledge_embedder,
+    )
+    knowledge_retriever = KnowledgeRetriever(
+        knowledge_repository,
+        knowledge_embedder,
+        config.retrieval,
+    )
     summaries = SummaryStore(database)
     agent_tasks = AgentTaskStore(database)
     agent_tasks.recover_interrupted()
@@ -75,7 +102,10 @@ def build_application(
 
     agents = AgentRegistry(config.agents.values())
     models = ProviderManager(config, provider_factory)
-    tools = build_tool_registry(config)
+    tools = build_tool_registry(
+        config,
+        knowledge_retriever=knowledge_retriever,
+    )
     memory_context = MemoryContextLoader(config, memories)
     routing = RoutingService()
     request_tasks = RequestTaskService()
@@ -114,6 +144,9 @@ def build_application(
         sessions=sessions,
         runs=runs,
         memories=memories,
+        knowledge_repository=knowledge_repository,
+        knowledge_indexer=knowledge_indexer,
+        knowledge_retriever=knowledge_retriever,
         summaries=summaries,
         agent_tasks=agent_tasks,
         approvals=approvals,

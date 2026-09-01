@@ -1,5 +1,5 @@
 from .calculator import CalculatorTool
-from .builtin import WebFetchTool, WebSearchTool
+from .builtin import KnowledgeSearchTool, WebFetchTool, WebSearchTool
 from .context import ApprovalHandler, ToolContext
 from .executor import ToolExecutor, ToolOutcome, ToolPipeline
 from .factory import build_tool_registry
@@ -11,6 +11,7 @@ __all__ = [
     "CalculatorTool",
     "WebFetchTool",
     "WebSearchTool",
+    "KnowledgeSearchTool",
     "ToolContext",
     "ToolExecutor",
     "ToolOutcome",

@@ -1,5 +1,7 @@
 """Request models used by the HTTP routers."""
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -35,3 +37,10 @@ class CancelRequest(BaseModel):
 class SessionForkRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     up_to_message_id: int | None = Field(default=None, ge=1)
+
+
+class KnowledgeDocumentRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=500)
+    source_uri: str = Field(min_length=1, max_length=4096)
+    content: str = Field(min_length=1, max_length=2_000_000)
+    metadata: dict[str, Any] = Field(default_factory=dict)

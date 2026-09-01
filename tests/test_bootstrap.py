@@ -59,6 +59,8 @@ class BootstrapTest(unittest.TestCase):
         self.assertIsNot(first_services.database, second_services.database)
         self.assertIsNot(first_services.sessions, second_services.sessions)
         self.assertIsNot(first_services.request_tasks, second_services.request_tasks)
+        self.assertIsNot(first_services.knowledge_repository, second_services.knowledge_repository)
+        self.assertIn("knowledge_search", first_services.tools.names())
         self.assertEqual(
             first_services.config.workspace.resolve(),
             (first_root / "workspace").resolve(),

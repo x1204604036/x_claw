@@ -208,6 +208,37 @@ CREATE TABLE IF NOT EXISTS memory_usage (
     score REAL NOT NULL,
     used_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS knowledge_documents (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    source_uri TEXT NOT NULL UNIQUE,
+    content_hash TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    embedding_json TEXT NOT NULL,
+    embedding_model TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(document_id, ordinal)
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_document
+ON knowledge_chunks(document_id, ordinal);
+
+CREATE TABLE IF NOT EXISTS knowledge_queries (
+    id TEXT PRIMARY KEY,
+    query TEXT NOT NULL,
+    results_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 

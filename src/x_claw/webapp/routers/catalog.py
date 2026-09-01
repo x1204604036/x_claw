@@ -127,6 +127,17 @@ def build_catalog_router(*, config, agents, tools, request_tasks) -> APIRouter:
                 "max_selected_skills": config.max_selected_skills,
                 "memory_search_limit": config.memory_search_limit,
             },
+            "retrieval": {
+                "enabled": config.retrieval.enabled,
+                "chunk_size": config.retrieval.chunk_size,
+                "chunk_overlap": config.retrieval.chunk_overlap,
+                "top_k": config.retrieval.top_k,
+                "max_context_chars": config.retrieval.max_context_chars,
+                "embedding_dimensions": config.retrieval.embedding_dimensions,
+                "keyword_weight": config.retrieval.keyword_weight,
+                "vector_weight": config.retrieval.vector_weight,
+                "min_score": config.retrieval.min_score,
+            },
             "limits": {
                 "max_steps": config.max_steps,
                 "run_timeout_seconds": config.run_timeout_seconds,
