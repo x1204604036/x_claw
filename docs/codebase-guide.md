@@ -101,9 +101,9 @@ x_claw/
 ├── src/x_claw/
 │   ├── __main__.py               # python -m x_claw 启动 Web
 │   ├── api.py                    # 兼容启动入口，不放业务逻辑
-│   ├── bootstrap.py              # 无全局状态的应用组合根与 ApplicationServices
-│   ├── dependencies.py           # 无副作用的旧名称兼容导出
+│   ├── runtime/                  # 配置、延迟代理和进程级生命周期
 │   ├── application/
+│   │   ├── runtime.py            # 对话、Turn 和多 Agent 的共享运行实例
 │   │   ├── conversation.py       # 对话用例编排和入口无关 Command
 │   │   ├── turn.py               # 单 Agent 完整执行用例
 │   │   ├── multi_agent.py        # Supervisor / Worker 执行用例
@@ -112,7 +112,7 @@ x_claw/
 │   │   ├── routing.py            # 显式/规则/回退路由与 RoutingDecision
 │   │   └── request_tasks.py      # Web 请求任务跟踪与取消
 │   ├── webapp/
-│   │   ├── app.py                # 构建或接收服务图，显式组装 Router
+│   │   ├── app.py                # 配置运行时并挂载 Router
 │   │   ├── middleware.py         # 请求 ID、耗时和访问日志
 │   │   ├── schemas.py            # HTTP 请求模型
 │   │   ├── routers/
@@ -232,13 +232,24 @@ workspace/
 
 ## 5. 单 Agent 完整调用链
 
-Web 组装入口在 `webapp/app.py`，`api.py` 只保留启动兼容。`bootstrap.py` 是唯一组合根：
-`build_application()` 明确创建配置、数据库、Session、Run、Memory、Agent、
-ProviderManager、ConversationService 和请求任务服务，并返回不可变的
-`ApplicationServices`。导入模块不会读取配置或连接数据库。
+Web 启动入口在 `webapp/app.py`，`api.py` 只保留启动兼容。长期服务按照领域放在各目录的
+`runtime.py` 中，并通过延迟代理直接导入。导入模块不会读取配置或连接数据库；第一次实际
+使用服务时，运行时按配置、存储、记忆/检索/Agent/模型、工具、应用的顺序完成初始化。
 
-多 Agent 入口采用同一依赖方向：`bootstrap.py` 构造一个
-`MultiAgentExecutor(MultiAgentDependencies(...))`，`ConversationService.multi()` 只把入口参数
+```python
+from x_claw.runtime import configure
+from x_claw.storage.runtime import database, sessions, runs
+from x_claw.memory.runtime import memories
+from x_claw.agents.runtime import agents
+from x_claw.providers.runtime import models
+from x_claw.application.runtime import conversations
+
+configure("config.toml")
+result = await conversations.chat(command, history, request_id)
+```
+
+多 Agent 入口由 `application/runtime.py` 构造
+`MultiAgentExecutor(MultiAgentDependencies(...))`。`ConversationService.multi()` 只把入口参数
 翻译成不可变的 `MultiAgentRequest`，把流式、事件和审批回调翻译成 `MultiAgentHooks`，再调用
 `MultiAgentExecutor.execute()`。这样配置、Store、Agent Registry、ProviderManager 和
 `TurnExecutor` 不再随每次请求重复传递。
@@ -311,27 +322,18 @@ sequenceDiagram
 7. `core/react.py`：模型与 Tool 的 ReAct 循环。
 8. `storage/` 与 `observability/`：数据库持久化和 JSONL 日志。
 
-这里不使用依赖注入框架，也不把 `ApplicationServices` 传进业务代码。
-`create_app()` 在入口处拆出每个 Router 真正需要的具名服务：
+这里不使用依赖注入框架，也不存在完整的全局 Service Bag。每个 Router 从所属领域直接导入
+需要的长期实例：
 
 ```python
-services = build_application(config_path)
-app.include_router(
-    build_chat_router(
-        config=services.config,
-        conversations=services.conversations,
-        sessions=services.sessions,
-        request_tasks=services.request_tasks,
-        approvals=services.approvals,
-        runs=services.runs,
-        inbox=services.inbox,
-    )
-)
+from x_claw.application.runtime import conversations, inbox, request_tasks
+from x_claw.storage.runtime import approvals, runs, sessions
+
+app.include_router(build_chat_router())
 ```
 
-Router factory 的签名直接展示依赖，Router、Application 和 Core 均不从组合根取服务。
-`app.state.services` 只用于应用生命周期所有权和测试检查，不作为 Handler 的 Service
-Locator。
+`application/runtime.py` 只负责应用层长期对象的实例化；请求参数、Session ID、历史消息、
+Hook、Budget 和模型降级进度仍通过 Command、Request、Hooks、Options 或局部变量显式传递。
 
 日志也遵循相同用法：应用加载时会为当前 workspace 初始化一个
 `LoggingManager`，业务模块直接导入对应 Logger，不再传递日志目录。
@@ -345,14 +347,12 @@ audit_logger.info("memory.approved", {"memory_id": "memory-1"})
 
 `system_logger`、`audit_logger` 和 `model_logger` 共享长期存在的底层
 `logging.FileHandler`。Python logging 的 Handler 锁与日志中心的初始化锁共同保证
-多线程写入安全；日志按北京时间日期自动切换文件。Logger 在组合根构建时配置，业务模块
+多线程写入安全；日志按北京时间日期自动切换文件。Logger 在首次解析配置时完成配置，业务模块
 直接导入 `system_logger`、`audit_logger` 或 `model_logger` 使用。
 
-`dependencies.py` 只保留 `build_application()` 与显式调用的兼容函数，不再建立模块全局
-实例。`create_app(config_path)` 构建一个服务图，也可通过 `create_app(services=...)` 注入
-测试服务图。Config、Store 和 ToolRegistry 等稳定依赖由构造函数注入；
-Session、Run、Budget、ToolContext 等请求级状态则保存在 `TurnRequest`、`TurnHooks`、
-`TurnOptions` 或本轮局部变量中。
+`create_app(config_path)` 记录运行配置并挂载零参数 Router。领域实例在进程内共享；测试或开发
+需要切换配置时先调用 `x_claw.runtime.reset()`。Session、Run、Budget、ToolContext 等请求级
+状态仍保存在 `TurnRequest`、`TurnHooks`、`TurnOptions` 或本轮局部变量中。
 
 `ProviderManager` 按 `provider + model` 缓存 Provider，并提供 `fallback_models()` 和
 `next_fallback()`。降级选择属于当前 Run，不修改全局 `current_model`，避免一个会话的

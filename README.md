@@ -79,7 +79,7 @@ flowchart TD
     Supervisor --> Workers["Worker Agents"]
 ```
 
-最重要的设计原则是调用链显式、基础服务直接可用：长生命周期服务在 `dependencies.py` 中初始化一次并按名称导入；`ReActAgent` 依赖统一的 `LLMProvider`、`ToolExecutor` 等协议，不依赖某个模型厂商。请求级数据始终保留在局部变量和本轮对象中。
+最重要的设计原则是调用链显式、基础服务直接可用：长生命周期服务由各领域的 `runtime.py` 延迟初始化并按名称导入；`ReActAgent` 依赖统一的 `LLMProvider`、`ToolExecutor` 等协议，不依赖某个模型厂商。请求级数据始终保留在局部变量和本轮对象中。
 
 ## 4. 建议的目录结构
 
