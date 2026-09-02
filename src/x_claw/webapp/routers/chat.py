@@ -31,12 +31,6 @@ def build_chat_router() -> APIRouter:
             body,
             request,
             mode="single_agent",
-            config=config,
-            conversations=conversations,
-            request_tasks=request_tasks,
-            sessions=sessions,
-            approvals=approvals,
-            runs=runs,
         )
 
     @router.post("/chat/stream")
@@ -45,12 +39,6 @@ def build_chat_router() -> APIRouter:
             body,
             request,
             mode="single_agent",
-            config=config,
-            conversations=conversations,
-            request_tasks=request_tasks,
-            sessions=sessions,
-            approvals=approvals,
-            runs=runs,
         )
 
     @router.post("/multi-run")
@@ -59,12 +47,6 @@ def build_chat_router() -> APIRouter:
             body,
             request,
             mode="multi_agent",
-            config=config,
-            conversations=conversations,
-            request_tasks=request_tasks,
-            sessions=sessions,
-            approvals=approvals,
-            runs=runs,
         )
 
     @router.post("/multi-run/stream")
@@ -73,12 +55,6 @@ def build_chat_router() -> APIRouter:
             body,
             request,
             mode="multi_agent",
-            config=config,
-            conversations=conversations,
-            request_tasks=request_tasks,
-            sessions=sessions,
-            approvals=approvals,
-            runs=runs,
         )
 
     @router.delete("/requests/{request_id}")
@@ -107,12 +83,6 @@ async def _run_json(
     request,
     *,
     mode,
-    config,
-    conversations,
-    request_tasks,
-    sessions,
-    approvals,
-    runs,
 ):
     request_id = request.state.request_id
     session_id = body.session_id
@@ -125,7 +95,7 @@ async def _run_json(
         body.model_copy(update={"session_id": session_id}),
         mode,
     )
-    _log_received(command, request_id, mode=mode, streaming=False, config=config)
+    _log_received(command, request_id, mode=mode, streaming=False)
     approval_handler = web_approval_handler(
         request_id,
         None,
@@ -202,12 +172,6 @@ def _run_stream(
     request,
     *,
     mode,
-    config,
-    conversations,
-    request_tasks,
-    sessions,
-    approvals,
-    runs,
 ):
     request_id = request.state.request_id
     session_id = body.session_id
@@ -221,7 +185,7 @@ def _run_stream(
         body.model_copy(update={"session_id": session_id}),
         mode,
     )
-    _log_received(command, request_id, mode=mode, streaming=True, config=config)
+    _log_received(command, request_id, mode=mode, streaming=True)
 
     async def events():
         yield sse({"type": "request", "request_id": request_id})
@@ -295,7 +259,7 @@ def _task_status(task) -> str:
     return "completed"
 
 
-def _log_received(command, request_id, *, mode, streaming, config):
+def _log_received(command, request_id, *, mode, streaming):
     details = {
         "endpoint": (
             "/v1/chat" if mode == "single_agent" else "/v1/multi-run"

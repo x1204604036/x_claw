@@ -1,5 +1,6 @@
 import asyncio
 import ast
+import inspect
 import json
 import tempfile
 import unittest
@@ -103,6 +104,18 @@ class ApplicationBoundaryTest(unittest.TestCase):
         self.assertIn("history = sessions.get_history(session_id)", source)
         self.assertIn("task = request_tasks.create(", source)
         self.assertIn("result = await task", source)
+
+    def test_chat_route_helpers_only_accept_request_specific_inputs(self) -> None:
+        from x_claw.webapp.routers.chat import _run_json, _run_stream
+
+        self.assertEqual(
+            tuple(inspect.signature(_run_json).parameters),
+            ("body", "request", "mode"),
+        )
+        self.assertEqual(
+            tuple(inspect.signature(_run_stream).parameters),
+            ("body", "request", "mode"),
+        )
 
 
 class TurnExecutorTest(unittest.IsolatedAsyncioTestCase):
