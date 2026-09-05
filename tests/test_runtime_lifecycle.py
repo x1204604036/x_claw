@@ -9,30 +9,10 @@ class RuntimeLifecycleTest(unittest.TestCase):
             return
         reset()
 
-    def test_repr_does_not_resolve_lazy_proxy(self) -> None:
-        from x_claw.runtime.proxy import LazyProxy
+    def test_runtime_api_does_not_expose_lazy_proxy(self) -> None:
+        import x_claw.runtime as runtime
 
-        resolutions = []
-        proxy = LazyProxy("answer", lambda: resolutions.append(True) or 42)
-
-        self.assertEqual(repr(proxy), "<LazyProxy answer unresolved>")
-        self.assertEqual(resolutions, [])
-
-    def test_first_attribute_access_resolves_proxy_once(self) -> None:
-        from x_claw.runtime.proxy import LazyProxy
-
-        class Service:
-            value = 42
-
-        resolutions = []
-        proxy = LazyProxy(
-            "service",
-            lambda: resolutions.append(True) or Service(),
-        )
-
-        self.assertEqual(proxy.value, 42)
-        self.assertEqual(proxy.value, 42)
-        self.assertEqual(resolutions, [True])
+        self.assertFalse(hasattr(runtime, "LazyProxy"))
 
     def test_configure_after_domain_resolution_requires_reset(self) -> None:
         from x_claw.runtime import (

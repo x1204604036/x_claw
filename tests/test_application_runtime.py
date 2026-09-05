@@ -12,15 +12,17 @@ class ApplicationRuntimeTest(unittest.TestCase):
         reset()
 
     def test_conversations_resolves_one_complete_application_runtime(self) -> None:
-        from x_claw.application.runtime import conversations, get_runtime
-        from x_claw.runtime import configure
+        from x_claw.application.runtime import get_runtime
+        from x_claw.runtime import configure, initialize
 
         with tempfile.TemporaryDirectory() as temporary:
             configure(write_config(Path(temporary)))
-            service = conversations.resolve()
+            initialize()
             runtime = get_runtime()
+            service = runtime.conversations
 
         self.assertIs(service, runtime.conversations)
+        self.assertFalse(hasattr(service, "resolve"))
         self.assertIs(service.turn_executor, runtime.turn_executor)
         self.assertIs(service.multi_executor, runtime.multi_agent_executor)
 

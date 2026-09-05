@@ -39,7 +39,7 @@ class DomainRuntimeTest(unittest.TestCase):
                 [
                     sys.executable,
                     "-c",
-                    "from x_claw.storage.runtime import database; print(database)",
+                    "import x_claw.storage.runtime; print('imported')",
                 ],
                 cwd=temporary,
                 env=environment,
@@ -50,45 +50,51 @@ class DomainRuntimeTest(unittest.TestCase):
             created = list(Path(temporary).iterdir())
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("unresolved", result.stdout)
+        self.assertEqual(result.stdout.strip(), "imported")
         self.assertEqual(created, [])
 
     def test_storage_instances_share_one_database(self) -> None:
-        from x_claw.runtime import configure
-        from x_claw.storage.runtime import database, sessions
+        from x_claw.runtime import configure, initialize
+        from x_claw.storage.runtime import get_runtime
 
         with tempfile.TemporaryDirectory() as temporary:
             configure(write_config(Path(temporary)))
+            initialize()
+            storage = get_runtime()
 
-            self.assertIs(sessions.resolve().database, database.resolve())
+            self.assertIs(storage.sessions.database, storage.database)
+            self.assertFalse(hasattr(storage.sessions, "resolve"))
 
     def test_retrieval_and_tools_share_one_retriever(self) -> None:
-        from x_claw.retrieval.runtime import knowledge_retriever
-        from x_claw.runtime import configure
+        from x_claw.retrieval.runtime import get_runtime as get_retrieval_runtime
+        from x_claw.runtime import configure, initialize
         from x_claw.tools.runtime import get_runtime as get_tool_runtime
 
         with tempfile.TemporaryDirectory() as temporary:
             configure(write_config(Path(temporary)))
-
+            initialize()
             tool_runtime = get_tool_runtime()
+            retrieval_runtime = get_retrieval_runtime()
 
         self.assertIn("knowledge_search", tool_runtime.tools.names())
         self.assertIs(
             tool_runtime.knowledge_retriever,
-            knowledge_retriever.resolve(),
+            retrieval_runtime.knowledge_retriever,
         )
 
     def test_reset_rebuilds_instances_for_new_config(self) -> None:
-        from x_claw.runtime import configure, reset
-        from x_claw.storage.runtime import database
+        from x_claw.runtime import configure, initialize, reset
+        from x_claw.storage.runtime import get_runtime
 
         with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
             configure(write_config(Path(first)))
-            first_database = database.resolve()
+            initialize()
+            first_database = get_runtime().database
 
             reset()
             configure(write_config(Path(second)))
-            second_database = database.resolve()
+            initialize()
+            second_database = get_runtime().database
 
         self.assertIsNot(first_database, second_database)
         self.assertNotEqual(first_database.path, second_database.path)
