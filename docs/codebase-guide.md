@@ -101,7 +101,7 @@ x_claw/
 ├── src/x_claw/
 │   ├── __main__.py               # python -m x_claw 启动 Web
 │   ├── api.py                    # 兼容启动入口，不放业务逻辑
-│   ├── runtime/                  # 配置、延迟代理和进程级生命周期
+│   ├── runtime/                  # 配置和进程级生命周期
 │   ├── application/
 │   │   ├── runtime.py            # 对话、Turn 和多 Agent 的共享运行实例
 │   │   ├── conversation.py       # 对话用例编排和入口无关 Command
@@ -233,18 +233,16 @@ workspace/
 ## 5. 单 Agent 完整调用链
 
 Web 启动入口在 `webapp/app.py`，`api.py` 只保留启动兼容。长期服务按照领域放在各目录的
-`runtime.py` 中，并通过延迟代理直接导入。导入模块不会读取配置或连接数据库；第一次实际
-使用服务时，运行时按配置、存储、记忆/检索/Agent/模型、工具、应用的顺序完成初始化。
+`runtime.py` 中。导入模块不会读取配置或连接数据库；应用入口显式调用 `initialize()` 时，
+运行时按配置、存储、记忆/检索/Agent/模型、工具、应用的顺序完成初始化。
 
 ```python
-from x_claw.runtime import configure
-from x_claw.storage.runtime import database, sessions, runs
-from x_claw.memory.runtime import memories
-from x_claw.agents.runtime import agents
-from x_claw.providers.runtime import models
-from x_claw.application.runtime import conversations
+from x_claw.runtime import configure, initialize
+from x_claw.application.runtime import get_runtime
 
 configure("config.toml")
+initialize()
+conversations = get_runtime().conversations
 result = await conversations.chat(command, history, request_id)
 ```
 
@@ -322,12 +320,17 @@ sequenceDiagram
 7. `core/react.py`：模型与 Tool 的 ReAct 循环。
 8. `storage/` 与 `observability/`：数据库持久化和 JSONL 日志。
 
-这里不使用依赖注入框架，也不存在完整的全局 Service Bag。每个 Router 从所属领域直接导入
-需要的长期实例：
+这里不使用依赖注入框架，也不存在完整的全局 Service Bag。每个 Router 工厂在应用完成
+初始化后，从所属领域的 Runtime 聚合对象取得具体长期实例，并由路由闭包持有：
 
 ```python
-from x_claw.application.runtime import conversations, inbox, request_tasks
-from x_claw.storage.runtime import approvals, runs, sessions
+from x_claw.application.runtime import get_runtime as get_application_runtime
+from x_claw.storage.runtime import get_runtime as get_storage_runtime
+
+application = get_application_runtime()
+storage = get_storage_runtime()
+conversations = application.conversations
+sessions = storage.sessions
 
 app.include_router(build_chat_router())
 ```
@@ -350,9 +353,10 @@ audit_logger.info("memory.approved", {"memory_id": "memory-1"})
 多线程写入安全；日志按北京时间日期自动切换文件。Logger 在首次解析配置时完成配置，业务模块
 直接导入 `system_logger`、`audit_logger` 或 `model_logger` 使用。
 
-`create_app(config_path)` 记录运行配置并挂载零参数 Router。领域实例在进程内共享；测试或开发
-需要切换配置时先调用 `x_claw.runtime.reset()`。Session、Run、Budget、ToolContext 等请求级
-状态仍保存在 `TurnRequest`、`TurnHooks`、`TurnOptions` 或本轮局部变量中。
+`create_app(config_path)` 先记录运行配置、显式初始化完整 Runtime，再挂载零参数 Router。
+领域实例在进程内共享；测试或开发需要切换配置时先调用 `x_claw.runtime.reset()`。Session、
+Run、Budget、ToolContext 等请求级状态仍保存在 `TurnRequest`、`TurnHooks`、`TurnOptions`
+或本轮局部变量中。
 
 `ProviderManager` 按 `provider + model` 缓存 Provider，并提供 `fallback_models()` 和
 `next_fallback()`。降级选择属于当前 Run，不修改全局 `current_model`，避免一个会话的
