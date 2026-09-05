@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from ..agents.runtime import get_runtime as get_agent_runtime
 from ..providers.runtime import get_runtime as get_provider_runtime
-from ..runtime import LazyProxy, RuntimeSettings, resolve_domain
+from ..runtime import RuntimeSettings, resolve_domain
 from ..runtime.config import get_config
 from ..storage.runtime import get_runtime as get_storage_runtime
 from ..tools.runtime import get_runtime as get_tool_runtime
@@ -75,14 +75,3 @@ def _build(settings: RuntimeSettings) -> ApplicationRuntime:
 
 def get_runtime() -> ApplicationRuntime:
     return resolve_domain("application", _build)
-
-
-routing = LazyProxy("routing", lambda: get_runtime().routing)
-request_tasks = LazyProxy("request_tasks", lambda: get_runtime().request_tasks)
-inbox = LazyProxy("inbox", lambda: get_runtime().inbox)
-turn_executor = LazyProxy("turn_executor", lambda: get_runtime().turn_executor)
-multi_agent_executor = LazyProxy(
-    "multi_agent_executor", lambda: get_runtime().multi_agent_executor
-)
-conversations = LazyProxy("conversations", lambda: get_runtime().conversations)
-

@@ -1,4 +1,4 @@
-"""Public lifecycle API for lazily initialized domain instances."""
+"""Public lifecycle API for explicitly initialized domain instances."""
 
 from .lifecycle import (
     RuntimeAlreadyInitialized,
@@ -10,10 +10,7 @@ from .lifecycle import (
     reset,
     resolve_domain,
 )
-from .proxy import LazyProxy
-
 __all__ = [
-    "LazyProxy",
     "RuntimeAlreadyInitialized",
     "RuntimeInitializationError",
     "RuntimeSettings",

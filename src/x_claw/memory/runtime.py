@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from ..application.context import MemoryContextLoader
-from ..runtime import LazyProxy, RuntimeSettings, resolve_domain
+from ..runtime import RuntimeSettings, resolve_domain
 from ..runtime.config import get_config
 from ..storage.memories import MemoryStore
 from ..storage.runtime import get_runtime as get_storage_runtime
@@ -23,8 +23,3 @@ def _build(settings: RuntimeSettings) -> MemoryRuntime:
 
 def get_runtime() -> MemoryRuntime:
     return resolve_domain("memory", _build)
-
-
-memories = LazyProxy("memories", lambda: get_runtime().memories)
-memory_context = LazyProxy("memory_context", lambda: get_runtime().memory_context)
-

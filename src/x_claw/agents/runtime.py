@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ..runtime import LazyProxy, RuntimeSettings, resolve_domain
+from ..runtime import RuntimeSettings, resolve_domain
 from ..runtime.config import get_config
 from .registry import AgentRegistry
 
@@ -18,7 +18,3 @@ def _build(settings: RuntimeSettings) -> AgentRuntime:
 
 def get_runtime() -> AgentRuntime:
     return resolve_domain("agents", _build)
-
-
-agents = LazyProxy("agents", lambda: get_runtime().agents)
-

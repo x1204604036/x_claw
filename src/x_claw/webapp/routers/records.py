@@ -6,16 +6,25 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from ...application.runtime import inbox, request_tasks
-from ...memory.runtime import memories
+from ...application.runtime import get_runtime as get_application_runtime
+from ...memory.runtime import get_runtime as get_memory_runtime
 from ...observability import audit_logger
 from ...storage import ApprovalNotPending
-from ...storage.runtime import agent_tasks, approvals, runs, sessions
+from ...storage.runtime import get_runtime as get_storage_runtime
 from ..schemas import InboxMessageRequest, SessionForkRequest, SessionUpdateRequest
 from ..utils.trace import visible_trace
 
 
 def build_records_router() -> APIRouter:
+    application = get_application_runtime()
+    storage = get_storage_runtime()
+    memories = get_memory_runtime().memories
+    inbox = application.inbox
+    request_tasks = application.request_tasks
+    agent_tasks = storage.agent_tasks
+    approvals = storage.approvals
+    runs = storage.runs
+    sessions = storage.sessions
     router = APIRouter(prefix="/v1", tags=["records"])
 
     @router.get("/memories")

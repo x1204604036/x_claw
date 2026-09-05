@@ -9,11 +9,11 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from x_claw.api import _relay_stream, _stream_channel, create_app
-from x_claw.application.runtime import inbox, request_tasks
+from x_claw.application.runtime import get_runtime as get_application_runtime
 from x_claw.core.models import Message, ModelResponse, ToolCall, Usage
 from x_claw.providers.fake import FakeProvider
 from x_claw.runtime import reset
-from x_claw.storage.runtime import runs
+from x_claw.storage.runtime import get_runtime as get_storage_runtime
 
 
 def write_config(root: Path, *, multi: bool = False) -> Path:
@@ -107,11 +107,11 @@ class WebApiTest(unittest.TestCase):
             self.assertEqual(followup.status_code, 202)
             self.assertEqual(steer.status_code, 202)
             self.assertEqual(
-                inbox.consume_followups(session_id),
+                get_application_runtime().inbox.consume_followups(session_id),
                 ("下一轮处理",),
             )
             self.assertEqual(
-                inbox.consume_steers(session_id),
+                get_application_runtime().inbox.consume_steers(session_id),
                 ("当前任务改为简短回答",),
             )
 
@@ -192,7 +192,7 @@ models = ["local-test-model"]
 
             self.assertEqual(response.status_code, 200)
             self.assertEqual(selected, [("ollama", "local-test-model")])
-            run = runs.get(response.json()["run_id"])
+            run = get_storage_runtime().runs.get(response.json()["run_id"])
             self.assertEqual(run["provider"], "ollama")
             self.assertEqual(run["model"], "local-test-model")
 
@@ -256,7 +256,7 @@ model = "model-a"
                 self.assertEqual(first.json()["session_id"], second.json()["session_id"])
                 self.assertEqual(selected, [("qwen", "model-a"), ("qwen", "model-b")])
                 self.assertEqual(
-                    {row["model"] for row in runs.list()},
+                    {row["model"] for row in get_storage_runtime().runs.list()},
                     {"model-a", "model-b"},
                 )
 
@@ -694,7 +694,7 @@ model = "model-a"
                 thread.start()
                 request_id = None
                 for _ in range(100):
-                    active = list(request_tasks.tasks)
+                    active = list(get_application_runtime().request_tasks.tasks)
                     if active:
                         request_id = active[0]
                         break
@@ -719,6 +719,9 @@ model = "model-a"
 
 
 class StreamRelayTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncTearDown(self) -> None:
+        reset()
+
     async def test_bounded_channel_applies_backpressure(self) -> None:
         channel, handle_delta, event_listener, _detach = _stream_channel(1)
         await handle_delta("first")

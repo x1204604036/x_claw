@@ -7,15 +7,19 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from ...agents.runtime import agents
-from ...application.runtime import request_tasks
-from ...runtime.config import config
+from ...agents.runtime import get_runtime as get_agent_runtime
+from ...application.runtime import get_runtime as get_application_runtime
+from ...runtime.config import get_config as load_config
 from ...skills import SkillRegistry
 from ...tools import ToolPolicy
-from ...tools.runtime import tools
+from ...tools.runtime import get_runtime as get_tool_runtime
 
 
 def build_catalog_router() -> APIRouter:
+    config = load_config()
+    agents = get_agent_runtime().agents
+    request_tasks = get_application_runtime().request_tasks
+    tools = get_tool_runtime().tools
     router = APIRouter(tags=["catalog"])
 
     @router.get("/health")

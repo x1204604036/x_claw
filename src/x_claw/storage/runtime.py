@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ..runtime import LazyProxy, RuntimeSettings, resolve_domain
+from ..runtime import RuntimeSettings, resolve_domain
 from ..runtime.config import get_config
 from .approvals import ApprovalStore
 from .database import Database
@@ -46,13 +46,3 @@ def _build(settings: RuntimeSettings) -> StorageRuntime:
 
 def get_runtime() -> StorageRuntime:
     return resolve_domain("storage", _build)
-
-
-database = LazyProxy("database", lambda: get_runtime().database)
-sessions = LazyProxy("sessions", lambda: get_runtime().sessions)
-runs = LazyProxy("runs", lambda: get_runtime().runs)
-memories = LazyProxy("memories", lambda: get_runtime().memories)
-summaries = LazyProxy("summaries", lambda: get_runtime().summaries)
-agent_tasks = LazyProxy("agent_tasks", lambda: get_runtime().agent_tasks)
-approvals = LazyProxy("approvals", lambda: get_runtime().approvals)
-

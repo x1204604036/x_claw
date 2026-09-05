@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ..runtime import LazyProxy, RuntimeSettings, resolve_domain
+from ..runtime import RuntimeSettings, resolve_domain
 from ..runtime.config import get_config
 from .manager import ProviderManager
 
@@ -18,7 +18,3 @@ def _build(settings: RuntimeSettings) -> ProviderRuntime:
 
 def get_runtime() -> ProviderRuntime:
     return resolve_domain("providers", _build)
-
-
-models = LazyProxy("models", lambda: get_runtime().models)
-

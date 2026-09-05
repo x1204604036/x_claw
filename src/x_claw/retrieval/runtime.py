@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ..runtime import LazyProxy, RuntimeSettings, resolve_domain
+from ..runtime import RuntimeSettings, resolve_domain
 from ..runtime.config import get_config
 from ..storage.runtime import get_runtime as get_storage_runtime
 from .embedding import FeatureHashEmbedder
@@ -37,15 +37,3 @@ def _build(settings: RuntimeSettings) -> RetrievalRuntime:
 
 def get_runtime() -> RetrievalRuntime:
     return resolve_domain("retrieval", _build)
-
-
-knowledge_repository = LazyProxy(
-    "knowledge_repository", lambda: get_runtime().knowledge_repository
-)
-knowledge_indexer = LazyProxy(
-    "knowledge_indexer", lambda: get_runtime().knowledge_indexer
-)
-knowledge_retriever = LazyProxy(
-    "knowledge_retriever", lambda: get_runtime().knowledge_retriever
-)
-

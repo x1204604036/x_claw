@@ -7,13 +7,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from x_claw.application import MultiAgentCommand
-from x_claw.application.runtime import conversations
+from x_claw.application.runtime import get_runtime as get_application_runtime
 from x_claw.core.budget import BudgetExceeded
 from x_claw.core.models import Message, ModelResponse, Usage
 from x_claw.providers.fake import FakeProvider
-from x_claw.runtime import configure, reset
+from x_claw.runtime import configure, initialize, reset
 from x_claw.storage import AgentTaskStore, Database, RunStore
-from x_claw.storage.runtime import runs as runtime_runs
+from x_claw.storage.runtime import get_runtime as get_storage_runtime
 
 
 class MultiAgentApplicationEndToEndTest(unittest.TestCase):
@@ -88,13 +88,14 @@ model = "reviewer-test"
                 return providers[model]
 
             configure(config_path, provider_factory=provider_factory)
+            initialize()
             with patch(
                 "x_claw.application.multi_agent.execute_turn",
                 side_effect=AssertionError("Multi-Agent 不得调用兼容适配器"),
                 create=True,
             ):
                 result = asyncio.run(
-                    conversations.multi(
+                    get_application_runtime().conversations.multi(
                         MultiAgentCommand(
                             message="检查项目",
                             supervisor="supervisor",
@@ -121,7 +122,7 @@ model = "reviewer-test"
             self.assertEqual(metrics["aggregate_budget"]["model_requests"], 4)
             self.assertEqual(metrics["aggregate_budget"]["total_tokens"], 159)
 
-            listed = runtime_runs.list(agent_name="supervisor")
+            listed = get_storage_runtime().runs.list(agent_name="supervisor")
             self.assertEqual(listed[0]["id"], root_run["id"])
 
     def test_planning_over_root_budget_persists_terminal_status(self) -> None:
@@ -165,9 +166,10 @@ model = "worker-budget"
                 self.fail("规划超限后不应创建 Worker Provider")
 
             configure(config_path, provider_factory=provider_factory)
+            initialize()
             with self.assertRaises(BudgetExceeded):
                 asyncio.run(
-                    conversations.multi(
+                    get_application_runtime().conversations.multi(
                         MultiAgentCommand(
                             message="测试根预算",
                             supervisor="supervisor",

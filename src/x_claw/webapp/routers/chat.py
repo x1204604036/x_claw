@@ -8,10 +8,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ...application import ChatCommand, MultiAgentCommand
-from ...application.runtime import conversations, inbox, request_tasks
+from ...application.runtime import get_runtime as get_application_runtime
 from ...observability import system_logger
-from ...runtime.config import config
-from ...storage.runtime import approvals, runs, sessions
+from ...runtime.config import get_config
+from ...storage.runtime import get_runtime as get_storage_runtime
 from ..schemas import CancelRequest, ChatRequest, MultiRunRequest
 from ..utils.streaming import (
     relay_stream,
@@ -23,6 +23,15 @@ from ..utils.streaming import (
 
 
 def build_chat_router() -> APIRouter:
+    application = get_application_runtime()
+    storage = get_storage_runtime()
+    config = get_config()
+    conversations = application.conversations
+    inbox = application.inbox
+    request_tasks = application.request_tasks
+    approvals = storage.approvals
+    runs = storage.runs
+    sessions = storage.sessions
     router = APIRouter(prefix="/v1", tags=["chat"])
 
     @router.post("/chat")
@@ -84,6 +93,14 @@ async def _run_json(
     *,
     mode,
 ):
+    application = get_application_runtime()
+    storage = get_storage_runtime()
+    config = get_config()
+    conversations = application.conversations
+    request_tasks = application.request_tasks
+    approvals = storage.approvals
+    runs = storage.runs
+    sessions = storage.sessions
     request_id = request.state.request_id
     session_id = body.session_id
     if session_id is None:
@@ -173,6 +190,14 @@ def _run_stream(
     *,
     mode,
 ):
+    application = get_application_runtime()
+    storage = get_storage_runtime()
+    config = get_config()
+    conversations = application.conversations
+    request_tasks = application.request_tasks
+    approvals = storage.approvals
+    runs = storage.runs
+    sessions = storage.sessions
     request_id = request.state.request_id
     session_id = body.session_id
     title = body.message[:80] if mode == "single_agent" else f"multi: {body.message[:72]}"
@@ -260,6 +285,7 @@ def _task_status(task) -> str:
 
 
 def _log_received(command, request_id, *, mode, streaming):
+    config = get_config()
     details = {
         "endpoint": (
             "/v1/chat" if mode == "single_agent" else "/v1/multi-run"

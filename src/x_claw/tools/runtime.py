@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from ..retrieval.query import KnowledgeRetriever
 from ..retrieval.runtime import get_runtime as get_retrieval_runtime
-from ..runtime import LazyProxy, RuntimeSettings, resolve_domain
+from ..runtime import RuntimeSettings, resolve_domain
 from ..runtime.config import get_config
 from .factory import build_tool_registry
 from .registry import ToolRegistry
@@ -27,7 +27,3 @@ def _build(settings: RuntimeSettings) -> ToolRuntime:
 
 def get_runtime() -> ToolRuntime:
     return resolve_domain("tools", _build)
-
-
-tools = LazyProxy("tools", lambda: get_runtime().tools)
-
