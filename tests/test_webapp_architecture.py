@@ -590,7 +590,7 @@ models = ["model-a", "model-b", "model-c"]
             self.assertEqual(selection.source, "agent_default")
             self.assertEqual([item.model for item in fallbacks], ["model-b", "model-c"])
 
-    def test_provider_is_initialized_once_and_exposes_fallback(self) -> None:
+    def test_provider_models_are_preloaded_and_expose_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             config_path = root / "config.toml"
@@ -618,6 +618,8 @@ models = ["model-a", "model-b"]
                 return Provider(model)
 
             manager = ProviderManager(AppConfig.load(config_path), factory)
+            self.assertEqual(created, [("qwen", "model-a"), ("qwen", "model-b")])
+
             first = manager.get("qwen", model="model-a")
             again = manager.get("qwen", model="model-a")
             fallback = manager.next_fallback("qwen", current_model="model-a")

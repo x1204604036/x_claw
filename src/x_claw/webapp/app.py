@@ -7,25 +7,18 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
-from ..providers import create_provider
-from ..runtime import configure, initialize
-from ..runtime.config import get_config
+from ..application import bootstrap
 from .middleware import RequestLoggingMiddleware
-from .routers import (
-    build_catalog_router,
-    build_chat_router,
-    build_knowledge_router,
-    build_records_router,
-)
 
 
-def create_app(
-    config_path: str | Path | None = None,
-    *,
-    provider_factory=create_provider,
-) -> FastAPI:
-    configure(config_path, provider_factory=provider_factory)
-    initialize()
+def create_app(config_path: str | Path | None = None) -> FastAPI:
+    bootstrap.initialize(config_path)
+    from .routers import (
+        build_catalog_router,
+        build_chat_router,
+        build_knowledge_router,
+        build_records_router,
+    )
 
     app = FastAPI(
         title="x_claw API",

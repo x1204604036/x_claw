@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .multi_agent import MultiAgentHooks, MultiAgentRequest
-from .routing import RoutingRequest
+from ..agents.registry import AgentRegistry
+from ..config import AppConfig
+from ..providers.manager import ProviderManager
+from .inbox import AgentInbox
+from .multi_agent import MultiAgentExecutor, MultiAgentHooks, MultiAgentRequest
+from .routing import RoutingRequest, RoutingService
 from .turn import TurnExecutor
 from .turn_models import TurnHooks, TurnRequest
 
@@ -32,14 +36,14 @@ class MultiAgentCommand:
 class ConversationService:
     def __init__(
         self,
-        config,
-        agents,
-        routing,
-        models,
-        inbox,
+        config: AppConfig,
+        agents: AgentRegistry,
+        routing: RoutingService,
+        models: ProviderManager,
+        inbox: AgentInbox,
         turn_executor: TurnExecutor,
         *,
-        multi_executor=None,
+        multi_executor: MultiAgentExecutor | None = None,
     ) -> None:
         self.config = config
         self.agents = agents

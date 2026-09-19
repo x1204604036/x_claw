@@ -7,9 +7,9 @@ from tests.test_domain_runtime import write_config
 
 class ApplicationRuntimeTest(unittest.TestCase):
     def tearDown(self) -> None:
-        from x_claw.runtime import reset
+        from x_claw.application.services import services
 
-        reset()
+        services.reset()
 
     def test_conversations_resolves_one_complete_application_runtime(self) -> None:
         from x_claw.application.runtime import get_runtime
@@ -27,7 +27,8 @@ class ApplicationRuntimeTest(unittest.TestCase):
         self.assertIs(service.multi_executor, runtime.multi_agent_executor)
 
     def test_router_factories_build_without_service_arguments(self) -> None:
-        from x_claw.runtime import configure
+        from x_claw.application.bootstrap import build_services
+        from x_claw.application.services import services
         from x_claw.webapp.routers import (
             build_catalog_router,
             build_chat_router,
@@ -36,7 +37,7 @@ class ApplicationRuntimeTest(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as temporary:
-            configure(write_config(Path(temporary)))
+            services.install(build_services(write_config(Path(temporary))))
             routers = (
                 build_catalog_router(),
                 build_chat_router(),

@@ -1,86 +1,51 @@
-"""Process-level configuration and domain runtime coordination."""
+"""Deprecated compatibility lifecycle backed by explicit services."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from threading import RLock
-from typing import Callable, TypeVar, cast
-
-from ..providers import create_provider
-
-
-T = TypeVar("T")
+from ..application import bootstrap
 
 
 class RuntimeAlreadyInitialized(RuntimeError):
-    """Raised when startup settings change after runtime resolution."""
+    pass
 
 
 class RuntimeInitializationError(RuntimeError):
-    """Raised when runtime domains recursively depend on each other."""
+    pass
 
 
 @dataclass(frozen=True, slots=True)
 class RuntimeSettings:
     config_path: str | Path | None
-    provider_factory: Callable
 
 
-_lock = RLock()
-_settings = RuntimeSettings(None, create_provider)
-_domains: dict[str, object] = {}
-_resolving: list[str] = []
+_settings = RuntimeSettings(None)
+_initialized = False
 
 
 def configure(
     config_path: str | Path | None = None,
-    *,
-    provider_factory: Callable = create_provider,
 ) -> None:
-    """Record startup inputs before the first domain is resolved."""
     global _settings
-    with _lock:
-        if _domains:
-            raise RuntimeAlreadyInitialized(
-                "运行时已初始化；如需更换配置，请先调用 reset()"
-            )
-        _settings = RuntimeSettings(config_path, provider_factory)
-
-
-def resolve_domain(name: str, builder: Callable[[RuntimeSettings], T]) -> T:
-    """Build and cache a named runtime domain."""
-    with _lock:
-        if name in _domains:
-            return cast(T, _domains[name])
-        if name in _resolving:
-            chain = " -> ".join((*_resolving, name))
-            raise RuntimeInitializationError(f"运行时存在递归依赖：{chain}")
-        _resolving.append(name)
-        try:
-            instance = builder(_settings)
-        finally:
-            _resolving.pop()
-        _domains[name] = instance
-        return instance
+    _settings = RuntimeSettings(config_path)
 
 
 def initialize() -> None:
-    """Resolve the top-level application runtime."""
-    from ..application.runtime import get_runtime
-
-    get_runtime()
+    global _initialized
+    bootstrap.initialize(_settings.config_path)
+    _initialized = True
 
 
 def is_initialized() -> bool:
-    with _lock:
-        return bool(_domains)
+    return _initialized
 
 
 def reset() -> None:
-    """Discard all cached domains and restore default startup settings."""
-    global _settings
-    with _lock:
-        _domains.clear()
-        _resolving.clear()
-        _settings = RuntimeSettings(None, create_provider)
+    global _initialized, _settings
+    _initialized = False
+    _settings = RuntimeSettings(None)
+
+
+def resolve_domain(name, builder):
+    raise RuntimeInitializationError("领域运行时已移除；请使用 application.services")

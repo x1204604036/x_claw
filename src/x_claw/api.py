@@ -16,9 +16,9 @@ async def _relay_stream(request, _services, request_id, task, channel, *, detach
     if _services is not None:
         runs = getattr(_services, "runs", None)
     else:
-        from .storage.runtime import get_runtime as get_storage_runtime
+        from .application import services
 
-        runs = get_storage_runtime().runs
+        runs = services.runs
     async for event in relay_stream(
         request,
         request_id,

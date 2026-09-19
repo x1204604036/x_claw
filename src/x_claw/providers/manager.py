@@ -29,19 +29,16 @@ class ModelTransition:
 
 
 class ProviderManager:
-    def __init__(self, config: AppConfig, provider_factory=create_provider) -> None:
+    def __init__(self, config: AppConfig) -> None:
         self.config = config
-        self._factory = provider_factory
         self._gates: dict[str, asyncio.Semaphore] = {}
         self._providers: dict[tuple[str, str], object] = {}
+        self._preload()
 
     def get(self, name: str | None = None, *, model: str | None = None):
         provider_name = self._canonical_name(name or self.config.default_provider)
         selected_model = self.config.resolve_model(provider_name, model)
-        cache_key = (provider_name, selected_model)
-        if cache_key not in self._providers:
-            self._providers[cache_key] = self._create(provider_name, selected_model)
-        return self._providers[cache_key]
+        return self._providers[(provider_name, selected_model)]
 
     def select(
         self,
@@ -94,9 +91,28 @@ class ProviderManager:
 
     def clear_cache(self) -> None:
         self._providers.clear()
+        self._gates.clear()
+        self._preload()
+
+    def _preload(self) -> None:
+        for name, provider_config in self.config.providers.items():
+            provider_name = self._canonical_name(name)
+            for model in provider_config.models:
+                self._providers[(provider_name, model)] = self._create(
+                    provider_name,
+                    model,
+                )
+        for agent in self.config.agents.values():
+            if agent.provider != "fake":
+                continue
+            model = self.config.resolve_model("fake", agent.model)
+            self._providers.setdefault(
+                ("fake", model),
+                self._create("fake", model),
+            )
 
     def _create(self, provider_name: str, model: str):
-        provider = self._factory(self.config, provider_name, model=model)
+        provider = create_provider(self.config, provider_name, model=model)
         gate = self._gates.setdefault(
             provider.name,
             asyncio.Semaphore(max(1, self.config.provider_max_concurrency)),

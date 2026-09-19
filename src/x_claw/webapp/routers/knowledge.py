@@ -4,15 +4,14 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException
 
-from ...retrieval.runtime import get_runtime as get_retrieval_runtime
+from ...application.bootstrap import knowledge_indexer, knowledge_repository, knowledge_retriever
 from ..schemas import KnowledgeDocumentRequest
 
 
 def build_knowledge_router() -> APIRouter:
-    retrieval = get_retrieval_runtime()
-    indexer = retrieval.knowledge_indexer
-    repository = retrieval.knowledge_repository
-    retriever = retrieval.knowledge_retriever
+    indexer = knowledge_indexer
+    repository = knowledge_repository
+    retriever = knowledge_retriever
     router = APIRouter(prefix="/v1/knowledge", tags=["knowledge"])
 
     @router.post("/documents", status_code=201)

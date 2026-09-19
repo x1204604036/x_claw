@@ -1,20 +1,7 @@
-"""Shared Agent registry for the running process."""
+"""Deprecated compatibility access to explicitly installed services."""
 
-from dataclasses import dataclass
-
-from ..runtime import RuntimeSettings, resolve_domain
-from ..runtime.config import get_config
-from .registry import AgentRegistry
+from ..application import services
 
 
-@dataclass(frozen=True, slots=True)
-class AgentRuntime:
-    agents: AgentRegistry
-
-
-def _build(settings: RuntimeSettings) -> AgentRuntime:
-    return AgentRuntime(AgentRegistry(get_config().agents.values()))
-
-
-def get_runtime() -> AgentRuntime:
-    return resolve_domain("agents", _build)
+def get_runtime():
+    return services

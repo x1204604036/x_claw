@@ -1,20 +1,7 @@
-"""Shared model provider manager for the running process."""
+"""Deprecated compatibility access to explicitly installed services."""
 
-from dataclasses import dataclass
-
-from ..runtime import RuntimeSettings, resolve_domain
-from ..runtime.config import get_config
-from .manager import ProviderManager
+from ..application import services
 
 
-@dataclass(frozen=True, slots=True)
-class ProviderRuntime:
-    models: ProviderManager
-
-
-def _build(settings: RuntimeSettings) -> ProviderRuntime:
-    return ProviderRuntime(ProviderManager(get_config(), settings.provider_factory))
-
-
-def get_runtime() -> ProviderRuntime:
-    return resolve_domain("providers", _build)
+def get_runtime():
+    return services

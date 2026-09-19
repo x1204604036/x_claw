@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from ..config import AppConfig
 from ..core.protocols import LLMProvider
+from .fake import FakeProvider
 from .ollama import OllamaProvider
 from .openai_compatible import OpenAICompatibleProvider
 from .qwen import QwenProvider
@@ -17,6 +18,10 @@ def create_provider(
     model: str | None = None,
 ) -> LLMProvider:
     provider_name = (name or config.default_provider).lower()
+    if provider_name == "fake":
+        provider = FakeProvider(())
+        provider.model = config.resolve_model("fake", model)
+        return provider
     if provider_name == "qwen":
         provider_config = config.providers["qwen"]
         selected_model = config.resolve_model(provider_name, model)

@@ -1,25 +1,7 @@
-"""Shared memory instances for the running process."""
+"""Deprecated compatibility access to explicitly installed services."""
 
-from dataclasses import dataclass
-
-from ..application.context import MemoryContextLoader
-from ..runtime import RuntimeSettings, resolve_domain
-from ..runtime.config import get_config
-from ..storage.memories import MemoryStore
-from ..storage.runtime import get_runtime as get_storage_runtime
+from ..application import services
 
 
-@dataclass(frozen=True, slots=True)
-class MemoryRuntime:
-    memories: MemoryStore
-    memory_context: MemoryContextLoader
-
-
-def _build(settings: RuntimeSettings) -> MemoryRuntime:
-    config = get_config()
-    memories = get_storage_runtime().memories
-    return MemoryRuntime(memories, MemoryContextLoader(config, memories))
-
-
-def get_runtime() -> MemoryRuntime:
-    return resolve_domain("memory", _build)
+def get_runtime():
+    return services
