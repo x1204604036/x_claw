@@ -6,34 +6,83 @@
 
 ## 快速开始
 
-环境要求：
+以下命令都在项目根目录执行。需要 **Python 3.12 或更高版本**、网络连接（用于安装 Python 依赖），以及一个可用的大模型服务。下面以阿里云百炼的 Qwen 为例；请先按[百炼官方说明](https://help.aliyun.com/zh/model-studio/get-api-key)准备 API Key。
 
-- Python 3.12 或更高版本
-- 一个可用的大模型服务；仓库当前的 `config.toml` 默认使用本机 Ollama
+### 1. 创建虚拟环境并安装依赖
 
-在项目根目录执行：
+macOS（终端）：
 
 ```bash
+python3.12 --version
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -e .
+```
+
+Windows（PowerShell）：
+
+```powershell
+py -3.12 --version
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+```
+
+如果尚未安装 Python，请先安装 3.12 或更高版本；上面的版本检查命令应能正常输出版本号。安装命令会从 `pyproject.toml` 安装本项目及其运行依赖，无需另外逐个安装 FastAPI 等包。若使用更高版本的 Python，将命令中的 `3.12` 换成已安装的版本。
+
+### 2. 准备配置并选择 Qwen 模型
+
+如果项目根目录还没有 `config.toml`，先从示例创建：
+
+```bash
+# macOS
+cp config.example.toml config.toml
+```
+
+```powershell
+# Windows PowerShell
+Copy-Item config.example.toml config.toml
+```
+
+打开 `config.toml`，确认以下配置（仓库已有的 `config.toml` 可能默认使用 Ollama，需要改为 `qwen`）：
+
+```toml
+default_provider = "qwen"
+
+[providers.qwen]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+model = "qwen3.6-plus"
+models = ["qwen3.6-plus"]
+api_key_env = "DASHSCOPE_API_KEY"
+```
+
+要指定其他 Qwen 模型，修改 `[providers.qwen]` 下的 `model`，并把同一个模型名加入 `models`；`models` 也是网页里的可选模型列表。模型名须是你的百炼账号和接入地址实际支持的名称；示例 `base_url` 对应中国内地接入地址，其他地域需使用该地域的 API Key 和接入地址。`api_key_env` 填的是环境变量**名称**，不要把密钥写进 `config.toml`。
+
+### 3. 设置密钥并启动
+
+macOS（在同一个终端窗口执行）：
+
+```bash
+export DASHSCOPE_API_KEY="你的百炼 API Key"
 ./start.sh
 ```
 
-脚本会自动创建 `.venv`、安装项目依赖，并在缺少 `config.toml` 时复制 `config.example.toml`。服务启动后访问：
+Windows PowerShell（在同一个窗口执行）：
 
-```text
-http://127.0.0.1:8000
+```powershell
+$env:DASHSCOPE_API_KEY = "你的百炼 API Key"
+.\.venv\Scripts\python.exe -m x_claw
 ```
 
-端口被占用时可以临时调整：
+这些环境变量设置只对当前终端会话有效。macOS 也可以在项目根目录创建不提交到 Git 的 `.env` 文件，写入 `DASHSCOPE_API_KEY="你的百炼APIKey"`；`start.sh` 会在启动时加载它。Windows 上述启动命令不会自动读取 `.env`，请使用 PowerShell 的 `$env:` 设置方式。
 
-```bash
-X_CLAW_PORT=8010 ./start.sh
-```
+服务启动后，打开 <http://127.0.0.1:8000>，在页面发一条消息确认模型可用。修改 `config.toml` 后需要重启服务。macOS 的 `start.sh` 还会在缺少虚拟环境、依赖或配置文件时自动准备它们；Windows 使用上面的手动安装流程。
 
-更完整的安装和配置说明见 [快速上手](docs/getting-started.md)。
+端口被占用时，macOS 可运行 `X_CLAW_PORT=8010 ./start.sh`，Windows 可运行 `.\.venv\Scripts\python.exe -m x_claw --port 8010`，然后访问 `http://127.0.0.1:8010`。
+
+更多 Provider 和常见问题见 [快速上手](docs/getting-started.md)。
 
 ## 当前能力
 
-- 单 Agent 和多 Agent 流式对话
+- 单 Agent 流式对话
 - Session 历史上下文、摘要和长期 Memory
 - 基于请求内容的意图识别与 Agent 路由
 - ReAct 循环和 Tool 调用
@@ -74,7 +123,7 @@ X_CLAW_PORT=8010 ./start.sh
 - `skill_directories`：Skill 搜索目录
 - `workspace`：数据库、日志和产物目录
 - `retrieval`：知识库切片与检索参数
-- 上下文、超时、并发、Token、Tool 和多 Agent 预算
+- 上下文、超时、并发、Token 和 Tool 预算
 
 当前模型的取值优先级为：
 
@@ -95,13 +144,19 @@ export DASHSCOPE_API_KEY="your-key"
 
 ## Agent、Tool、Skill 与 Memory
 
-Agent 是 `AgentSpec` 配置对象，定义角色 Prompt、可用 Tool、可选 Skill、模型、最大步骤和 Memory 范围。内置角色包括 `assistant`、`supervisor`、`researcher` 和 `reviewer`，均可在 `config.toml` 中覆盖。
+当前只启用 `assistant` Agent。其 `AgentSpec` 配置定义 Prompt、可用 Tool、可选 Skill、模型、最大步骤和 Memory 范围，可在 `config.toml` 中覆盖。
 
 Tool 是可执行动作。全局 `tool_policy` 先给出基础权限，Agent 可以进一步覆盖，但 Agent 未声明的 Tool 会被禁用。
 
-Skill 是存放在 `skill_directories` 下的 `SKILL.md`。每轮对话会根据 Query、Agent 允许的 Skill 和当前可用 Tool 选择 Skill，然后把其说明加入系统 Prompt；Skill 本身不会获得额外 Tool 权限。
+Skill 是存放在 `skill_directories` 下的 `SKILL.md`。启动时及每轮对话前会重新扫描目录；运行中新增 Skill 会在下一轮对话被发现。只有被当前 Agent 的 `skills` 列表允许、且所需 Tool 可用的 Skill 才会加载说明；Skill 本身不会获得额外 Tool 权限。
 
 Memory 分为 `shared`、`session` 和 `none` 三种 Agent 范围。系统只把确认后的长期记忆注入 Prompt，新提取内容先作为候选保存在网页中供用户确认或拒绝。
+
+每次模型调用前都会对完整输入（系统 Prompt、摘要、Memory、Skill、历史、当前消息和 Tool Schema）做预算检查，预留输出 Token 和安全余量。已知 OpenAI tokenizer 使用 `tiktoken` 统计文本；消息协议的额外 Token 仍为估算。Qwen、Ollama 等未提供对应 tokenizer 的模型使用通用 `cl100k_base` 加 25% 安全系数估算，无法保证与模型实际分词一致；tokenizer 不可用时回退 UTF-8 字节估算。事件 `context.request.planned.token_count_method` 会标明方法，实际 usage 为最终统计依据。首次使用 tokenizer 需要下载其公开数据；离线部署请预先准备 tiktoken 缓存。
+
+只有 `completed` Run 的消息和无 Run 的导入消息会进入后续模型上下文。失败、取消和中断的消息仍保留在审计历史中；Session fork 也遵循此边界，且不允许截断未配对的 Tool Call。结构化会话摘要按消息 ID 增量保存目标、背景、决定、约束、待办和工具产物摘录，并保留来源 ID；当前使用本地提取式摘要，不增加模型调用。
+
+历史接口 `GET /v1/sessions/{id}?limit=50&before_id=123` 按稳定消息 ID 分页，返回 `has_more`、`next_before_id` 和每条消息的 `id`、`run_status`。网页可点击“加载更早消息”。对话上下文仅加载最近的完整轮次，较早消息按每批 200 条推进摘要，不再每轮加载整个 Session。
 
 ## 数据与日志
 
@@ -126,8 +181,8 @@ workspace/
 ```text
 src/x_claw/
 ├── webapp/          # FastAPI、中间件、路由、Schema、Web 工具函数
-├── application/     # 对话用例、路由、上下文、多 Agent、Turn 流程
-├── agents/          # Agent 定义、注册表、运行时和多 Agent 辅助对象
+├── application/     # 对话用例、上下文和 Turn 流程
+├── agents/          # Agent 定义、注册表和运行时
 ├── core/            # ReAct、模型调用、Tool 调度、预算和事件
 ├── providers/       # 模型 Provider、选择、缓存、重试、并发和降级
 ├── tools/           # Tool 注册、策略、校验、执行和内置 Tool
