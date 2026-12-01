@@ -51,13 +51,23 @@ def update_summary(
     recorder: RunRecorder,
     *,
     summary_max_chars: int,
+    retained_count: int | None = None,
 ):
     current = summaries.get(session_id)
-    if dropped_count <= 0:
+    if dropped_count <= 0 and retained_count is None:
         return current
-    rows = sessions.message_rows(session_id)[:dropped_count]
     covered_id = int(current["covered_message_id"]) if current else 0
-    fresh_rows = [row for row in rows if int(row["id"]) > covered_id]
+    # Use stable committed IDs, not positions in an externally supplied history.
+    with sessions.database.connect() as connection:
+        condition = "m.session_id=? AND (m.run_id IS NULL OR r.status='completed')"
+        if retained_count is None:
+            boundary = connection.execute(f'SELECT m.id FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE {condition} ORDER BY m.id LIMIT 1 OFFSET ?', (session_id, dropped_count - 1)).fetchone()
+        else:
+            boundary = connection.execute(f'SELECT m.id FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE {condition} ORDER BY m.id DESC LIMIT 1 OFFSET ?', (session_id, retained_count)).fetchone()
+        if not boundary or boundary['id'] <= covered_id:
+            return current
+        fresh_rows = connection.execute(f'SELECT m.* FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE {condition} AND m.id > ? AND m.id <= ? ORDER BY m.id LIMIT 200', (session_id, covered_id, boundary['id'])).fetchall()
+        fresh_rows = [dict(row) for row in fresh_rows]
     if not fresh_rows:
         return current
     recorder.emit(
@@ -65,7 +75,7 @@ def update_summary(
         {
             "new_message_count": len(fresh_rows),
             "previous_covered_message_id": covered_id,
-            "method": "extractive-v1",
+            "method": "structured-extractive-v2",
         },
     )
     summarizer = ExtractiveSummarizer(max_chars=summary_max_chars)
@@ -75,6 +85,13 @@ def update_summary(
             previous_summary=current["content"] if current else None,
         )
         new_covered_id = int(fresh_rows[-1]["id"])
+        while new_covered_id < boundary['id']:
+            with sessions.database.connect() as connection:
+                batch = connection.execute(f'SELECT m.* FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE {condition} AND m.id > ? AND m.id <= ? ORDER BY m.id LIMIT 200', (session_id, new_covered_id, boundary['id'])).fetchall()
+            if not batch:
+                break
+            content = summarizer.summarize([dict(row) for row in batch], previous_summary=content)
+            new_covered_id = int(batch[-1]['id'])
         summaries.upsert(
             session_id,
             content,
@@ -190,19 +207,46 @@ def extract_memory_candidates(
 def select_skills(
     config: AppConfig,
     tools: ToolRegistry,
-    query: str,
     recorder: RunRecorder,
     *,
     available_tools: set[str] | None = None,
     allowed_skills: set[str] | None = None,
+    selected_skills: tuple[str, ...] | None = None,
+    registry: SkillRegistry | None = None,
 ) -> list[SkillContent]:
     effective_tools = tools.names() if available_tools is None else available_tools
     recorder.emit(
         "skill.discovery.started",
         {"directories": [str(path) for path in config.skill_directories]},
     )
-    registry = SkillRegistry()
+    registry = registry or SkillRegistry()
     registry.discover(config.skill_directories)
+    if selected_skills is not None:
+        loaded: list[SkillContent] = []
+        for name in selected_skills:
+            if allowed_skills is not None and name not in allowed_skills:
+                recorder.emit("skill.skipped", {"name": name, "reason": "not_allowed"})
+                continue
+            try:
+                descriptor = registry.get(name)
+            except KeyError:
+                recorder.emit("skill.skipped", {"name": name, "reason": "not_found"})
+                continue
+            missing = sorted(set(descriptor.metadata.required_tools) - effective_tools)
+            if missing:
+                recorder.emit("skill.skipped", {"name": name, "reason": "missing_tools", "missing_tools": missing})
+                continue
+            try:
+                content = registry.load(name)
+                loaded.append(content)
+                recorder.emit("skill.loaded", {"name": name, "version": content.descriptor.metadata.version, "content_hash": content.content_hash})
+            except (KeyError, OSError, ValueError) as exc:
+                recorder.emit("skill.validation.failed", {"name": name, "message": str(exc)})
+                continue
+        if loaded:
+            recorder.emit("skill.injected", {"skills": [item.descriptor.metadata.name for item in loaded]})
+        recorder.emit("skill.selection.completed", {"matches": [{"name": item.descriptor.metadata.name} for item in loaded], "skipped_count": 0})
+        return loaded
     recorder.emit(
         "skill.discovery.completed",
         {
@@ -220,23 +264,19 @@ def select_skills(
     recorder.emit(
         "skill.selection.started",
         {
-            "query": query,
             "available_tools": sorted(effective_tools),
-            "limit": config.max_selected_skills,
         },
     )
     selection = SkillSelector().select(
-        query,
         registry,
         available_tools=effective_tools,
         allowed_skills=allowed_skills,
-        limit=config.max_selected_skills,
     )
     recorder.emit(
         "skill.selection.completed",
         {
             "matches": [
-                {"name": match.descriptor.metadata.name, "score": match.score}
+                {"name": match.descriptor.metadata.name}
                 for match in selection.matches
             ],
             "skipped_count": len(selection.skipped),
@@ -266,7 +306,6 @@ def select_skills(
             {
                 "name": name,
                 "version": content.descriptor.metadata.version,
-                "score": match.score,
                 "content_hash": content.content_hash,
                 "path": str(content.descriptor.path),
             },

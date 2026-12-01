@@ -220,7 +220,7 @@ class AgentLoopTest(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-    async def test_context_overflow_compacts_and_retries_once(self) -> None:
+    async def test_context_is_compacted_before_provider_overflow(self) -> None:
         class OverflowOnceProvider:
             name = "fake"
             model = "fake-model"
@@ -230,7 +230,7 @@ class AgentLoopTest(unittest.IsolatedAsyncioTestCase):
 
             async def generate(self, messages, tools):
                 self.requests.append(list(messages))
-                if len(self.requests) == 1:
+                if len(messages) > 2:
                     raise ProviderResponseError(
                         "context_length_exceeded: prompt is too long",
                         status_code=400,
@@ -250,8 +250,8 @@ class AgentLoopTest(unittest.IsolatedAsyncioTestCase):
         ).run("继续", history)
 
         self.assertEqual(answer, "已恢复")
-        self.assertEqual(len(provider.requests), 2)
-        self.assertLess(len(provider.requests[1]), len(provider.requests[0]))
+        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual(len(provider.requests[0]), 2)
 
     async def test_lifecycle_hooks_follow_the_real_react_sequence(self) -> None:
         calls: list[str] = []

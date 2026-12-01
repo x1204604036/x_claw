@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from ..agents.loop import AgentLoop
 from ..config import AppConfig
 from ..core.budget import BudgetLimits
-from ..core.context import ContextCompactor, ContextSelection
+from ..core.context import CompactionResult, ContextCompactor, ContextSelection
+from ..core.tokens import TokenCounter
 from ..core.models import Message
-from ..memory import MemoryExtractor
+from ..memory import ExtractiveSummarizer, MemoryExtractor
 from ..observability import RunRecorder
 from ..prompts import ASSISTANT_SYSTEM_PROMPT, assemble_system_prompt
 from ..storage import (
@@ -25,6 +26,7 @@ from ..tools import (
     ToolPolicy,
     ToolRegistry,
 )
+from ..skills import SkillRegistry
 from .context import extract_memory_candidates, select_skills, update_summary
 from .turn_models import TurnHooks, TurnOptions, TurnRequest, TurnResult, TurnState
 
@@ -42,6 +44,7 @@ class TurnExecutor:
         tools: ToolRegistry,
         *,
         memory_extractor: MemoryExtractor | None = None,
+        skills: SkillRegistry | None = None,
     ) -> None:
         self.pipeline = TurnPipeline(
             config,
@@ -51,6 +54,7 @@ class TurnExecutor:
             summaries,
             tools,
             memory_extractor=memory_extractor,
+            skills=skills,
         )
 
     async def execute(
@@ -103,6 +107,7 @@ class TurnPipeline:
         tools: ToolRegistry,
         *,
         memory_extractor: MemoryExtractor | None = None,
+        skills: SkillRegistry | None = None,
     ) -> None:
         self.config = config
         self.sessions = sessions
@@ -111,6 +116,9 @@ class TurnPipeline:
         self.summaries = summaries
         self.tools = tools
         self.memory_extractor = memory_extractor
+        self.skills = skills or SkillRegistry()
+        if not self.skills.list():
+            self.skills.discover(config.skill_directories)
 
     async def execute(
         self,
@@ -194,7 +202,7 @@ class TurnPipeline:
         if request.routing:
             decision = request.routing
             recorder.emit(
-                "intent.detected",
+                "routing.decided",
                 {
                     "name": decision.intent.name,
                     "recommended_agent": decision.primary_agent,
@@ -202,6 +210,7 @@ class TurnPipeline:
                     "reason": decision.reason,
                     "strategy": decision.strategy,
                     "execution_mode": decision.execution_mode,
+                    "skills": list(decision.skills),
                 },
             )
         return state
@@ -236,11 +245,15 @@ class TurnPipeline:
             else config.max_context_tokens
         )
         output_reserve = provider_config.max_output_tokens if provider_config else 1024
-        effective_tokens = min(config.max_context_tokens, max(1, context_window - output_reserve))
+        effective_tokens = (
+            min(config.max_context_tokens, max(1, context_window - output_reserve - 64))
+            if provider_config else config.max_context_tokens
+        )
         compactor = ContextCompactor(
             max_messages=config.max_context_messages,
             max_tokens=effective_tokens,
             max_tool_result_chars=min(config.max_tool_result_chars, 4000),
+            token_counter=TokenCounter(provider.model),
         )
         budget = options.budget
         agent_loop = AgentLoop(
@@ -298,15 +311,16 @@ class TurnPipeline:
         skills = select_skills(
             config,
             self.tools,
-            request.query,
             recorder,
             available_tools=capabilities.tool_pipeline.available_tools,
             allowed_skills=set(request.agent_spec.skills) if request.agent_spec else None,
+            selected_skills=request.selected_skills,
+            registry=self.skills,
         )
         history = (
             [*request.history, *followups]
             if request.history is not None
-            else self.sessions.get_messages(request.session_id)
+            else [*self.sessions.get_history(request.session_id, limit=config.max_context_messages), *followups]
         )
         selection = capabilities.context_compactor.compact(
             history,
@@ -321,26 +335,62 @@ class TurnPipeline:
             selection.dropped_count,
             recorder,
             summary_max_chars=config.summary_max_chars,
+            retained_count=max(0, selection.selected_count - len(followups)),
         )
-        if summary:
-            recorder.emit(
-                "summary.injected",
-                {
-                    "covered_message_id": summary["covered_message_id"],
-                    "version": summary["version"],
-                },
-            )
         memory_scope = request.agent_spec.memory_scope if request.agent_spec else "shared"
         memory_enabled = memory_scope != "none"
         memory_session_id = request.session_id if memory_scope == "session" else None
         recalled = self._recall_memories(state, memory_scope, memory_session_id, memory_enabled)
-        prompt = assemble_system_prompt(
-            request.agent_spec.system_prompt if request.agent_spec else ASSISTANT_SYSTEM_PROMPT,
-            summary=summary["content"] if summary else None,
-            memories=recalled,
-            skills=skills,
-        )
+        base = request.agent_spec.system_prompt if request.agent_spec else ASSISTANT_SYSTEM_PROMPT
+        summary_content = summary['content'] if summary else None
+        summary_disabled = False
+        tools = self.tools.schemas(capabilities.tool_pipeline.available_tools)
+        while True:
+            prompt = assemble_system_prompt(base, summary=summary_content, memories=recalled, skills=skills)
+            try:
+                planned = capabilities.context_compactor.plan([
+                    Message(role='system', content=prompt.render()),
+                    *selection.messages, Message(role='user', content=request.query),
+                ], tools=tools)
+                if planned.dropped_count:
+                    updated = update_summary(
+                        self.sessions, self.summaries, request.session_id, 0, recorder,
+                        summary_max_chars=config.summary_max_chars,
+                        retained_count=max(0, len(planned.messages) - 2 - sum(any(m is f for m in planned.messages) for f in followups)),
+                    )
+                    if updated and (not summary or updated['covered_message_id'] > summary['covered_message_id']):
+                        summary = updated
+                        if not summary_disabled:
+                            summary_content = updated['content']
+                            continue
+                break
+            except ValueError:
+                if skills:
+                    skills = skills[:-1]
+                elif recalled:
+                    recalled = recalled[:-1]
+                elif summary_content:
+                    summary_disabled = True
+                    if len(summary_content) > 300:
+                        summary_content = ExtractiveSummarizer(
+                            max_chars=max(200, len(summary_content) // 2),
+                        ).summarize([], previous_summary=summary_content)
+                    else:
+                        summary_content = None
+                else:
+                    raise
+                recorder.emit('context.optional_section.dropped', {'reason': 'input_budget'})
+        selection = CompactionResult(planned.messages[1:-1], selection.loaded_count, len(planned.messages) - 2,
+            selection.loaded_count - len(planned.messages) + 2, planned.estimated_tokens,
+            planned.trimmed_tool_results, planned.reason)
+        recorder.emit('context.request.planned', {'input_tokens': planned.estimated_tokens, 'token_count_method': capabilities.context_compactor.token_counter.method, 'input_budget': capabilities.effective_context_tokens})
         sections = prompt.snapshot()
+        for item in recalled:
+            self.memories.record_usage(item, state.run_id, request.query)
+        if recalled:
+            recorder.emit('memory.injected', {'memory_ids': [item.id for item in recalled], 'scope': memory_scope})
+        if summary_content and summary:
+            recorder.emit('summary.injected', {'covered_message_id': summary['covered_message_id'], 'version': summary['version']})
         recorder.set_prompt_sections(sections)
         recorder.emit(
             "prompt.resolved",
@@ -533,11 +583,4 @@ class TurnPipeline:
                 ],
             },
         )
-        for item in recalled:
-            self.memories.record_usage(item, state.run_id, query)
-        if recalled:
-            recorder.emit(
-                "memory.injected",
-                {"memory_ids": [item.id for item in recalled], "scope": scope},
-            )
         return recalled

@@ -7,7 +7,9 @@ from x_claw.config import AppConfig
 from x_claw.core.models import Message, ModelResponse
 from x_claw.providers.fake import FakeProvider
 from x_claw.skills import SkillRegistry, SkillSelector
+from x_claw.application.context import select_skills
 from x_claw.storage import Database, RunStore, SessionStore
+from x_claw.tools.factory import build_tool_registry
 
 
 VALID_SKILL = """---
@@ -26,6 +28,36 @@ keywords: [计算, 算术, calculator]
 
 
 class SkillRegistryTest(unittest.TestCase):
+    def test_next_turn_discovers_new_skill_in_existing_registry(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            first = root / "calculator-guide"
+            first.mkdir()
+            (first / "SKILL.md").write_text(VALID_SKILL, encoding="utf-8")
+            registry = SkillRegistry()
+            registry.discover([root])
+
+            added = root / "new-guide"
+            added.mkdir()
+            (added / "SKILL.md").write_text(
+                "---\nname: new-guide\ndescription: 新增指引\nversion: 1.0.0\n"
+                "required_tools: [calculator]\n---\n\n新的操作说明。\n",
+                encoding="utf-8",
+            )
+            class Recorder:
+                def emit(self, *args, **kwargs) -> None:
+                    pass
+
+            loaded = select_skills(
+                AppConfig(workspace=root, skill_directories=(root,)),
+                build_tool_registry(),
+                Recorder(),
+                registry=registry,
+            )
+
+            self.assertIn("new-guide", [item.descriptor.metadata.name for item in loaded])
+            self.assertEqual(registry.get("new-guide").metadata.version, "1.0.0")
+
     def test_discovers_metadata_and_loads_body_on_demand(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -83,7 +115,6 @@ class SkillRegistryTest(unittest.TestCase):
             registry.discover([root])
 
             selection = SkillSelector().select(
-                "帮我计算 2+2",
                 registry,
                 available_tools=set(),
             )
@@ -91,13 +122,12 @@ class SkillRegistryTest(unittest.TestCase):
             self.assertEqual(selection.matches, ())
             self.assertEqual(selection.skipped[0]["reason"], "missing_tools")
 
-    def test_web_research_skill_matches_realtime_source_query(self) -> None:
+    def test_web_research_skill_is_available_with_required_tools(self) -> None:
         root = Path(__file__).resolve().parents[1] / "workspace" / "skills"
         registry = SkillRegistry()
         registry.discover([root])
 
         selection = SkillSelector().select(
-            "联网查询最新 Python 版本并给出官方来源",
             registry,
             available_tools={"web_search", "web_fetch"},
         )
@@ -107,6 +137,33 @@ class SkillRegistryTest(unittest.TestCase):
         content = registry.load("web-research")
         self.assertIn("web_search", content.instructions)
         self.assertIn("来源", content.instructions)
+
+    def test_selector_returns_all_eligible_skills_without_scoring(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            skill_dir = root / "calculator-guide"
+            skill_dir.mkdir()
+            (skill_dir / "SKILL.md").write_text(VALID_SKILL, encoding="utf-8")
+            other = root / "plain-guide"
+            other.mkdir()
+            (other / "SKILL.md").write_text(
+                "---\nname: plain-guide\ndescription: 通用指引\nversion: 1.0.0\n---\n\n通用正文。\n",
+                encoding="utf-8",
+            )
+            registry = SkillRegistry()
+            registry.discover([root])
+
+            selection = SkillSelector().select(
+                registry,
+                available_tools={"calculator"},
+                allowed_skills={"calculator-guide", "plain-guide"},
+            )
+
+            self.assertEqual(
+                [item.descriptor.metadata.name for item in selection.matches],
+                ["calculator-guide", "plain-guide"],
+            )
+            self.assertFalse(hasattr(selection.matches[0], "score"))
 
 
 class SkillRuntimeTest(unittest.IsolatedAsyncioTestCase):

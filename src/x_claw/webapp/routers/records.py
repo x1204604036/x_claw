@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...application.bootstrap import agent_tasks, approvals, inbox, memories, request_tasks, runs, sessions
 from ...observability import audit_logger
@@ -144,12 +144,12 @@ def build_records_router() -> APIRouter:
         return {"session_id": sessions.ensure(title="Web 新对话")}
 
     @router.get("/sessions/{session_id}")
-    async def get_session(session_id: str):
-        rows = sessions.message_rows(session_id)
-        if not rows and not any(
-            row["id"] == session_id for row in sessions.list()
-        ):
+    async def get_session(session_id: str, limit: int = Query(default=50, ge=1, le=200), before_id: int | None = Query(default=None, ge=1)):
+        if not sessions.exists(session_id):
             raise HTTPException(404, "Session 不存在")
+        rows = sessions.message_page(session_id, limit=limit + 1, before_id=before_id, visible_only=True)
+        has_more = len(rows) > limit
+        rows = rows[-limit:]
         traces: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             run_id = row["run_id"]
@@ -157,8 +157,12 @@ def build_records_router() -> APIRouter:
                 traces[run_id] = visible_trace(runs.events(run_id))
         return {
             "session_id": session_id,
+            "has_more": has_more,
+            "next_before_id": rows[0]['id'] if has_more else None,
             "messages": [
                 {
+                    "id": row['id'],
+                    "run_status": row['run_status'],
                     "role": row["role"],
                     "content": row["content"] or "",
                     "created_at": row["created_at"],
@@ -208,6 +212,8 @@ def build_records_router() -> APIRouter:
             )
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         return {
             "session_id": fork_id,
             "source_session_id": session_id,

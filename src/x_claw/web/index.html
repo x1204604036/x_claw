@@ -50,11 +50,6 @@
         <div class="sub" id="sessionLabel">尚未创建 Session</div>
       </div>
       <div class="controls">
-        <div class="segmented" id="modeSwitch">
-          <button class="active" data-mode="chat">单 Agent</button>
-          <button data-mode="multi">多 Agent</button>
-        </div>
-        <select class="select" id="agentSelect" aria-label="选择 Agent"></select>
         <select class="select" id="modelSelect" aria-label="选择大模型"></select>
         <button class="ghost optional" id="toolsBtn">工具</button>
         <button class="ghost optional" id="memoryBtn">记忆</button>
@@ -66,7 +61,7 @@
       <div class="welcome" id="welcome">
         <div class="welcome-mark">X</div>
         <h1>让 Agent 真正开始工作</h1>
-        <p>支持模型实时流式输出、持久化多轮对话、工具与 Skill，以及 Supervisor 并行调度。每次执行都能追踪 Run、Token 和耗时。</p>
+        <p>支持模型实时流式输出、持久化多轮对话、工具与 Skill。每次执行都能追踪 Run、Token 和耗时。</p>
         <div class="suggestions">
           <button class="suggestion">分析当前项目的架构和关键模块</button>
           <button class="suggestion">计算 (128 + 64) / 8 并解释过程</button>
@@ -101,7 +96,7 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const state={sessionId:null,mode:"chat",running:false,requestId:null,lastRunId:null,controller:null,agents:[],models:[],streamStartedAt:null,firstChunkAt:null,outputChars:0,workerTotal:0,workerDone:0,pendingApproval:null,streamEl:null,processEl:null};
+const state={sessionId:null,running:false,requestId:null,lastRunId:null,controller:null,models:[],streamStartedAt:null,firstChunkAt:null,outputChars:0,workerTotal:0,workerDone:0,pendingApproval:null,streamEl:null,processEl:null};
 const $=id=>document.getElementById(id);
 
 async function api(path,options={}){const r=await fetch(path,options);const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.detail||`HTTP ${r.status}`);return data}
@@ -111,10 +106,9 @@ function short(id){return id?id.slice(0,12)+"…":"-"}
 
 async function init(){
   try{
-    const [health,agents,models]=await Promise.all([api("/health"),api("/v1/agents"),api("/v1/models")]);
+    const [health,models]=await Promise.all([api("/health"),api("/v1/models")]);
     setStatus(true,"服务在线");$("providerText").textContent=`${health.default_provider}/${health.default_model}`;
-    state.agents=agents.agents;$("agentSelect").innerHTML=agents.agents.map(a=>`<option value="${escapeAttr(a.name)}">${escapeHtml(a.name)}</option>`).join("");
-    state.models=models.providers;$("agentSelect").value=agents.default;renderModelOptions();selectAgentModel();updateModeHint();await loadSessions();
+    state.models=models.providers;renderModelOptions();updateModeHint();await loadSessions();
   }catch(e){setStatus(false,"连接失败");toast(e.message)}
 }
 
@@ -134,8 +128,24 @@ async function loadSession(id){
   const data=await api(`/v1/sessions/${encodeURIComponent(id)}`);state.sessionId=id;state.lastRunId=null;
   $("sessionLabel").textContent=`Session ${short(id)}`;$("messages").innerHTML="";
   if(!data.messages.length)showWelcome("空白会话","输入第一条消息开始。");
+  if(data.has_more){const more=document.createElement('button');more.className='ghost';more.textContent='加载更早消息';more.onclick=()=>loadOlderMessages(id,data.next_before_id,more);$('messages').appendChild(more)}
   data.messages.forEach(m=>{if(m.trace?.length)appendProcess(m.trace);appendMessage(m.role,m.content,m.created_at,m.run_id)});
   await loadSessions();scrollBottom();closeSidebar();
+}
+
+async function loadOlderMessages(id,beforeId,button){
+  button.disabled=true;
+  try{
+    const data=await api(`/v1/sessions/${encodeURIComponent(id)}?before_id=${beforeId}`);
+    if(state.sessionId!==id)return;
+    const container=$('messages'),height=container.scrollHeight,top=container.scrollTop;
+    const marker=document.createElement('span');container.insertBefore(marker,button.nextSibling);
+    const existing=new Set(container.childNodes);
+    data.messages.forEach(m=>{if(m.trace?.length)appendProcess(m.trace);appendMessage(m.role,m.content,m.created_at,m.run_id)});
+    Array.from(container.childNodes).filter(node=>!existing.has(node)).forEach(node=>container.insertBefore(node,marker));marker.remove();
+    if(data.has_more){button.onclick=()=>loadOlderMessages(id,data.next_before_id,button);button.disabled=false}else button.remove();
+    container.scrollTop=top+container.scrollHeight-height;
+  }catch(e){button.disabled=false;toast(e.message)}
 }
 
 function showWelcome(title,sub){
@@ -146,9 +156,9 @@ async function send(){
   const input=$("input"),message=input.value.trim();if(!message||state.running)return;
   input.value="";resizeInput();$("welcome")?.remove();appendMessage("user",message);scrollBottom();resetLiveState();state.processEl=appendProcess([],true);setRunning(true);setPhase("正在准备上下文");
   const typing=showTyping();state.controller=new AbortController();
-  const endpoint=state.mode==="multi"?"/v1/multi-run/stream":"/v1/chat/stream";
+  const endpoint="/v1/chat/stream";
   const selected=selectedModel();
-  const body=state.mode==="multi"?{message,session_id:state.sessionId,provider:selected.provider,model:selected.model}:{message,session_id:state.sessionId,agent:$("agentSelect").value,provider:selected.provider,model:selected.model};
+  const body={message,session_id:state.sessionId,provider:selected.provider,model:selected.model};
   try{
     const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:state.controller.signal});
     if(!response.ok)throw new Error(`HTTP ${response.status}`);
@@ -169,7 +179,7 @@ async function readSse(response){
       if(data.type==="request"){state.requestId=data.request_id;state.streamStartedAt=performance.now();$("sessionLabel").textContent=`Request ${short(data.request_id)}`}
       else if(data.type==="session"){state.sessionId=data.session_id;$("sessionLabel").textContent=`Session ${short(data.session_id)}`}
       else if(data.type==="run_event"){handleRunEvent(data)}
-      else if(data.type==="chunk"){if(!state.firstChunkAt)state.firstChunkAt=performance.now();state.outputChars+=data.content.length;renderLiveStats();setPhase(state.mode==="multi"?"Supervisor 正在汇总":"模型正在生成");if(!streamEl)streamEl=appendMessage("assistant","");state.streamEl=streamEl;streamEl.dataset.raw=(streamEl.dataset.raw||"")+data.content;streamEl.querySelector(".bubble").innerHTML=formatText(streamEl.dataset.raw);scrollBottom()}
+      else if(data.type==="chunk"){if(!state.firstChunkAt)state.firstChunkAt=performance.now();state.outputChars+=data.content.length;renderLiveStats();setPhase("模型正在生成");if(!streamEl)streamEl=appendMessage("assistant","");state.streamEl=streamEl;streamEl.dataset.raw=(streamEl.dataset.raw||"")+data.content;streamEl.querySelector(".bubble").innerHTML=formatText(streamEl.dataset.raw);scrollBottom()}
       else if(data.type==="done"){if(!streamEl&&data.answer)streamEl=appendMessage("assistant",data.answer);else if(streamEl){streamEl.dataset.raw=data.answer||"";streamEl.querySelector(".bubble").innerHTML=formatText(streamEl.dataset.raw)}state.lastRunId=data.run_id;state.requestId=null;setPhase("本轮已完成");renderLiveStats(data.metrics);$("lastRun").innerHTML=`<span class="run-link">Run ${short(data.run_id)}</span>`;$("lastRun").onclick=()=>openRun(data.run_id);renderMetricNote(streamEl,data.metrics)}
       else if(data.type==="cancelled"){state.requestId=null;setPhase("本轮已取消");toast("请求已取消")}
       else if(data.type==="error"){state.requestId=null;markStreamError(streamEl,data.message||data.error);setPhase("流式输出失败");toast(data.message||data.error);return}
@@ -194,7 +204,7 @@ async function stop(){
   state.controller?.abort();toast("正在停止 Agent");
 }
 
-function setRunning(value){state.running=value;$("composer").classList.toggle("running",value);$("sendBtn").disabled=value;$("agentSelect").disabled=value;$("modelSelect").disabled=value}
+function setRunning(value){state.running=value;$("composer").classList.toggle("running",value);$("sendBtn").disabled=value;$("modelSelect").disabled=value}
 function showTyping(){const id="typing-"+Date.now();const el=document.createElement("div");el.id=id;el.className="message assistant";el.innerHTML=`<div class="avatar">X</div><div class="content"><div class="bubble typing"><i></i><i></i><i></i></div></div>`;$("messages").appendChild(el);scrollBottom();return id}
 function removeTyping(id){$(id)?.remove()}
 
@@ -228,7 +238,7 @@ function handleRunEvent(data){
   else if(e==="multi_agent.budget.exceeded")setPhase(`根任务预算超限：${p.stage||""} / ${p.dimension||""}`);
   else if(e==="agent.phase.changed")setPhase({planning:"Supervisor 正在规划",delegating:"正在分配 Worker 配额",worker_running:"Worker 正在执行",synthesizing:"Supervisor 正在汇总"}[p.phase]||`阶段：${p.phase||""}`);
   else if(e==="context.prepared")setPhase("正在组装上下文");
-  else if(e==="model.requested"||e==="model.stream.started")setPhase(state.mode==="multi"?"Worker 模型处理中":"模型正在生成");
+  else if(e==="model.requested"||e==="model.stream.started")setPhase("模型正在生成");
   else if(e==="tool.started")setPhase(`工具 ${p.name||""} 执行中`);
   else if(e==="tool.completed")setPhase(`工具 ${p.name||""} 已完成，等待模型继续`);
   else if(e==="tool.failed")setPhase(`工具 ${p.name||""} 执行失败`);
@@ -379,21 +389,14 @@ function renderModelOptions(){
   $("modelSelect").innerHTML=state.models.flatMap(provider=>provider.models.map(model=>`<option value="${escapeAttr(provider.name+"::"+model)}">${escapeHtml(provider.name+" / "+model)}</option>`)).join("");
 }
 function selectedModel(){const [provider,...parts]=$("modelSelect").value.split("::");return{provider,model:parts.join("::")}}
-function selectAgentModel(){
-  const agent=state.agents.find(item=>item.name===$("agentSelect").value);if(!agent)return;
-  const provider=state.models.find(item=>item.name===agent.provider),model=agent.model||provider?.default_model,value=`${agent.provider}::${model}`;
-  if(Array.from($("modelSelect").options).some(option=>option.value===value))$("modelSelect").value=value;
-}
 function updateModeHint(){
-  const agent=$("agentSelect").value||"assistant",selected=selectedModel();$("modeHint").textContent=state.mode==="multi"?`Supervisor 使用 ${selected.model} 并行委派 Worker`:`由 ${agent} 使用 ${selected.model} 处理`;
-  $("agentSelect").style.display=state.mode==="multi"?"none":"block";
+  const selected=selectedModel();$("modeHint").textContent=`使用 ${selected.model} 处理`;
 }
 function closeSidebar(){$("sidebar").classList.remove("open")}
 
 $("sendBtn").onclick=send;$("stopBtn").onclick=stop;$("newChat").onclick=newChat;$("toolsBtn").onclick=showTools;$("memoryBtn").onclick=showMemory;$("manageBtn").onclick=showManage;
 $("drawerClose").onclick=()=>$("drawer").classList.remove("open");$("modalClose").onclick=()=>$("modal").classList.remove("open");$("modal").onclick=e=>{if(e.target===$("modal"))$("modal").classList.remove("open")};
-$("menuBtn").onclick=()=>$("sidebar").classList.toggle("open");$("agentSelect").onchange=()=>{selectAgentModel();updateModeHint()};$("modelSelect").onchange=updateModeHint;
-$("modeSwitch").onclick=e=>{const btn=e.target.closest("button");if(!btn||state.running)return;state.mode=btn.dataset.mode;document.querySelectorAll("#modeSwitch button").forEach(x=>x.classList.toggle("active",x===btn));updateModeHint()};
+$("menuBtn").onclick=()=>$("sidebar").classList.toggle("open");$("modelSelect").onchange=updateModeHint;
 $("input").oninput=resizeInput;$("input").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}};
 document.querySelectorAll(".suggestion").forEach(el=>el.onclick=()=>{$("input").value=el.textContent.trim();send()});
 init();

@@ -36,6 +36,7 @@ class PersistenceAndLoggingTest(unittest.IsolatedAsyncioTestCase):
                 step=1,
             )
 
+            runs.finish(run_id, status='completed')
             fork_id = sessions.fork(source_id, title="forked")
             fork_rows = sessions.message_rows(fork_id)
 

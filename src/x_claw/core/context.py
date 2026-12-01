@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Sequence
 
 from .models import Message
+from .tokens import TokenCounter
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,12 +38,37 @@ class ContextCompactor:
         max_messages: int = 40,
         max_tokens: int = 12000,
         max_tool_result_chars: int = 4000,
+        token_counter: TokenCounter | None = None,
     ) -> None:
         if max_tool_result_chars < 1:
             raise ValueError("工具结果压缩长度必须大于 0")
         self.max_messages = max_messages
         self.max_tokens = max_tokens
         self.max_tool_result_chars = max_tool_result_chars
+        self.token_counter = token_counter or TokenCounter()
+
+    def plan(self, messages: Sequence[Message], *, tools=(), reason: str = 'preflight') -> CompactionResult:
+        """Budget the fully rendered input without splitting the current tool turn."""
+        selected, trimmed = self._trim_tool_results(messages)
+        system = selected[:1] if selected and selected[0].role == 'system' else []
+        groups = _group_turns(selected[len(system):])
+        count = lambda: self.token_counter.request([*system, *(m for g in groups for m in g)], tools)
+        while len(groups) > 1 and (count() > self.max_tokens or len(system) + sum(map(len, groups)) > self.max_messages):
+            groups.pop(0)
+        # The current turn cannot be dropped. Shorten tool results further first.
+        while count() > self.max_tokens:
+            tool_messages = [m for g in groups for m in g if m.role == 'tool' and len(m.content or '') > 80]
+            if not tool_messages:
+                raise ValueError('上下文预算不足：系统提示、工具定义或当前完整轮次超过可用 Token')
+            target = max(tool_messages, key=lambda m: len(m.content or ''))
+            replacement = replace(target, content=(target.content or '')[: max(40, len(target.content or '') // 2)] + '…[compacted]')
+            for group in groups:
+                for index, item in enumerate(group):
+                    if item is target:
+                        group[index] = replacement
+            trimmed += 1
+        result = [*system, *(m for g in groups for m in g)]
+        return CompactionResult(result, len(messages), len(result), len(messages) - len(result), count(), trimmed, reason)
 
     def compact(
         self,
@@ -88,6 +114,13 @@ class ContextCompactor:
         for message in history:
             content = message.content or ""
             if message.role != "tool" or len(content) <= self.max_tool_result_chars:
+                compacted.append(message)
+                continue
+            try:
+                existing = json.loads(content)
+            except (ValueError, TypeError):
+                existing = None
+            if isinstance(existing, dict) and existing.get('tool_result_compacted') is True:
                 compacted.append(message)
                 continue
             trimmed += 1
@@ -156,7 +189,7 @@ def _group_turns(messages: Sequence[Message]) -> list[list[Message]]:
     groups: list[list[Message]] = []
     current: list[Message] = []
     for message in messages:
-        if message.role == "user" and current:
+        if message.role == "user" and current and not (message.content or '').startswith('[steer] '):
             groups.append(current)
             current = []
         current.append(message)

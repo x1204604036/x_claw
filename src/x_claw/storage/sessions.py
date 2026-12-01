@@ -51,7 +51,7 @@ class SessionStore:
                 "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
                 (fork_id, fork_title, now, now),
             )
-            condition = "session_id = ?"
+            condition = "session_id = ? AND (run_id IS NULL OR run_id IN (SELECT id FROM runs WHERE status = 'completed'))"
             parameters: list[Any] = [source_session_id]
             if up_to_message_id is not None:
                 condition += " AND id <= ?"
@@ -60,6 +60,14 @@ class SessionStore:
                 f"SELECT * FROM messages WHERE {condition} ORDER BY id",
                 parameters,
             ).fetchall()
+            pending = set()
+            for row in rows:
+                if row['role'] == 'assistant':
+                    pending.update(call['id'] for call in json.loads(row['tool_calls_json']))
+                elif row['role'] == 'tool':
+                    pending.discard(row['tool_call_id'])
+            if pending:
+                raise ValueError('不能在尚未完成的 Tool Call 处分叉会话')
             connection.executemany(
                 """
                 INSERT INTO messages(
@@ -90,8 +98,33 @@ class SessionStore:
             ).fetchone()
         return row is not None
 
-    def get_history(self, session_id: str) -> list[Message]:
-        return self.get_messages(session_id)
+    def get_history(self, session_id: str, *, limit: int | None = None) -> list[Message]:
+        return self._messages(self.history_rows(session_id, limit=limit))
+
+    def history_rows(self, session_id: str, *, limit: int | None = None) -> list[dict[str, Any]]:
+        condition = "m.session_id = ? AND (m.run_id IS NULL OR r.status = 'completed')"
+        with self.database.connect() as connection:
+            # Locate a bounded tail, then extend to the beginning of its user turn.
+            cutoff = None
+            if limit is not None:
+                row = connection.execute(f'SELECT m.id FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE {condition} ORDER BY m.id DESC LIMIT 1 OFFSET ?', (session_id, max(0, limit - 1))).fetchone()
+                if row:
+                    start = connection.execute(f"SELECT m.id FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE {condition} AND m.id <= ? AND m.role='user' ORDER BY m.id DESC LIMIT 1", (session_id, row['id'])).fetchone()
+                    cutoff = start['id'] if start else None
+            rows = connection.execute(f"SELECT m.* FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE {condition}" + (' AND m.id >= ?' if cutoff else '') + ' ORDER BY m.id', (session_id, cutoff) if cutoff else (session_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def message_page(self, session_id: str, *, limit: int = 50, before_id: int | None = None, visible_only: bool = False) -> list[dict[str, Any]]:
+        condition = 'm.session_id = ?'
+        values = [session_id]
+        if before_id is not None:
+            condition += ' AND m.id < ?'
+            values.append(before_id)
+        if visible_only:
+            condition += " AND m.role IN ('user', 'assistant')"
+        with self.database.connect() as connection:
+            rows = connection.execute(f'SELECT m.*, r.status AS run_status FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE {condition} ORDER BY m.id DESC LIMIT ?', (*values, max(1, min(limit, 500)))).fetchall()
+        return [dict(row) for row in reversed(rows)]
 
     def append_message(
         self,
@@ -136,6 +169,10 @@ class SessionStore:
 
     def get_messages(self, session_id: str) -> list[Message]:
         rows = self.message_rows(session_id)
+        return self._messages(rows)
+
+    @staticmethod
+    def _messages(rows) -> list[Message]:
         return [
             Message(
                 role=row["role"],

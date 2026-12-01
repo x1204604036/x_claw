@@ -14,14 +14,14 @@ class SkillRegistry:
         self.issues: list[SkillIssue] = []
 
     def discover(self, roots: Iterable[Path]) -> None:
-        self._skills.clear()
-        self.issues.clear()
+        skills: dict[str, SkillDescriptor] = {}
+        issues: list[SkillIssue] = []
         for configured_root in roots:
             root = configured_root.expanduser().resolve()
             if not root.exists():
                 continue
             if not root.is_dir():
-                self.issues.append(SkillIssue(root, "Skill 根路径不是目录"))
+                issues.append(SkillIssue(root, "Skill 根路径不是目录"))
                 continue
             for child in sorted(root.iterdir(), key=lambda path: path.name):
                 if child.name.startswith(".") or not child.is_dir():
@@ -32,15 +32,16 @@ class SkillRegistry:
                 try:
                     descriptor = self.loader.load_metadata(skill_file, root)
                 except (OSError, UnicodeError, SkillValidationError) as exc:
-                    self.issues.append(SkillIssue(skill_file, str(exc)))
+                    issues.append(SkillIssue(skill_file, str(exc)))
                     continue
                 name = descriptor.metadata.name
-                if name in self._skills:
-                    self.issues.append(
+                if name in skills:
+                    issues.append(
                         SkillIssue(skill_file, f"Skill 重名；已使用更高优先级的 {name}")
                     )
                     continue
-                self._skills[name] = descriptor
+                skills[name] = descriptor
+        self._skills, self.issues = skills, issues
 
     def list(self) -> list[SkillDescriptor]:
         return list(self._skills.values())

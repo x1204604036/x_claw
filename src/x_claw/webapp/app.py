@@ -22,7 +22,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
 
     app = FastAPI(
         title="x_claw API",
-        description="本地优先的单 Agent / 多 Agent 对话服务",
+        description="本地优先的对话服务",
         version="0.3.0",
     )
     app.add_middleware(RequestLoggingMiddleware)

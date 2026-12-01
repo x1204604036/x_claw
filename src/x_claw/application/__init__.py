@@ -1,6 +1,6 @@
 """Application use cases independent from HTTP and terminal entry points."""
 
-from .conversation import ChatCommand, ConversationService, MultiAgentCommand
+from .conversation import ChatCommand, ConversationService
 from .intent import Intent, IntentService
 from .multi_agent import (
     MultiAgentDependencies,
@@ -29,7 +29,6 @@ from .turn_pipeline import TurnPipeline
 __all__ = [
     "ChatCommand",
     "ConversationService",
-    "MultiAgentCommand",
     "TurnResult",
     "TurnExecutor",
     "TurnRequest",

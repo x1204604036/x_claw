@@ -73,6 +73,10 @@ CONTROL_EVENT_TYPES = {
 
 
 def turn_payload(result, request_id: str, runs):
+    if getattr(result, "mode", None) == "clarify":
+        return {"request_id": request_id, "session_id": result.session_id,
+                "run_id": None, "answer": result.answer, "mode": "clarify",
+                "logs": None, "metrics": None}
     return {
         "request_id": request_id,
         "session_id": result.session_id,

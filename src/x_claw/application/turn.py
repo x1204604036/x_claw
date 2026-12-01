@@ -15,6 +15,7 @@ from ..storage import (
     create_memory_store,
 )
 from ..tools import ApprovalHandler, ToolRegistry, build_tool_registry
+from ..skills import SkillRegistry
 from .turn_models import (
     BudgetScope,
     RunLineage,
@@ -45,6 +46,7 @@ async def execute_turn(
     stream_handler=None,
     event_listener=None,
     memory_extractor: MemoryExtractor | None = None,
+    skills: SkillRegistry | None = None,
     budget_limits: BudgetLimits | None = None,
     aggregate_budget: BudgetTracker | None = None,
     aggregate_observer=None,
@@ -72,6 +74,7 @@ async def execute_turn(
         summaries,
         tools,
         memory_extractor=memory_extractor,
+        skills=skills,
     )
     request = TurnRequest(
         session_id=session_id,

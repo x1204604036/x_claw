@@ -40,6 +40,7 @@ class SummaryStore:
                     method = excluded.method,
                     version = session_summaries.version + 1,
                     updated_at = excluded.updated_at
+                WHERE excluded.covered_message_id > session_summaries.covered_message_id
                 """,
                 (session_id, content, covered_message_id, method, now, now),
             )

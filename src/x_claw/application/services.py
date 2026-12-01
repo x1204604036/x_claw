@@ -21,9 +21,7 @@ if TYPE_CHECKING:
     from .context import MemoryContextLoader
     from .conversation import ConversationService
     from .inbox import AgentInbox
-    from .multi_agent import MultiAgentExecutor
     from .request_tasks import RequestTaskService
-    from .routing import RoutingService
     from .turn import TurnExecutor
 
 @dataclass(frozen=True, slots=True)
@@ -42,11 +40,9 @@ class ApplicationServices:
     knowledge_indexer: KnowledgeIndexer
     knowledge_retriever: KnowledgeRetriever
     tools: ToolRegistry
-    routing: RoutingService
     request_tasks: RequestTaskService
     inbox: AgentInbox
     turn_executor: TurnExecutor
-    multi_agent_executor: MultiAgentExecutor
     conversations: ConversationService
     memory_context: MemoryContextLoader
 
@@ -65,10 +61,8 @@ knowledge_repository: KnowledgeRepository
 knowledge_indexer: KnowledgeIndexer
 knowledge_retriever: KnowledgeRetriever
 tools: ToolRegistry
-routing: RoutingService
 request_tasks: RequestTaskService
 inbox: AgentInbox
 turn_executor: TurnExecutor
-multi_agent_executor: MultiAgentExecutor
 conversations: ConversationService
 memory_context: MemoryContextLoader

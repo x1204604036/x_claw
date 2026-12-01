@@ -87,6 +87,13 @@ class MemoryStore:
         )
         candidate_id = uuid.uuid4().hex
         with self.database.connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            if connection.execute('SELECT 1 FROM memories WHERE normalized_content = ? AND deleted_at IS NULL', (storage_key,)).fetchone():
+                return None
+            # Preserve the reviewed rows and their foreign keys while freeing the
+            # legacy unique key. A new statement always requires fresh approval.
+            connection.execute("UPDATE memory_candidates SET normalized_content = 'archived:' || id || ':' || normalized_content WHERE normalized_content = ? AND status != 'pending'", (storage_key,))
+            connection.execute("UPDATE memories SET normalized_content = 'archived:' || id || ':' || normalized_content WHERE normalized_content = ? AND deleted_at IS NOT NULL", (storage_key,))
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO memory_candidates(

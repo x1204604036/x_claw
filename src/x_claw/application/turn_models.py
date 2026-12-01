@@ -40,6 +40,14 @@ class TurnRequest:
     followups: tuple[str, ...] = ()
     interaction_source: str = "application"
     routing: RoutingDecision | None = None
+    selected_skills: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ClarificationResult:
+    answer: str
+    session_id: str
+    mode: str = "clarify"
 
 
 @dataclass(frozen=True, slots=True)

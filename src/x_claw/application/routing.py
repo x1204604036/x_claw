@@ -13,6 +13,10 @@ class RoutingRequest:
     available_agents: tuple[str, ...]
     default_agent: str
     explicit_agent: str | None = None
+    available_skills: tuple[str, ...] = ()
+    allowed_skills: tuple[str, ...] = ()
+    skill_candidates: tuple[str, ...] = ()
+    clarify: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +27,8 @@ class RoutingDecision:
     reason: str
     strategy: str
     execution_mode: str = "single"
+    skills: tuple[str, ...] = ()
+    clarification: str | None = None
 
     @property
     def primary_agent(self) -> str:
@@ -94,6 +100,12 @@ class RoutingService:
         self.policy = policy or RoutePolicy()
 
     def route(self, request: RoutingRequest) -> RoutingDecision:
+        if request.clarify and not request.explicit_agent:
+            return RoutingDecision(
+                Intent("clarify", 1.0, "请求缺少明确目标"), (), 1.0,
+                "请求缺少明确目标", "rule", "clarify",
+                clarification="你希望我具体帮你完成什么？",
+            )
         if request.explicit_agent:
             intent = Intent("explicit", 1.0, "用户明确选择 Agent")
             candidate = _RouteCandidate(
@@ -104,4 +116,16 @@ class RoutingService:
         else:
             intent = self.intents.detect(request.query)
             candidate = self.rules.select(intent, default_agent=request.default_agent)
-        return self.policy.decide(request, intent, candidate)
+        decision = self.policy.decide(request, intent, candidate)
+        available_skills = set(request.available_skills)
+        allowed_skills = set(request.allowed_skills)
+        skills = tuple(
+            name for name in request.skill_candidates
+            if name in available_skills and name in allowed_skills
+        )
+        skills = skills[:3]
+        return RoutingDecision(
+            decision.intent, decision.agents, decision.confidence,
+            decision.reason, decision.strategy,
+            "single_with_skills" if skills else "single", skills=skills,
+        )

@@ -21,9 +21,6 @@ tool_timeout_seconds = 30.0
 max_tool_result_chars = 20000
 max_file_read_bytes = 1048576
 max_search_results = 100
-max_worker_concurrency = 3
-max_worker_tasks = 3
-worker_timeout_seconds = 180.0
 provider_max_concurrency = 4
 stream_queue_maxsize = 64
 approval_timeout_seconds = 300
@@ -56,37 +53,12 @@ keyword_weight = 0.5
 vector_weight = 0.5
 min_score = 0.12
 
-# 可复用的 Agent 配置。Agent 使用 preset 后，只需声明自己的差异项。
-[agent_presets.readonly]
-tools = ["list_files", "read_file", "file_info", "search_text", "knowledge_search"]
-skills = ["project-summary"]
-max_steps = 10
-memory_scope = "none"
-
 [agents.assistant]
 description = "通用个人助手"
 tools = ["calculator", "list_files", "read_file", "file_info", "search_text", "web_search", "web_fetch", "knowledge_search", "write_file"]
 skills = ["calculator-guide", "project-summary", "web-research"]
 max_steps = 10
 memory_scope = "shared"
-
-[agents.supervisor]
-description = "负责拆解任务、委派 Worker 并汇总结果"
-tools = []
-skills = []
-max_steps = 4
-memory_scope = "shared"
-
-[agents.researcher]
-description = "只读分析代码、文档和项目结构"
-tools = ["list_files", "read_file", "file_info", "search_text", "web_search", "web_fetch", "knowledge_search"]
-skills = ["project-summary", "web-research"]
-max_steps = 10
-memory_scope = "none"
-
-[agents.reviewer]
-preset = "readonly"
-description = "审查测试、安全边界和潜在风险"
 
 [providers.qwen]
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"

@@ -18,6 +18,12 @@ models = ["qwen-test"]
 
 
 class ConfigTest(unittest.TestCase):
+    def test_default_configuration_has_one_assistant(self) -> None:
+        config = AppConfig()
+
+        self.assertEqual(tuple(config.agents), ("assistant",))
+        self.assertEqual(config.default_agent, "assistant")
+
     def test_agent_inherits_from_named_preset_and_exposes_resolution_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

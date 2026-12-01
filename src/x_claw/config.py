@@ -7,12 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .agents.spec import AgentSpec
-from .prompts import (
-    ASSISTANT_SYSTEM_PROMPT,
-    RESEARCHER_SYSTEM_PROMPT,
-    REVIEWER_SYSTEM_PROMPT,
-    SUPERVISOR_SYSTEM_PROMPT,
-)
+from .prompts import ASSISTANT_SYSTEM_PROMPT
 
 
 @dataclass(frozen=True, slots=True)
@@ -552,40 +547,5 @@ def _default_agent_data() -> dict[str, dict[str, Any]]:
             "skills": ["calculator-guide", "project-summary", "web-research"],
             "max_steps": 10,
             "memory_scope": "shared",
-        },
-        "supervisor": {
-            "description": "负责拆解任务、委派 Worker 并汇总结果",
-            "system_prompt": SUPERVISOR_SYSTEM_PROMPT,
-            "tools": [],
-            "skills": [],
-            "max_steps": 4,
-            "memory_scope": "shared",
-        },
-        "researcher": {
-            "description": "只读分析代码、文档和项目结构",
-            "system_prompt": RESEARCHER_SYSTEM_PROMPT,
-            "tools": [
-                "list_files",
-                "read_file",
-                "file_info",
-                "search_text",
-                "web_search",
-                "web_fetch",
-                "knowledge_search",
-            ],
-            "skills": ["project-summary", "web-research"],
-            "max_steps": 10,
-            "memory_scope": "none",
-        },
-        "reviewer": {
-            "description": "审查测试、安全边界和潜在风险",
-            "system_prompt": REVIEWER_SYSTEM_PROMPT,
-            "tools": [
-                "list_files", "read_file", "file_info", "search_text",
-                "knowledge_search",
-            ],
-            "skills": ["project-summary"],
-            "max_steps": 10,
-            "memory_scope": "none",
         },
     }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
+import re
 
 from .registry import SkillRegistry
 from .schema import SkillDescriptor
@@ -10,7 +10,6 @@ from .schema import SkillDescriptor
 @dataclass(frozen=True, slots=True)
 class SkillMatch:
     descriptor: SkillDescriptor
-    score: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,17 +21,15 @@ class SkillSelection:
 class SkillSelector:
     def select(
         self,
-        query: str,
         registry: SkillRegistry,
         *,
         available_tools: set[str],
         allowed_skills: set[str] | None = None,
+        query: str | None = None,
         limit: int = 3,
     ) -> SkillSelection:
-        query_terms = _terms(query)
         matches: list[SkillMatch] = []
         skipped: list[dict[str, object]] = []
-        lowered_query = query.lower()
         for descriptor in registry.list():
             metadata = descriptor.metadata
             if allowed_skills is not None and metadata.name not in allowed_skills:
@@ -48,30 +45,30 @@ class SkillSelector:
                     }
                 )
                 continue
-            searchable = " ".join(
-                [metadata.name, metadata.description, *metadata.keywords]
-            ).lower()
-            skill_terms = _terms(searchable)
-            overlap = len(query_terms & skill_terms) / max(1, len(query_terms))
-            keyword_hits = sum(
-                1 for keyword in metadata.keywords if keyword.lower() in lowered_query
-            )
-            name_hit = 1.0 if metadata.name.replace("-", " ") in lowered_query else 0.0
-            score = overlap * 0.6 + min(1.0, keyword_hits / 2) * 0.3 + name_hit * 0.1
-            if score < 0.12:
-                skipped.append(
-                    {"name": metadata.name, "reason": "low_score", "score": round(score, 4)}
-                )
-                continue
-            matches.append(SkillMatch(descriptor, round(score, 4)))
-        matches.sort(key=lambda item: item.score, reverse=True)
-        return SkillSelection(tuple(matches[:limit]), tuple(skipped))
+            if query is not None:
+                score = _relevance(query, metadata.name, metadata.description, metadata.keywords)
+                if score < 0.12:
+                    skipped.append({"name": metadata.name, "reason": "low_relevance", "score": round(score, 4)})
+                    continue
+            else:
+                score = 1.0
+            matches.append((score, SkillMatch(descriptor)))
+        matches.sort(key=lambda item: item[0], reverse=True)
+        return SkillSelection(tuple(item for _, item in matches[:limit]), tuple(skipped))
 
 
-def _terms(text: str) -> set[str]:
-    lowered = text.lower()
-    terms = set(re.findall(r"[a-z0-9_+#.-]+", lowered))
-    chinese = "".join(re.findall(r"[\u4e00-\u9fff]", lowered))
-    terms.update(chinese)
-    terms.update(chinese[index : index + 2] for index in range(max(0, len(chinese) - 1)))
-    return {term for term in terms if term}
+def _relevance(query: str, name: str, description: str, keywords: tuple[str, ...]) -> float:
+    lowered = query.lower()
+    searchable = " ".join((name, description, *keywords)).lower()
+    query_terms = set(re.findall(r"[a-z0-9_+#.-]+", lowered))
+    skill_terms = set(re.findall(r"[a-z0-9_+#.-]+", searchable))
+    query_cn = "".join(re.findall(r"[\u4e00-\u9fff]", lowered))
+    skill_cn = "".join(re.findall(r"[\u4e00-\u9fff]", searchable))
+    query_terms.update(query_cn)
+    query_terms.update(query_cn[i:i + 2] for i in range(max(0, len(query_cn) - 1)))
+    skill_terms.update(skill_cn)
+    skill_terms.update(skill_cn[i:i + 2] for i in range(max(0, len(skill_cn) - 1)))
+    overlap = len(query_terms & skill_terms) / max(1, len(query_terms))
+    hits = sum(1 for keyword in keywords if keyword.lower() in lowered)
+    name_hit = 1.0 if name.replace("-", " ") in lowered else 0.0
+    return overlap * 0.6 + min(1.0, hits / 2) * 0.3 + name_hit * 0.1

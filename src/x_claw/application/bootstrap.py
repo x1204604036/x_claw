@@ -20,12 +20,12 @@ from ..storage.sessions import SessionStore
 from ..storage.summaries import SummaryStore
 from ..storage.tasks import AgentTaskStore
 from ..tools.factory import build_tool_registry
+from ..skills import SkillRegistry
 from .conversation import ConversationService
 from .inbox import AgentInbox
-from .multi_agent import MultiAgentDependencies, MultiAgentExecutor
 from .request_tasks import RequestTaskService
-from .routing import RoutingService
 from .turn import TurnExecutor
+from .routing import RoutingService
 
 config: AppConfig
 database: Database
@@ -41,11 +41,9 @@ knowledge_repository: KnowledgeRepository
 knowledge_indexer: KnowledgeIndexer
 knowledge_retriever: KnowledgeRetriever
 tools: object
-routing: RoutingService
 request_tasks: RequestTaskService
 inbox: AgentInbox
 turn_executor: TurnExecutor
-multi_agent_executor: MultiAgentExecutor
 conversations: ConversationService
 memory_context: MemoryContextLoader
 
@@ -76,34 +74,26 @@ def build_services(
     )
     retriever = KnowledgeRetriever(repository, embedder, config.retrieval)
     tools = build_tool_registry(config, knowledge_retriever=retriever)
+    skills = SkillRegistry()
+    skills.discover(config.skill_directories)
     routing = RoutingService()
     request_tasks = RequestTaskService()
     inbox = AgentInbox(request_tasks)
-    turn_executor = TurnExecutor(config, sessions, runs, memories, summaries, tools)
-    multi_agent_executor = MultiAgentExecutor(
-        MultiAgentDependencies(
-            config=config,
-            sessions=sessions,
-            runs=runs,
-            tasks=agent_tasks,
-            agents=agents,
-            models=models,
-            turns=turn_executor,
-        )
-    )
+    turn_executor = TurnExecutor(config, sessions, runs, memories, summaries, tools, skills=skills)
     conversations = ConversationService(
         config,
         agents,
-        routing,
         models,
         inbox,
         turn_executor,
-        multi_executor=multi_agent_executor,
+        skills=skills,
+        tools=tools,
+        routing=routing,
     )
     return (
         config, database, sessions, runs, memories, summaries, agent_tasks, approvals,
-        agents, models, repository, indexer, retriever, tools, routing, request_tasks,
-        inbox, turn_executor, multi_agent_executor, conversations,
+        agents, models, repository, indexer, retriever, tools, request_tasks,
+        inbox, turn_executor, conversations,
         MemoryContextLoader(config, memories),
     )
 
@@ -111,11 +101,11 @@ def build_services(
 def initialize(config_path: str | Path | None = None) -> None:
     global config, database, sessions, runs, memories, summaries, agent_tasks, approvals
     global agents, models, knowledge_repository, knowledge_indexer, knowledge_retriever
-    global tools, routing, request_tasks, inbox, turn_executor, multi_agent_executor
+    global tools, request_tasks, inbox, turn_executor
     global conversations, memory_context
     (
         config, database, sessions, runs, memories, summaries, agent_tasks, approvals,
         agents, models, knowledge_repository, knowledge_indexer, knowledge_retriever,
-        tools, routing, request_tasks, inbox, turn_executor, multi_agent_executor,
+        tools, request_tasks, inbox, turn_executor,
         conversations, memory_context,
     ) = build_services(config_path)

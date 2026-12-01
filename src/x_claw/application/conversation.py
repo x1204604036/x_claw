@@ -1,34 +1,27 @@
-"""Entry-point-neutral orchestration for single- and multi-Agent conversations."""
+"""Entry-point-neutral orchestration for conversations."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import replace
 
 from ..agents.registry import AgentRegistry
 from ..config import AppConfig
 from ..providers.manager import ProviderManager
 from .inbox import AgentInbox
-from .multi_agent import MultiAgentExecutor, MultiAgentHooks, MultiAgentRequest
-from .routing import RoutingRequest, RoutingService
 from .turn import TurnExecutor
+from .routing import RoutingRequest, RoutingService
 from .turn_models import TurnHooks, TurnRequest
+from ..skills import SkillRegistry
+from ..skills import SkillSelector
+from ..tools import ToolPolicy
+from ..tools import ToolRegistry
 
 
 @dataclass(frozen=True, slots=True)
 class ChatCommand:
     message: str
     session_id: str | None = None
-    agent: str | None = None
-    provider: str | None = None
-    model: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class MultiAgentCommand:
-    message: str
-    session_id: str | None = None
-    supervisor: str = "supervisor"
-    workers: tuple[str, ...] | None = None
     provider: str | None = None
     model: str | None = None
 
@@ -38,20 +31,24 @@ class ConversationService:
         self,
         config: AppConfig,
         agents: AgentRegistry,
-        routing: RoutingService,
         models: ProviderManager,
         inbox: AgentInbox,
         turn_executor: TurnExecutor,
         *,
-        multi_executor: MultiAgentExecutor | None = None,
+        skills: SkillRegistry | None = None,
+        tools: ToolRegistry | None = None,
+        routing: RoutingService | None = None,
     ) -> None:
         self.config = config
         self.agents = agents
-        self.routing = routing
         self.models = models
         self.inbox = inbox
         self.turn_executor = turn_executor
-        self.multi_executor = multi_executor
+        self.skills = skills or SkillRegistry()
+        self.tools = tools
+        self.routing = routing or RoutingService()
+        if not self.skills.list():
+            self.skills.discover(config.skill_directories)
 
     async def chat(
         self,
@@ -68,15 +65,34 @@ class ConversationService:
         if session_id is None:
             raise ValueError("ConversationService.chat 需要明确的 session_id")
 
-        routing = self.routing.route(
-            RoutingRequest(
-                query=command.message,
-                available_agents=tuple(agent.name for agent in self.agents.list()),
-                default_agent=self.config.default_agent,
-                explicit_agent=command.agent,
-            )
-        )
+        available_agents = tuple(agent.name for agent in self.agents.list())
+        routing = self.routing.route(RoutingRequest(
+            query=command.message,
+            available_agents=available_agents,
+            default_agent=self.config.default_agent,
+            clarify=_needs_clarification(command.message),
+        ))
+        if routing.execution_mode == "clarify":
+            from .turn_models import ClarificationResult
+            return ClarificationResult(routing.clarification or "请补充你希望完成的目标。", session_id)
         agent = self.agents.get(routing.primary_agent)
+        tool_rules = dict(self.config.tool_policy)
+        tool_rules.update(agent.tool_policy)
+        for tool_name in (self.tools.names() if self.tools else set(agent.tools)):
+            if tool_name not in agent.tools:
+                tool_rules[tool_name] = "deny"
+        usable_tools = ToolPolicy(tool_rules).visible_tools(self.tools.names() if self.tools else set(agent.tools))
+        selection = SkillSelector().select(
+            self.skills, query=command.message, available_tools=usable_tools,
+            allowed_skills=set(agent.skills),
+            limit=self.config.max_selected_skills,
+        )
+        selected = tuple(match.descriptor.metadata.name for match in selection.matches)
+        routing = replace(
+            routing,
+            skills=selected,
+            execution_mode="single_with_skills" if selected else "single",
+        )
         provider_name = command.provider or agent.provider
         model_name = command.model or (
             agent.model if provider_name == agent.provider else None
@@ -110,6 +126,7 @@ class ConversationService:
             followups=followups,
             interaction_source=interaction_source,
             routing=routing,
+            selected_skills=selected,
         )
         hooks = TurnHooks(
             stream_handler=stream_handler,
@@ -120,35 +137,9 @@ class ConversationService:
         )
         return await self.turn_executor.execute(request, hooks=hooks)
 
-    async def multi(
-        self,
-        command: MultiAgentCommand,
-        request_id: str,
-        *,
-        stream_handler=None,
-        event_listener=None,
-        approval_handler=None,
-        interaction_source: str = "application",
-    ):
-        if self.multi_executor is None:
-            raise RuntimeError("ConversationService 未配置多 Agent 执行器")
-        return await self.multi_executor.execute(
-            MultiAgentRequest(
-                message=command.message,
-                session_id=command.session_id,
-                supervisor=command.supervisor,
-                workers=command.workers,
-                provider=command.provider,
-                model=command.model,
-                interaction_source=interaction_source,
-                request_id=request_id,
-            ),
-            hooks=MultiAgentHooks(
-                stream_handler=stream_handler,
-                event_listener=event_listener,
-                approval_handler=approval_handler,
-            ),
-        )
-
     run_chat = chat
-    run_multi = multi
+
+
+def _needs_clarification(query: str) -> bool:
+    normalized = query.strip().lower()
+    return normalized in {"", "帮我", "帮我看看", "处理一下", "搞一下", "看一下", "继续"}

@@ -160,6 +160,7 @@ class AgentLoop:
                         step=step,
                     )
             tool_schemas = self.tools.schemas(self.tool_executor.available_tools)
+            self._plan_context(state, tool_schemas)
             await self.hooks.before_step(
                 StepHookContext(step, tuple(state.messages), tuple(tool_schemas))
             )
@@ -317,6 +318,19 @@ class AgentLoop:
         )
         raise error
 
+    def _plan_context(self, state: AgentRunState, tool_schemas) -> None:
+        if self.context_compactor is None:
+            return
+        planned = self.context_compactor.plan(state.messages, tools=tool_schemas)
+        state.messages[:] = planned.messages
+        state.observer.emit('context.request.planned', {
+            'input_tokens': planned.estimated_tokens,
+            'input_budget': self.context_compactor.max_tokens,
+            'token_count_method': self.context_compactor.token_counter.method,
+            'dropped_messages': planned.dropped_count,
+            'trimmed_tool_results': planned.trimmed_tool_results,
+        }, step=state.step)
+
     async def _request_model(
         self,
         state: AgentRunState,
@@ -358,6 +372,7 @@ class AgentLoop:
         try:
             while True:
                 try:
+                    self._plan_context(state, tool_schemas)
                     invocation = await self.model_invoker.invoke(
                         ModelInvocationRequest(
                             provider=state.active_provider,
@@ -391,8 +406,9 @@ class AgentLoop:
                         and _is_context_overflow(exc)
                     )
                     if can_compact:
-                        compaction = self.context_compactor.compact(
+                        compaction = self.context_compactor.plan(
                             state.messages,
+                            tools=tool_schemas,
                             reason="provider_overflow",
                         )
                         if (

@@ -7,10 +7,10 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from ...application import ChatCommand, MultiAgentCommand
+from ...application import ChatCommand
 from ...application.bootstrap import approvals, config, conversations, inbox, request_tasks, runs, sessions
 from ...observability import system_logger
-from ..schemas import CancelRequest, ChatRequest, MultiRunRequest
+from ..schemas import CancelRequest, ChatRequest
 from ..utils.streaming import (
     relay_stream,
     sse,
@@ -37,22 +37,6 @@ def build_chat_router() -> APIRouter:
             body,
             request,
             mode="single_agent",
-        )
-
-    @router.post("/multi-run")
-    async def multi_run(body: MultiRunRequest, request: Request):
-        return await _run_json(
-            body,
-            request,
-            mode="multi_agent",
-        )
-
-    @router.post("/multi-run/stream")
-    async def multi_run_stream(body: MultiRunRequest, request: Request):
-        return _run_stream(
-            body,
-            request,
-            mode="multi_agent",
         )
 
     @router.delete("/requests/{request_id}")
@@ -103,17 +87,10 @@ async def _run_json(
 
     async def execute_in_session():
         async with request_tasks.session_turn(session_id):
-            history = sessions.get_history(session_id)
-            if mode == "single_agent":
-                return await conversations.chat(
-                    command,
-                    history,
-                    request_id,
-                    approval_handler=approval_handler,
-                    interaction_source="web",
-                )
-            return await conversations.multi(
+            history = sessions.get_history(session_id, limit=config.max_context_messages)
+            return await conversations.chat(
                 command,
+                history,
                 request_id,
                 approval_handler=approval_handler,
                 interaction_source="web",
@@ -140,6 +117,9 @@ async def _run_json(
             500,
             f"内部执行失败，请查看 Request {request_id} 的日志",
         ) from exc
+
+    if getattr(result, "mode", None) == "clarify":
+        return turn_payload(result, request_id, runs)
 
     system_logger.info(
         "response.formatting.started",
@@ -173,7 +153,7 @@ def _run_stream(
 ):
     request_id = request.state.request_id
     session_id = body.session_id
-    title = body.message[:80] if mode == "single_agent" else f"multi: {body.message[:72]}"
+    title = body.message[:80]
     if session_id is None:
         session_id = sessions.create(title=title)
     elif not sessions.exists(session_id):
@@ -200,19 +180,10 @@ def _run_stream(
         )
         async def execute_in_session():
             async with request_tasks.session_turn(session_id):
-                history = sessions.get_history(session_id)
-                if mode == "single_agent":
-                    return await conversations.chat(
-                        command,
-                        history,
-                        request_id,
-                        stream_handler=handle_delta,
-                        event_listener=event_listener,
-                        approval_handler=approval_handler,
-                        interaction_source="web",
-                    )
-                return await conversations.multi(
+                history = sessions.get_history(session_id, limit=config.max_context_messages)
+                return await conversations.chat(
                     command,
+                    history,
                     request_id,
                     stream_handler=handle_delta,
                     event_listener=event_listener,
@@ -259,20 +230,12 @@ def _task_status(task) -> str:
 
 def _log_received(command, request_id, *, mode, streaming):
     details = {
-        "endpoint": (
-            "/v1/chat" if mode == "single_agent" else "/v1/multi-run"
-        ) + ("/stream" if streaming else ""),
+        "endpoint": "/v1/chat" + ("/stream" if streaming else ""),
         "mode": mode,
         "streaming": streaming,
         "message_chars": len(command.message),
     }
-    if mode == "single_agent":
-        details["agent"] = command.agent or config.default_agent
-    else:
-        details.update(
-            supervisor=command.supervisor,
-            worker_count=len(command.workers or []),
-        )
+    details["agent"] = config.default_agent
     system_logger.info(
         "interaction.received",
         details,
@@ -285,19 +248,9 @@ def _log_received(command, request_id, *, mode, streaming):
 
 
 def _command_from_request(body, mode):
-    if mode == "single_agent":
-        return ChatCommand(
-            message=body.message,
-            session_id=body.session_id,
-            agent=body.agent,
-            provider=body.provider,
-            model=body.model,
-        )
-    return MultiAgentCommand(
+    return ChatCommand(
         message=body.message,
         session_id=body.session_id,
-        supervisor=body.supervisor,
-        workers=tuple(body.workers) if body.workers else None,
         provider=body.provider,
         model=body.model,
     )
