@@ -1,0 +1,74 @@
+"""OpenAI-compatible model registration and calls."""
+from dataclasses import dataclass
+from typing import Any
+import json
+import logging
+import uuid
+import httpx
+
+from x_claw.config.settings import Settings
+from x_claw.logging.setup import setup_model_io_logging
+
+
+model_io_logger = logging.getLogger("x_claw.model_io")
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    name: str
+    model: str
+    base_url: str
+    api_key: str
+
+
+class ModelRegistry:
+    def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None):
+        self._client = client or httpx.AsyncClient(timeout=60)
+        self._owns_client = client is None
+        self._model_io_log_file = settings.model_io_log_file
+        setup_model_io_logging()
+        self._models = {
+            name: ModelSpec(name, model.model, model.base_url, model.api_key)
+            for name, model in settings.models.items() if model.api_key
+        }
+
+    def available(self) -> list[dict[str, str]]:
+        return [{"name": spec.name, "model": spec.model} for spec in self._models.values()]
+
+    def get(self, name: str) -> ModelSpec:
+        try:
+            return self._models[name]
+        except KeyError as exc:
+            raise ValueError(f"Model unavailable: {name}") from exc
+
+    async def chat(self, name: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        spec = self.get(name)
+        payload: dict[str, Any] = {"model": spec.model, "messages": messages, "stream": False}
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        call_id = uuid.uuid4().hex
+        model_io_logger.info("%s", json.dumps({"call_id": call_id, "event": "request", "model": name, "payload": payload}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
+        try:
+            response = await self._client.post(
+                f"{spec.base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {spec.api_key}"},
+                json=payload,
+            )
+            try:
+                data = response.json()
+            except ValueError:
+                data = response.text
+            model_io_logger.info("%s", json.dumps({"call_id": call_id, "event": "response", "model": name, "status": response.status_code, "body": data}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
+            response.raise_for_status()
+        except Exception as exc:
+            model_io_logger.error("%s", json.dumps({"call_id": call_id, "event": "error", "model": name, "error": str(exc)}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
+            raise
+        try:
+            return data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError("Invalid model response: missing assistant message") from exc
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()

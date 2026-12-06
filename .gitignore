@@ -1,0 +1,11 @@
+requirements/
+x_claw_docs/
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.env
+tests/test.env
+tests/config/test.toml
+workspace/
+logs/

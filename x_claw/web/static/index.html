@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>x_claw</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; background: #f5f7fb; color: #172033; }
+    body { margin: 0; } main { max-width: 850px; min-height: 100vh; margin: auto; display: flex; flex-direction: column; padding: 0 18px; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 20px 0; border-bottom: 1px solid #dce2eb; }
+    h1 { font-size: 1.2rem; margin: 0; } select, button, textarea { font: inherit; }
+    select, textarea { border: 1px solid #cbd5e1; border-radius: 9px; background: white; padding: 10px; }
+    #messages { flex: 1; overflow: auto; padding: 20px 0; display: flex; flex-direction: column; gap: 12px; }
+    .message { max-width: 82%; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 15px; border-radius: 12px; line-height: 1.5; background: white; box-shadow: 0 1px 4px #0001; }
+    .user { align-self: flex-end; background: #dbeafe; } .assistant { align-self: flex-start; }
+    form { display: flex; gap: 10px; padding: 16px 0 22px; } textarea { flex: 1; resize: vertical; min-height: 48px; }
+    button { border: 0; border-radius: 9px; padding: 0 20px; color: white; background: #2563eb; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; } #status { font-size: .85rem; color: #64748b; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><div><h1>x_claw</h1><span id="status">正在加载模型…</span></div><select id="model" aria-label="选择模型"></select></header>
+    <section id="messages" aria-live="polite"></section>
+    <form id="form"><textarea id="prompt" aria-label="输入消息" placeholder="输入消息，按 Enter 发送" required></textarea><button id="send">发送</button></form>
+  </main>
+  <script>
+    const messages = [];
+    const list = document.querySelector('#messages');
+    const select = document.querySelector('#model');
+    const status = document.querySelector('#status');
+    const prompt = document.querySelector('#prompt');
+    const button = document.querySelector('#send');
+    function append(role, content) {
+      const node = document.createElement('div');
+      node.className = `message ${role}`;
+      node.textContent = content;
+      list.appendChild(node);
+      list.scrollTop = list.scrollHeight;
+    }
+    fetch('/api/models').then(async response => {
+      if (!response.ok) throw new Error('无法加载模型');
+      const data = await response.json();
+      for (const item of data.models) {
+        const option = document.createElement('option'); option.value = item.name; option.textContent = `${item.name} (${item.model})`; select.appendChild(option);
+      }
+      select.value = data.default; status.textContent = '就绪';
+    }).catch(error => { status.textContent = error.message; });
+    prompt.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); document.querySelector('#form').requestSubmit(); } });
+    document.querySelector('#form').addEventListener('submit', async event => {
+      event.preventDefault(); const content = prompt.value.trim(); if (!content || button.disabled) return;
+      messages.push({role: 'user', content}); append('user', content); prompt.value = ''; button.disabled = true; status.textContent = '正在思考…';
+      try {
+        const response = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: select.value, messages})});
+        const data = await response.json(); if (!response.ok) throw new Error(data.detail || '请求失败');
+        messages.push({role: 'assistant', content: data.content}); append('assistant', data.content); status.textContent = `完成 · ${data.steps} 步`;
+      } catch (error) { append('assistant', `请求失败：${error.message}`); status.textContent = '请求失败'; }
+      finally { button.disabled = false; prompt.focus(); }
+    });
+  </script>
+</body>
+</html>

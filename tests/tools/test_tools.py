@@ -1,0 +1,32 @@
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+
+from tests.config.loader import load_test_settings
+from x_claw.agent.react import Agent, AgentError
+from x_claw.web.app import create_app
+from x_claw.config.settings import Settings
+from x_claw.models.client import ModelRegistry
+from x_claw.tools.files import FileTools
+
+async def check_tools(root: Path) -> None:
+    tools = FileTools(root)
+    assert len(tools.schemas) == 3
+    written = json.loads(await tools.execute("write_file", {"path": "notes/a.txt", "content": "测试"}))
+    assert written["bytes"] == 6
+    assert json.loads(await tools.execute("read_file", {"path": "notes/a.txt"}))["content"] == "测试"
+    assert "notes/" in json.loads(await tools.execute("list_files", {"path": "."}))["files"]
+    assert "error" in json.loads(await tools.execute("read_file", {"path": "../outside"}))
+    outside = root.parent / "outside.txt"
+    outside.write_text("private", encoding="utf-8")
+    (root / "link").symlink_to(outside)
+    assert "error" in json.loads(await tools.execute("read_file", {"path": "link"}))
+    print("tools: ok")
+
+
+if __name__ == "__main__":
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        asyncio.run(check_tools(Path(directory) / "test_tools"))

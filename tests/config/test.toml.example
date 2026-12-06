@@ -1,0 +1,21 @@
+[app]
+default_model = "ollama"
+max_steps = 8
+agent_timeout_seconds = 120
+
+[models.ollama]
+model = "qwen3.5:4b"
+base_url = "http://127.0.0.1:11434/v1"
+api_key = "ollama"
+
+[models.qwen]
+model = "qwen3.7-max"
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key_env = "QWEN_API_KEY"
+
+[tools]
+root = "./workspace"
+
+[logging]
+file = "./logs/app.log"
+model_io_file = "./logs/model_io.log"
