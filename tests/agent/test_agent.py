@@ -4,6 +4,7 @@ from pathlib import Path
 from dataclasses import replace
 
 import httpx
+from x_claw.context.builder import ContextBuilder
 
 from tests.config.loader import load_test_settings
 from x_claw.agent.react import Agent, AgentError
@@ -50,6 +51,23 @@ async def check_agent(root: Path) -> None:
         assert "timed out" in str(exc)
     else:
         raise AssertionError("timeout did not stop agent")
+    class LargeToolModels:
+        def __init__(self):
+            self.calls = 0
+        async def chat(self, model, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return {"role": "assistant", "tool_calls": [{"id": "read-1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"large.txt"}'}}]}
+            assert messages[-1]["role"] == "tool" and "truncated" in messages[-1]["content"]
+            return {"role": "assistant", "content": "read complete"}
+    (root / "large.txt").write_text("x" * 1000)
+    settings = replace(load_test_settings({}), max_tool_result_bytes=100)
+    large_models = LargeToolModels()
+    hook_calls = []
+    async def before_tool():
+        hook_calls.append(True)
+    result = await Agent(large_models, FileTools(root), 3, 2).run("ollama", [{"role": "user", "content": "read"}], context=ContextBuilder(settings), model_config=settings.models["ollama"], before_tool=before_tool)
+    assert result["content"] == "read complete" and len(hook_calls) == 1
     print("agent: ok")
 
 

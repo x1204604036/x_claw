@@ -9,3 +9,4 @@ tests/test.env
 tests/config/test.toml
 workspace/
 logs/
+data/

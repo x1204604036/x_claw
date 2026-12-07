@@ -1,0 +1,88 @@
+"""Deterministic short-term recall and conservative model input budget."""
+import json
+import re
+import time
+from typing import Any
+
+from x_claw.config.settings import Settings, ModelConfig
+from x_claw.prompts.renderer import DEFAULT_RENDERER, PromptRenderer
+
+
+class ContextTooLong(Exception):
+    pass
+
+
+def terms(value: str) -> set[str]:
+    words = set(re.findall(r"[a-zA-Z0-9_]+", value.lower()))
+    for sequence in re.findall(r"[\u3400-\u9fff]+", value):
+        words.update(sequence[index:index + 2] for index in range(len(sequence) - 1))
+    return words
+
+
+class ContextBuilder:
+    def __init__(self, settings: Settings, prompts: PromptRenderer | None = None):
+        self.settings = settings
+        self.prompts = prompts or DEFAULT_RENDERER
+
+    def relevance(self, query: str, turn: dict[str, Any]) -> float:
+        query_terms = terms(query)
+        found = terms(turn["user_text"] + " " + turn["assistant_text"])
+        return len(query_terms & found) / len(query_terms) if query_terms else 0.0
+
+    def score(self, query: str, turn: dict[str, Any], now: float) -> float:
+        days = max(0, (now - turn["created_at"]) / 86400)
+        return 0.8 * self.relevance(query, turn) + 0.2 / (1 + days)
+
+    def select(self, query: str, turns: list[dict[str, Any]], last_active_at: float, now: float | None = None) -> tuple[list[dict[str, Any]], bool]:
+        now = time.time() if now is None else now
+        expired = now - last_active_at > self.settings.active_timeout_hours * 3600
+        recent = turns[-self.settings.recent_turns:]
+        old = turns[:-self.settings.recent_turns]
+        scored = []
+        for turn in (turns if expired else old):
+            if self.relevance(query, turn) < self.settings.min_relevance:
+                continue
+            scored.append((self.score(query, turn, now), turn))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        matched = [turn for _, turn in scored[:self.settings.max_recalled_turns]]
+        if expired:
+            if not matched and ("继续上次" in query or "接着上次" in query):
+                matched = recent
+            selected = matched
+        else:
+            selected = recent + [turn for turn in matched if turn not in recent]
+        return sorted(selected, key=lambda turn: turn["seq"]), expired
+
+    def groups(self, turns: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        return [[{"role": "user", "content": turn["user_text"]}, {"role": "assistant", "content": turn["assistant_text"]}] for turn in turns]
+
+    def estimate(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
+        return len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + len(json.dumps(tools, ensure_ascii=False).encode("utf-8")) + 32 * len(messages)
+
+    def input_budget(self, model: ModelConfig) -> int:
+        return int(model.context_window_tokens * 0.8) - model.max_output_tokens
+
+    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+        kept = groups[:]
+        system = {"role": "system", "content": self.prompts.render("system")}
+        query_terms = terms(str(current[0].get("content", ""))) if current else set()
+        while True:
+            messages = [system, *(message for group in kept for message in group), *current]
+            if self.estimate(messages, tools) <= self.input_budget(model):
+                return messages, kept
+            if not kept:
+                raise ContextTooLong("Current request and tool messages exceed the model context budget")
+            def priority(group: list[dict[str, Any]]) -> float:
+                found = terms(" ".join(str(message.get("content", "")) for message in group))
+                return len(query_terms & found) / len(query_terms) if query_terms else 0.0
+            remove_index = min(range(len(kept)), key=lambda index: (priority(kept[index]), index))
+            kept.pop(remove_index)
+
+    def clip_tool_result(self, value: str) -> str:
+        limit = self.settings.max_tool_result_bytes
+        encoded = value.encode("utf-8")
+        if len(encoded) <= limit:
+            return value
+        marker = "\n[Tool result truncated]"
+        prefix = encoded[:limit - len(marker.encode("utf-8"))].decode("utf-8", errors="ignore")
+        return prefix + marker

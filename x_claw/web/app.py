@@ -1,16 +1,22 @@
 """Application assembly and lifecycle."""
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
+import asyncio
 import logging
 import time
 import uuid
 
 from x_claw.agent.react import Agent
 from x_claw.web.routes import router
+from x_claw.web.sessions import router as session_router
 from x_claw.config.settings import Settings
 from x_claw.logging.setup import setup_logging
 from x_claw.models.client import ModelRegistry
 from x_claw.tools.files import FileTools
+from x_claw.context.builder import ContextBuilder
+from x_claw.memory.store import SessionStore
+from x_claw.memory.service import SessionService
+from x_claw.prompts.renderer import PromptRenderer
 
 
 logger = logging.getLogger(__name__)
@@ -22,18 +28,37 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     setup_logging(settings.log_file)
     registry = models or ModelRegistry(settings)
     tools = FileTools(settings.tool_root)
+    store = SessionStore(settings.database)
+    prompts = PromptRenderer()
+    agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts)
+    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        await store.initialize()
+        await store.cleanup(settings.retention_days)
+        async def cleanup_loop():
+            while True:
+                await asyncio.sleep(3600)
+                await store.cleanup(settings.retention_days)
+        cleanup_task = asyncio.create_task(cleanup_loop())
         logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
-        yield
-        await registry.aclose()
-        logger.info("shutdown")
+        try:
+            yield
+        finally:
+            cleanup_task.cancel()
+            try:
+                await cleanup_task
+            except asyncio.CancelledError:
+                pass
+            await registry.aclose()
+            logger.info("shutdown")
 
     app = FastAPI(title="x_claw", lifespan=lifespan)
     app.state.settings = settings
     app.state.models = registry
-    app.state.agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds)
+    app.state.agent = agent
+    app.state.sessions = sessions
 
     @app.middleware("http")
     async def log_interaction(request: Request, call_next):
@@ -49,7 +74,5 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
         return response
 
     app.include_router(router)
+    app.include_router(session_router)
     return app
-
-
-app = create_app()

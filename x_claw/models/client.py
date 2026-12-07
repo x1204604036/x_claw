@@ -19,6 +19,7 @@ class ModelSpec:
     model: str
     base_url: str
     api_key: str
+    max_output_tokens: int
 
 
 class ModelRegistry:
@@ -28,7 +29,7 @@ class ModelRegistry:
         self._model_io_log_file = settings.model_io_log_file
         setup_model_io_logging()
         self._models = {
-            name: ModelSpec(name, model.model, model.base_url, model.api_key)
+            name: ModelSpec(name, model.model, model.base_url, model.api_key, model.max_output_tokens)
             for name, model in settings.models.items() if model.api_key
         }
 
@@ -43,7 +44,7 @@ class ModelRegistry:
 
     async def chat(self, name: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         spec = self.get(name)
-        payload: dict[str, Any] = {"model": spec.model, "messages": messages, "stream": False}
+        payload: dict[str, Any] = {"model": spec.model, "messages": messages, "stream": False, "max_tokens": spec.max_output_tokens}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"

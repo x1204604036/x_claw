@@ -13,6 +13,7 @@ def setup_logging(path: Path, name: str = "x_claw") -> logging.Logger:
         logger.removeHandler(handler)
         handler.close()
     handler = logging.FileHandler(path, encoding="utf-8")
+    path.chmod(0o600)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
     return logger
@@ -31,6 +32,7 @@ class ModelIOHandler(logging.Handler):
         if handler is None:
             path.parent.mkdir(parents=True, exist_ok=True)
             handler = logging.FileHandler(path, encoding="utf-8")
+            path.chmod(0o600)
             handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
             self._files[path] = handler
         handler.emit(record)

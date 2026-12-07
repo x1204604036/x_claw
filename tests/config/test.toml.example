@@ -7,11 +7,15 @@ agent_timeout_seconds = 120
 model = "qwen3.5:4b"
 base_url = "http://127.0.0.1:11434/v1"
 api_key = "ollama"
+context_window_tokens = 8192
+max_output_tokens = 1024
 
 [models.qwen]
-model = "qwen3.7-max"
+model = "qwen4-max"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key_env = "QWEN_API_KEY"
+context_window_tokens = 8192
+max_output_tokens = 1024
 
 [tools]
 root = "./workspace"
@@ -19,3 +23,16 @@ root = "./workspace"
 [logging]
 file = "./logs/app.log"
 model_io_file = "./logs/model_io.log"
+
+[session]
+database = "./data/test_sessions.sqlite3"
+active_timeout_hours = 12
+retention_days = 7
+request_timeout_seconds = 120
+
+[context]
+recent_turns = 6
+max_recalled_turns = 4
+min_relevance = 0.30
+summary_timeout_seconds = 15
+max_tool_result_bytes = 16000

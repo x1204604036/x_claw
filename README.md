@@ -1,8 +1,8 @@
 # x_claw
 
-一个异步的聊天与 ReAct Agent 原型。后端基于 FastAPI，支持 Ollama 中的 `qwen3.5:4b` 和通过 OpenAI 兼容接口调用的远程 `qwen3.7-max`。远程模型只有在设置 `QWEN_API_KEY` 后才会出现在可选列表中。
+一个异步的聊天与 ReAct Agent 原型。后端基于 FastAPI，支持 Ollama 中的 `qwen3.5:4b` 和通过 OpenAI 兼容接口调用的远程 Qwen（当前配置为 `qwen4-max`）。远程模型只有在设置 `QWEN_API_KEY` 后才会出现在可选列表中。
 
-代码按 `config/`、`models/`、`tools/`、`agent/`、`web/`、`logging/` 分模块；测试在 `tests/` 下使用对应目录。
+代码按 `config/`、`models/`、`tools/`、`agent/`、`web/`、`logging/`、`memory/`、`context/`、`prompts/` 分模块；测试在 `tests/` 下使用对应目录。
 
 ## 启动
 
@@ -15,13 +15,23 @@ python3 -m venv .venv
 
 默认配置在 [x_claw/config/default.toml](x_claw/config/default.toml)，模型名、接口地址、默认模型、工具目录和运行限制均在其中。可以复制该文件并通过 `X_CLAW_CONFIG=/path/to/custom.toml` 指定配置；环境变量覆盖 TOML 中的相应值。远程 Qwen 的密钥通过 `QWEN_API_KEY` 读取，不写入配置文件。可选的覆盖变量列在 `.env.example` 中。
 
-运行：
+当前默认模型是 `qwen`，启动前需导出 `QWEN_API_KEY`。使用本地 Ollama 时可以设置 `DEFAULT_MODEL=ollama`。运行：
 
 ```bash
-.venv/bin/uvicorn x_claw.web.app:app --host 127.0.0.1 --port 8000
+.venv/bin/uvicorn x_claw.web.app:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-打开 `http://127.0.0.1:8000`。本地模型需要先启动 Ollama 并拉取 `qwen3.5:4b`；远程模型的接口地址、模型名和 Key 均可由环境变量修改。`GET /api/models` 返回启动时注册的模型，`POST /api/chat` 接收 `{"model":"ollama","messages":[{"role":"user","content":"你好"}]}`。响应包含回答、模型调用步数及工具调用结果。
+打开 `http://127.0.0.1:8000`。本地模型需要先启动 Ollama 并准备 `qwen3.5:4b`；远程模型的接口地址、模型名和 Key 均可由环境变量修改。`GET /api/models` 返回启动时注册的模型。原有 `POST /api/chat` 继续作为无状态接口。
+
+## 会话与上下文
+
+网页现在使用服务端会话。`POST /api/sessions` 创建会话；`GET /api/sessions/{session_id}` 恢复最近轮次；`POST /api/sessions/{session_id}/chat` 发送 `{"client_message_id":"UUID","model":"ollama","content":"你好"}`；`DELETE /api/sessions/{session_id}` 删除会话。页面将会话 ID 保存在浏览器本地，刷新后可恢复最近轮次。V1 只适合本机、单个应用 worker 使用，不提供用户身份认证或跨 worker 并发控制。
+
+已完成轮次写入 `SESSION_DATABASE`（默认 `./data/sessions.sqlite3`）。活跃会话优先带入最近 6 轮；超过 12 小时未成功交互时，按当前问题召回相关历史，必要时生成并缓存摘要。ReAct 在每次模型调用前重新检查上下文预算；工具结果过长时截断给模型的副本。会话与 Trace 由清理任务按默认 7 天保留期回收。相同 `client_message_id` 的成功重试直接返回原结果，进行中或失败的重复请求返回 409，避免自动重放工具。模型的 `context_window_tokens` 和 `max_output_tokens` 在 TOML 中配置，请按实际部署模型的限制核对。
+
+## Prompt 模板
+
+提示词集中在 `x_claw/prompts/templates/`，由 `PromptRenderer` 按名称加载与渲染。`system.txt` 用于对话系统提示词；`summary_system.txt`、`summary_user.txt` 用于生成历史摘要，其中 `${history}` 注入待总结内容；`history_summary.txt` 用 `${summary}` 和 `${source_range}` 把摘要作为历史上下文插入。模板使用 `$变量名` 语法，字面量 `$` 写为 `$$`。模板会缓存在应用实例中，修改文件后需重启服务。
 
 文件工具提供 `list_files`、`read_file`、`write_file`。路径只允许位于 `TOOL_ROOT` 中；读写上限各为 100 KB。`MAX_STEPS` 与 `AGENT_TIMEOUT_SECONDS` 限制 ReAct 循环。HTTP 请求结束时，方法、路径、状态码和耗时会立即写入 `LOG_FILE`；日志不记录聊天内容或 API Key。
 
@@ -34,4 +44,4 @@ cp tests/config/test.toml.example tests/config/test.toml  # 可选，按本机�
 .venv/bin/python -m tests.run_all
 ```
 
-各模块测试也可分别以 `python -m tests.config.test_config`、`python -m tests.models.test_models`、`python -m tests.tools.test_tools`、`python -m tests.agent.test_agent`、`python -m tests.web.test_api` 运行。模型响应使用模拟数据，因此不需要真实模型服务。实际模型连通性可在网页中测试。
+各模块测试也可分别以 `python -m tests.config.test_config`、`python -m tests.prompts.test_prompts`、`python -m tests.models.test_models`、`python -m tests.memory.test_memory`、`python -m tests.memory.test_service`、`python -m tests.context.test_context`、`python -m tests.tools.test_tools`、`python -m tests.agent.test_agent`、`python -m tests.web.test_api`、`python -m tests.web.test_sessions` 运行。模型响应使用模拟数据，因此不需要真实模型服务。实际模型连通性可在网页中测试。

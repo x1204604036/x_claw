@@ -20,17 +20,18 @@
 </head>
 <body>
   <main>
-    <header><div><h1>x_claw</h1><span id="status">正在加载模型…</span></div><select id="model" aria-label="选择模型"></select></header>
+    <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><div><select id="model" aria-label="选择模型"></select> <button id="new-session" type="button">新建会话</button></div></header>
     <section id="messages" aria-live="polite"></section>
     <form id="form"><textarea id="prompt" aria-label="输入消息" placeholder="输入消息，按 Enter 发送" required></textarea><button id="send">发送</button></form>
   </main>
   <script>
-    const messages = [];
+    let sessionId = null;
     const list = document.querySelector('#messages');
     const select = document.querySelector('#model');
     const status = document.querySelector('#status');
     const prompt = document.querySelector('#prompt');
     const button = document.querySelector('#send');
+    const newSession = document.querySelector('#new-session');
     function append(role, content) {
       const node = document.createElement('div');
       node.className = `message ${role}`;
@@ -38,24 +39,51 @@
       list.appendChild(node);
       list.scrollTop = list.scrollHeight;
     }
-    fetch('/api/models').then(async response => {
-      if (!response.ok) throw new Error('无法加载模型');
-      const data = await response.json();
-      for (const item of data.models) {
-        const option = document.createElement('option'); option.value = item.name; option.textContent = `${item.name} (${item.model})`; select.appendChild(option);
-      }
-      select.value = data.default; status.textContent = '就绪';
-    }).catch(error => { status.textContent = error.message; });
+    async function createSession() {
+      const response = await fetch('/api/sessions', {method: 'POST'});
+      if (!response.ok) throw new Error('无法创建会话');
+      sessionId = (await response.json()).session_id;
+      localStorage.setItem('x_claw_session_id', sessionId);
+      list.replaceChildren();
+    }
+    async function initialize() {
+      try {
+        const response = await fetch('/api/models');
+        if (!response.ok) throw new Error('无法加载模型');
+        const data = await response.json();
+        for (const item of data.models) {
+          const option = document.createElement('option'); option.value = item.name; option.textContent = `${item.name} (${item.model})`; select.appendChild(option);
+        }
+        select.value = data.default;
+        sessionId = localStorage.getItem('x_claw_session_id');
+        if (sessionId) {
+          const saved = await fetch(`/api/sessions/${sessionId}`);
+          if (saved.ok) {
+            for (const turn of (await saved.json()).turns) { append('user', turn.user_text); append('assistant', turn.assistant_text); }
+          } else if (saved.status === 404 || saved.status === 422) {
+            await createSession();
+          } else { throw new Error('无法恢复会话'); }
+        } else { await createSession(); }
+        status.textContent = '就绪';
+      } catch (error) { status.textContent = error.message; }
+    }
+    initialize();
+    newSession.addEventListener('click', async () => {
+      try {
+        if (sessionId) await fetch(`/api/sessions/${sessionId}`, {method: 'DELETE'});
+        await createSession(); status.textContent = '新会话已创建';
+      } catch (error) { status.textContent = error.message; }
+    });
     prompt.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); document.querySelector('#form').requestSubmit(); } });
     document.querySelector('#form').addEventListener('submit', async event => {
-      event.preventDefault(); const content = prompt.value.trim(); if (!content || button.disabled) return;
-      messages.push({role: 'user', content}); append('user', content); prompt.value = ''; button.disabled = true; status.textContent = '正在思考…';
+      event.preventDefault(); const content = prompt.value.trim(); if (!content || button.disabled || !sessionId) return;
+      append('user', content); prompt.value = ''; button.disabled = true; newSession.disabled = true; status.textContent = '正在思考…';
       try {
-        const response = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: select.value, messages})});
+        const response = await fetch(`/api/sessions/${sessionId}/chat`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: select.value, content, client_message_id: crypto.randomUUID()})});
         const data = await response.json(); if (!response.ok) throw new Error(data.detail || '请求失败');
-        messages.push({role: 'assistant', content: data.content}); append('assistant', data.content); status.textContent = `完成 · ${data.steps} 步`;
+        append('assistant', data.content); status.textContent = `完成 · ${data.steps} 步`;
       } catch (error) { append('assistant', `请求失败：${error.message}`); status.textContent = '请求失败'; }
-      finally { button.disabled = false; prompt.focus(); }
+      finally { button.disabled = false; newSession.disabled = false; prompt.focus(); }
     });
   </script>
 </body>

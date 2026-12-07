@@ -36,6 +36,7 @@ async def check_models() -> None:
         assert not other_log.exists() or "second call" not in other_log.read_text(encoding="utf-8")
         assert '"content": "hello"' in text
         assert "test-key" not in text
+        assert json.loads(seen[0].content)["max_tokens"] == settings.models["qwen"].max_output_tokens
     print("models: ok")
 
 

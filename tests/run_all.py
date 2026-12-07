@@ -8,15 +8,25 @@ from tests.models.test_models import check_models
 from tests.tools.test_tools import check_tools
 from tests.agent.test_agent import check_agent
 from tests.web.test_api import check_api
+from tests.memory.test_memory import check_memory
+from tests.memory.test_service import check_service
+from tests.context.test_context import check_context
+from tests.web.test_sessions import check_sessions
+from tests.prompts.test_prompts import check_prompts
 
 async def main() -> None:
     await check_config()
+    await check_prompts()
     await check_models()
+    await check_memory()
+    await check_service()
+    await check_context()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         await check_tools(root / "tools")
         await check_agent(root / "agent")
         await check_api(root / "api")
+    await check_sessions()
     print("all checks passed")
 
 

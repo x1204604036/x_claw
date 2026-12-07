@@ -13,6 +13,8 @@ class ModelConfig:
     model: str
     base_url: str
     api_key: str = ""
+    context_window_tokens: int = 8192
+    max_output_tokens: int = 1024
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,15 @@ class Settings:
     model_io_log_file: Path
     max_steps: int
     agent_timeout_seconds: float
+    database: Path
+    active_timeout_hours: float
+    retention_days: int
+    request_timeout_seconds: float
+    recent_turns: int
+    max_recalled_turns: int
+    min_relevance: float
+    summary_timeout_seconds: float
+    max_tool_result_bytes: int
 
     @classmethod
     def load(cls, path: str | Path | None = None, environ: dict[str, str] | None = None) -> "Settings":
@@ -40,6 +51,8 @@ class Settings:
                 model=env.get(f"{prefix}_MODEL", definition["model"]),
                 base_url=env.get(f"{prefix}_BASE_URL", definition["base_url"]),
                 api_key=env.get(key_env, "") if key_env else definition.get("api_key", ""),
+                context_window_tokens=int(env.get(f"{prefix}_CONTEXT_WINDOW_TOKENS", definition.get("context_window_tokens", 8192))),
+                max_output_tokens=int(env.get(f"{prefix}_MAX_OUTPUT_TOKENS", definition.get("max_output_tokens", 1024))),
             )
         settings = cls(
             models=models,
@@ -49,6 +62,15 @@ class Settings:
             model_io_log_file=Path(env.get("MODEL_IO_LOG_FILE", data["logging"]["model_io_file"])).expanduser(),
             max_steps=int(env.get("MAX_STEPS", app["max_steps"])),
             agent_timeout_seconds=float(env.get("AGENT_TIMEOUT_SECONDS", app["agent_timeout_seconds"])),
+            database=Path(env.get("SESSION_DATABASE", data["session"]["database"])).expanduser(),
+            active_timeout_hours=float(env.get("ACTIVE_TIMEOUT_HOURS", data["session"]["active_timeout_hours"])),
+            retention_days=int(env.get("RETENTION_DAYS", data["session"]["retention_days"])),
+            request_timeout_seconds=float(env.get("REQUEST_TIMEOUT_SECONDS", data["session"]["request_timeout_seconds"])),
+            recent_turns=int(env.get("RECENT_TURNS", data["context"]["recent_turns"])),
+            max_recalled_turns=int(env.get("MAX_RECALLED_TURNS", data["context"]["max_recalled_turns"])),
+            min_relevance=float(env.get("MIN_RELEVANCE", data["context"]["min_relevance"])),
+            summary_timeout_seconds=float(env.get("SUMMARY_TIMEOUT_SECONDS", data["context"]["summary_timeout_seconds"])),
+            max_tool_result_bytes=int(env.get("MAX_TOOL_RESULT_BYTES", data["context"]["max_tool_result_bytes"])),
         )
         settings.validate()
         return settings
@@ -65,3 +87,9 @@ class Settings:
         for name, model in self.models.items():
             if not model.model or not model.base_url:
                 raise ValueError(f"Model {name} needs model and base_url")
+            if model.context_window_tokens <= model.max_output_tokens or model.max_output_tokens < 1:
+                raise ValueError(f"Invalid context budget for model {name}")
+        if min(self.active_timeout_hours, self.retention_days, self.request_timeout_seconds, self.recent_turns, self.max_recalled_turns, self.summary_timeout_seconds, self.max_tool_result_bytes) <= 0 or not 0 <= self.min_relevance <= 1:
+            raise ValueError("Invalid session or context settings")
+        if self.max_tool_result_bytes < 64:
+            raise ValueError("MAX_TOOL_RESULT_BYTES must be at least 64")

@@ -1,0 +1,1 @@
+Earlier session summary for turns ${source_range} (not verified facts): ${summary}
