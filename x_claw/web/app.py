@@ -10,7 +10,7 @@ from x_claw.agent.react import Agent
 from x_claw.web.routes import router
 from x_claw.web.sessions import router as session_router
 from x_claw.config.settings import Settings
-from x_claw.logging.setup import setup_logging
+from x_claw.logging.setup import setup_logging, setup_request_flow_logging
 from x_claw.models.client import ModelRegistry
 from x_claw.tools.files import FileTools
 from x_claw.context.builder import ContextBuilder
@@ -26,6 +26,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     settings = settings or Settings.load()
     settings.validate()
     setup_logging(settings.log_file)
+    setup_request_flow_logging(settings.request_flow_log_file)
     registry = models or ModelRegistry(settings)
     tools = FileTools(settings.tool_root)
     store = SessionStore(settings.database)

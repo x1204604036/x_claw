@@ -2,8 +2,10 @@
 import asyncio
 import hashlib
 import json
+import logging
 import time
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import Any
 
 from x_claw.agent.react import Agent
@@ -11,6 +13,10 @@ from x_claw.config.settings import Settings
 from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
 from x_claw.models.client import ModelRegistry
+
+
+flow_logger = logging.getLogger("x_claw.request_flow")
+flow_logger.propagate = False
 
 
 class SessionConflict(Exception):
@@ -25,6 +31,29 @@ class SessionService:
         self.models = models
         self.settings = settings
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    @staticmethod
+    def _flow(session_id: str, request_id: str | None, event: str, stage: str,
+              payload: Any = None, started_at: float | None = None) -> None:
+        record: dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "session_id": session_id,
+            "request_id": request_id,
+            "stage": stage,
+            "event": event,
+            "payload": payload if payload is not None else {},
+        }
+        if started_at is not None:
+            record["elapsed_ms"] = round((time.monotonic() - started_at) * 1000, 1)
+        details = " ".join((
+            f"event={event}",
+            f"stage={stage}",
+            f"session_id={session_id}",
+            f"request_id={request_id or '-'}",
+            f"payload={json.dumps(record['payload'], ensure_ascii=False, default=str)}",
+            f"elapsed_ms={record['elapsed_ms']}" if "elapsed_ms" in record else "",
+        )).strip()
+        flow_logger.info("%s", details, stacklevel=2)
 
     async def create(self) -> dict[str, Any]:
         return await self.store.create_session()
@@ -49,6 +78,7 @@ class SessionService:
         cached = await self.store.get_summary(session_id, start, end, source_hash)
         if cached is not None:
             await self.store.trace(session_id, request_id, 0, "summary_cache_hit", {"start_seq": start, "end_seq": end})
+            self._flow(session_id, request_id, "summary_cache_hit", "summary", {"start_seq": start, "end_seq": end, "content": cached})
             return cached
         messages = [
             {"role": "system", "content": self.context.prompts.render("summary_system")},
@@ -56,45 +86,91 @@ class SessionService:
         ]
         config = self.settings.models[model]
         if self.context.estimate(messages, []) > self.context.input_budget(config):
+            self._flow(session_id, request_id, "summary_skipped", "summary", {"reason": "input_budget_exceeded", "start_seq": start, "end_seq": end})
             return None
         try:
             await self.store.trace(session_id, request_id, 0, "summary_request", {"start_seq": start, "end_seq": end, "messages": messages})
+            self._flow(session_id, request_id, "summary_generation_started", "summary", {"start_seq": start, "end_seq": end, "messages": messages})
             async with asyncio.timeout(self.settings.summary_timeout_seconds):
                 answer = await self.models.chat(model, messages)
             content = answer.get("content") or ""
             if not isinstance(content, str) or not content.strip():
+                self._flow(session_id, request_id, "summary_empty", "summary", {"start_seq": start, "end_seq": end, "answer": answer})
                 return None
             await self.store.trace(session_id, request_id, 0, "summary_response", {"content": content})
             await self.store.save_summary(session_id, start, end, source_hash, content)
             await self.store.trace(session_id, request_id, 0, "summary", {"start_seq": start, "end_seq": end, "source_hash": source_hash})
+            self._flow(session_id, request_id, "summary_saved", "summary", {"start_seq": start, "end_seq": end, "content": content})
             return content
         except Exception as exc:
             await self.store.trace(session_id, request_id, 0, "summary_error", {"type": type(exc).__name__, "message": str(exc)})
+            self._flow(session_id, request_id, "summary_failed", "summary", {"type": type(exc).__name__, "message": str(exc)})
             return None
 
     async def chat(self, session_id: str, client_message_id: str, model: str, content: str) -> dict[str, Any]:
-        async with asyncio.timeout(self.settings.request_timeout_seconds):
-            async with self._locks[session_id]:
-                return await self._chat_locked(session_id, client_message_id, model, content)
+        started_at = time.monotonic()
+        self._flow(session_id, None, "request_received", "request", {
+            "client_message_id": client_message_id, "model": model, "content": content,
+        }, started_at)
+        entered_lock = False
+        try:
+            async with asyncio.timeout(self.settings.request_timeout_seconds):
+                async with self._locks[session_id]:
+                    entered_lock = True
+                    return await self._chat_locked(session_id, client_message_id, model, content, started_at)
+        except BaseException as exc:
+            if not entered_lock:
+                self._flow(session_id, None, "request_failed", "request", {"type": type(exc).__name__, "message": str(exc)}, started_at)
+            raise
 
-    async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str) -> dict[str, Any]:
-        session = await self.store.get_session(session_id)
+    async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str, started_at: float) -> dict[str, Any]:
+        try:
+            session = await self.store.get_session(session_id)
+        except BaseException as exc:
+            self._flow(session_id, None, "request_failed", "session_lookup", {"type": type(exc).__name__, "message": str(exc)}, started_at)
+            raise
         if session is None:
+            self._flow(session_id, None, "request_failed", "session_lookup", {"reason": "session_not_found"}, started_at)
             raise KeyError("session not found")
-        request = await self.store.begin_request(session_id, client_message_id)
-        if request["status"] == "succeeded":
-            return json.loads(request["response_json"])
-        if request["status"] != "new":
-            raise SessionConflict("This message was already started; retry with a new message ID after checking tool effects")
+        self._flow(session_id, None, "session_found", "session_lookup")
+        try:
+            request = await self.store.begin_request(session_id, client_message_id)
+        except BaseException as exc:
+            self._flow(session_id, None, "request_failed", "request_registration", {"type": type(exc).__name__, "message": str(exc)}, started_at)
+            raise
         request_id = request["id"]
+        if request["status"] == "succeeded":
+            try:
+                response = json.loads(request["response_json"])
+            except BaseException as exc:
+                self._flow(session_id, request_id, "request_failed", "response_restore", {"type": type(exc).__name__, "message": str(exc)}, started_at)
+                raise
+            self._flow(session_id, request_id, "cached_response_returned", "response", {"response": response}, started_at)
+            return response
+        if request["status"] != "new":
+            self._flow(session_id, request_id, "request_conflict", "request_registration", {"status": request["status"]}, started_at)
+            raise SessionConflict("This message was already started; retry with a new message ID after checking tool effects")
+        self._flow(session_id, request_id, "request_started", "request_registration", {"status": request["status"]}, started_at)
         try:
             turns = await self.store.turns(session_id)
             selected, expired = self.context.select(content, turns, session["last_active_at"])
             now = time.time()
-            await self.store.trace(session_id, request_id, 0, "recall", {"expired": expired, "selected": [{"seq": turn["seq"], "score": round(self.context.score(content, turn, now), 4)} for turn in selected]})
+            selected_turns = [{
+                "seq": turn["seq"],
+                "score": round(self.context.score(content, turn, now), 4),
+                "user_text": turn["user_text"],
+                "assistant_text": turn["assistant_text"],
+            } for turn in selected]
+            recall_payload = {"expired": expired, "selected": selected_turns}
+            await self.store.trace(session_id, request_id, 0, "recall", recall_payload)
+            self._flow(session_id, request_id, "context_recalled", "context", recall_payload)
             groups = self.context.groups(selected)
             current = [{"role": "user", "content": content}]
-            _, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model])
+            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model])
+            self._flow(session_id, request_id, "context_fitted", "context", {
+                "selected_group_count": len(groups), "fitted_group_count": len(fitted),
+                "dropped_group_count": len(groups) - len(fitted), "messages": fitted_messages,
+            })
             if expired and len(fitted) < len(groups):
                 kept_ids = {id(group) for group in fitted}
                 dropped = [turn for turn, group in zip(selected, groups) if id(group) not in kept_ids]
@@ -103,11 +179,19 @@ class SessionService:
                     fitted = [[{"role": "assistant", "content": self.context.prompts.render("history_summary", summary=summary, source_range=f"{dropped[0]['seq']}-{dropped[-1]['seq']}")}], *fitted]
             result = await self.agent.run(
                 model, current, context=self.context, model_config=self.settings.models[model], history_groups=fitted,
-                trace=lambda step, event, payload: self.store.trace(session_id, request_id, step, event, payload),
+                trace=lambda step, event, payload: self._record_trace(session_id, request_id, step, event, payload),
                 before_tool=lambda: self.store.mark_side_effect(request_id),
             )
-            return await self.store.complete(session_id, request_id, client_message_id, content, model, result)
+            self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
+            response = await self.store.complete(session_id, request_id, client_message_id, content, model, result)
+            self._flow(session_id, request_id, "request_completed", "response", {"response": response}, started_at)
+            return response
         except BaseException as exc:
+            self._flow(session_id, request_id, "request_failed", "request", {"type": type(exc).__name__, "message": str(exc)}, started_at)
             await self.store.trace(session_id, request_id, 0, "error", {"type": type(exc).__name__, "message": str(exc)})
             await self.store.fail(request_id, str(exc))
             raise
+
+    async def _record_trace(self, session_id: str, request_id: str, step: int, event: str, payload: Any) -> None:
+        await self.store.trace(session_id, request_id, step, event, payload)
+        self._flow(session_id, request_id, f"trace.{event}", "agent", {"step": step, "data": payload})

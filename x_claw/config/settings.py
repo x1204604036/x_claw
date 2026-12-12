@@ -24,6 +24,7 @@ class Settings:
     tool_root: Path
     log_file: Path
     model_io_log_file: Path
+    request_flow_log_file: Path
     max_steps: int
     agent_timeout_seconds: float
     database: Path
@@ -60,6 +61,7 @@ class Settings:
             tool_root=Path(env.get("TOOL_ROOT", data["tools"]["root"])).expanduser(),
             log_file=Path(env.get("LOG_FILE", data["logging"]["file"])).expanduser(),
             model_io_log_file=Path(env.get("MODEL_IO_LOG_FILE", data["logging"]["model_io_file"])).expanduser(),
+            request_flow_log_file=Path(env.get("REQUEST_FLOW_LOG_FILE", data["logging"].get("request_flow_file", "./logs/request_flow.log"))).expanduser(),
             max_steps=int(env.get("MAX_STEPS", app["max_steps"])),
             agent_timeout_seconds=float(env.get("AGENT_TIMEOUT_SECONDS", app["agent_timeout_seconds"])),
             database=Path(env.get("SESSION_DATABASE", data["session"]["database"])).expanduser(),
@@ -80,8 +82,9 @@ class Settings:
             raise ValueError("MAX_STEPS and AGENT_TIMEOUT_SECONDS must be positive")
         if not self.models or self.default_model not in self.models:
             raise ValueError("DEFAULT_MODEL must name a configured model")
-        if self.log_file.resolve() == self.model_io_log_file.resolve():
-            raise ValueError("Application and model I/O logs must use different files")
+        log_paths = {self.log_file.resolve(), self.model_io_log_file.resolve(), self.request_flow_log_file.resolve()}
+        if len(log_paths) != 3:
+            raise ValueError("Application, model I/O, and request flow logs must use different files")
         if not self.models[self.default_model].api_key:
             raise ValueError("Default model is unavailable: API key missing")
         for name, model in self.models.items():

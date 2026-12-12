@@ -23,6 +23,7 @@ root = "./workspace"
 [logging]
 file = "./logs/app.log"
 model_io_file = "./logs/model_io.log"
+request_flow_file = "./logs/request_flow.log"
 
 [session]
 database = "./data/sessions.sqlite3"
