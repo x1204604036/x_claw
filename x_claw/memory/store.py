@@ -8,6 +8,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable
 
+from x_claw.observability.tracing import safe_data, safe_text
+
 
 class SessionStore:
     def __init__(self, path: Path):
@@ -61,6 +63,21 @@ class SessionStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, seq);
                 CREATE INDEX IF NOT EXISTS idx_trace_session ON trace_events(session_id, chat_request_id);
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY REFERENCES chat_requests(id) ON DELETE CASCADE,
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    model TEXT NOT NULL, input_preview TEXT NOT NULL,
+                    http_request_id TEXT, created_at REAL NOT NULL, finished_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS run_steps (
+                    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    parent_step_id TEXT, kind TEXT NOT NULL, name TEXT NOT NULL,
+                    status TEXT NOT NULL, input_json TEXT, output_json TEXT, error TEXT,
+                    started_at REAL NOT NULL, finished_at REAL, duration_ms REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_steps_run ON run_steps(run_id, started_at);
             """)
         await self._call(init)
         self.path.chmod(0o600)
@@ -108,16 +125,72 @@ class SessionStore:
                 raise KeyError("session not found")
             db.execute("INSERT INTO turns VALUES (?,?,?,?,?,?,?,?)", (turn_id, session_id, row["next_seq"], client_message_id, user_text, result["content"], model, now))
             db.execute("UPDATE sessions SET next_seq=next_seq+1,last_active_at=? WHERE id=?", (now, session_id))
-            response = {"session_id": session_id, "turn_id": turn_id, "model": model, **result}
+            response = {"session_id": session_id, "turn_id": turn_id, "run_id": request_id, "model": model, **result}
             db.execute("UPDATE chat_requests SET status='succeeded',response_json=? WHERE id=?", (json.dumps(response, ensure_ascii=False), request_id))
+            db.execute("UPDATE runs SET finished_at=? WHERE id=?", (now, request_id))
             return response
         return await self._call(commit)
 
     async def fail(self, request_id: str, error: str) -> None:
-        await self._call(lambda db: db.execute("UPDATE chat_requests SET status='failed',error=? WHERE id=?", (error, request_id)))
+        def fail(db):
+            db.execute("UPDATE chat_requests SET status='failed',error=? WHERE id=?", (safe_text(error), request_id))
+            db.execute("UPDATE runs SET finished_at=? WHERE id=?", (time.time(), request_id))
+        await self._call(fail)
 
     async def trace(self, session_id: str, request_id: str, step: int, event: str, payload: Any) -> None:
-        await self._call(lambda db: db.execute("INSERT INTO trace_events (session_id,chat_request_id,step,event_type,payload,created_at) VALUES (?,?,?,?,?,?)", (session_id, request_id, step, event, json.dumps(payload, ensure_ascii=False), time.time())))
+        await self._call(lambda db: db.execute("INSERT INTO trace_events (session_id,chat_request_id,step,event_type,payload,created_at) VALUES (?,?,?,?,?,?)", (session_id, request_id, step, event, json.dumps(safe_data(payload), ensure_ascii=False), time.time())))
+
+    async def start_run(self, session_id: str, request_id: str, model: str, content: str, http_id: str | None) -> None:
+        await self._call(lambda db: db.execute(
+            "INSERT INTO runs (id,session_id,model,input_preview,http_request_id,created_at) VALUES (?,?,?,?,?,?)",
+            (request_id, session_id, model, safe_text(content), http_id, time.time()),
+        ))
+
+    async def start_step(self, session_id: str, run_id: str, kind: str, name: str, details: Any, parent_step_id: str | None = None) -> str:
+        step_id = str(uuid.uuid4())
+        await self._call(lambda db: db.execute(
+            "INSERT INTO run_steps (id,run_id,session_id,parent_step_id,kind,name,status,input_json,started_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (step_id, run_id, session_id, parent_step_id, kind, name, "running", json.dumps(safe_data(details), ensure_ascii=False), time.time()),
+        ))
+        return step_id
+
+    async def finish_step(self, step_id: str, status: str, details: Any = None, error: str | None = None) -> None:
+        now = time.time()
+        await self._call(lambda db: db.execute(
+            "UPDATE run_steps SET status=?,output_json=?,error=?,finished_at=?,duration_ms=ROUND((? - started_at)*1000,1) WHERE id=?",
+            (status, json.dumps(safe_data(details), ensure_ascii=False), safe_text(error) if error else None, now, now, step_id),
+        ))
+
+    async def list_runs(self, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        def get(db):
+            rows = db.execute("""SELECT r.*,q.status,q.error,q.client_message_id
+                FROM runs r JOIN chat_requests q ON q.id=r.id
+                WHERE r.session_id=? ORDER BY r.created_at DESC LIMIT ?""", (session_id, limit)).fetchall()
+            return [dict(row) | {"error": safe_text(row["error"]) if row["error"] else None} for row in rows]
+        return await self._call(get)
+
+    async def get_run(self, session_id: str, run_id: str) -> dict[str, Any] | None:
+        def get(db):
+            row = db.execute("""SELECT r.*,q.status,q.error,q.client_message_id
+                FROM runs r JOIN chat_requests q ON q.id=r.id
+                WHERE r.session_id=? AND r.id=?""", (session_id, run_id)).fetchone()
+            if row is None:
+                return None
+            run = dict(row)
+            if run["error"]:
+                run["error"] = safe_text(run["error"])
+            steps = db.execute("SELECT * FROM run_steps WHERE run_id=? ORDER BY started_at,id", (run_id,)).fetchall()
+            run["steps"] = [dict(step) | {
+                "input": json.loads(step["input_json"]) if step["input_json"] else None,
+                "output": json.loads(step["output_json"]) if step["output_json"] else None,
+            } for step in steps]
+            for step in run["steps"]:
+                step.pop("input_json", None)
+                step.pop("output_json", None)
+            events = db.execute("SELECT id,step,event_type,payload,created_at FROM trace_events WHERE session_id=? AND chat_request_id=? ORDER BY id", (session_id, run_id)).fetchall()
+            run["events"] = [dict(event) | {"payload": safe_data(json.loads(event["payload"]))} for event in events]
+            return run
+        return await self._call(get)
 
     async def get_summary(self, session_id: str, start: int, end: int, source_hash: str) -> str | None:
         def get(db):

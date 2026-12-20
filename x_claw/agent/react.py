@@ -1,6 +1,7 @@
 """Bounded ReAct loop using model tool calls."""
 from typing import Any
 import asyncio
+import json
 import time
 from collections.abc import Awaitable, Callable
 
@@ -9,6 +10,7 @@ from x_claw.tools.files import FileTools
 from x_claw.context.builder import ContextBuilder
 from x_claw.config.settings import ModelConfig
 from x_claw.prompts.renderer import DEFAULT_RENDERER, PromptRenderer
+from x_claw.observability.tracing import RunTracer, model_scope, safe_arguments
 
 
 class AgentError(Exception):
@@ -27,7 +29,8 @@ class Agent:
                   model_config: ModelConfig | None = None, history_groups: list[list[dict[str, Any]]] | None = None,
                   memories: list[dict[str, Any]] | None = None,
                   trace: Callable[[int, str, Any], Awaitable[None]] | None = None,
-                  before_tool: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
+                  before_tool: Callable[[], Awaitable[None]] | None = None,
+                  tracer: RunTracer | None = None) -> dict[str, Any]:
         conversation = messages[:]
         groups = history_groups or []
         tool_events: list[dict[str, str]] = []
@@ -41,7 +44,19 @@ class Agent:
                     if trace:
                         await trace(step, "model_request", model_messages)
                     model_started = time.monotonic()
-                    answer = await self.models.chat(model, model_messages, self.tools.schemas)
+                    model_step_id = await tracer.start("model", model, {"messages": model_messages, "message_count": len(model_messages), "input_chars": len(str(model_messages)), "tool_count": len(self.tools.schemas)}) if tracer else None
+                    try:
+                        if tracer and model_step_id:
+                            with model_scope(tracer.run_id, model_step_id):
+                                answer = await self.models.chat(model, model_messages, self.tools.schemas)
+                        else:
+                            answer = await self.models.chat(model, model_messages, self.tools.schemas)
+                    except BaseException as exc:
+                        if tracer and model_step_id:
+                            await tracer.finish(model_step_id, "failed", error=exc)
+                        raise
+                    if tracer and model_step_id:
+                        await tracer.finish(model_step_id, "succeeded", {"message": answer, "output_chars": len(str(answer)), "tool_call_count": len(answer.get("tool_calls") or [])})
                     if trace:
                         await trace(step, "model_response", {"message": answer, "elapsed_ms": round((time.monotonic() - model_started) * 1000, 1)})
                     calls = answer.get("tool_calls") or []
@@ -49,14 +64,28 @@ class Agent:
                         return {"content": answer.get("content") or "", "steps": step, "tool_calls": tool_events}
                     conversation.append({"role": "assistant", "content": answer.get("content"), "tool_calls": calls})
                     for call in calls:
-                        if before_tool:
-                            await before_tool()
                         function = call.get("function") or {}
                         name = function.get("name", "")
+                        arguments = function.get("arguments", "{}")
+                        tool_step_id = await tracer.start("tool", name, {"call_id": call.get("id"), "arguments": safe_arguments(arguments)}) if tracer else None
                         tool_started = time.monotonic()
-                        result = await self.tools.execute(name, function.get("arguments", "{}"))
+                        try:
+                            if before_tool:
+                                await before_tool()
+                            result = await self.tools.execute(name, arguments)
+                        except BaseException as exc:
+                            if tracer and tool_step_id:
+                                await tracer.finish(tool_step_id, "failed", error=exc)
+                            raise
+                        try:
+                            parsed_result = json.loads(result)
+                            tool_failed = isinstance(parsed_result, dict) and "error" in parsed_result
+                        except (ValueError, TypeError):
+                            tool_failed = False
+                        if tracer and tool_step_id:
+                            await tracer.finish(tool_step_id, "failed" if tool_failed else "succeeded", {"result": result})
                         if trace:
-                            await trace(step, "tool_result", {"name": name, "arguments": function.get("arguments", "{}"), "result": result, "elapsed_ms": round((time.monotonic() - tool_started) * 1000, 1)})
+                            await trace(step, "tool_result", {"name": name, "arguments": safe_arguments(arguments), "result": result, "elapsed_ms": round((time.monotonic() - tool_started) * 1000, 1)})
                         conversation.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": context.clip_tool_result(result) if context else result})
                         tool_events.append({"name": name, "result": result})
                 raise AgentError(f"Maximum model steps reached ({self.max_steps})")

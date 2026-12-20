@@ -19,12 +19,17 @@
     #memory-panel { border-bottom: 1px solid #dce2eb; padding: 12px 0; } #memory-panel[hidden] { display: none; }
     #memory-form { display: flex; gap: 8px; } #memory-form input { flex: 1; min-width: 0; padding: 8px; }
     #memory-list { padding-left: 20px; } #memory-list li { margin: 8px 0; } #memory-list button { margin-left: 8px; padding: 5px 8px; }
+    #run-panel { border-bottom: 1px solid #dce2eb; padding: 12px 0; max-height: 45vh; overflow: auto; } #run-panel[hidden] { display: none; }
+    #run-list { padding-left: 20px; } #run-list li { margin: 8px 0; }
+    #run-list button { padding: 5px 8px; margin-left: 8px; }
+    #run-detail { white-space: pre-wrap; overflow-wrap: anywhere; background: white; padding: 12px; border-radius: 8px; }
   </style>
 </head>
 <body>
   <main>
-    <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><div><select id="model" aria-label="选择模型"></select> <button id="memory-toggle" type="button">长期记忆</button> <button id="new-session" type="button">新建会话</button></div></header>
+    <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><div><select id="model" aria-label="选择模型"></select> <button id="run-toggle" type="button">运行记录</button> <button id="memory-toggle" type="button">长期记忆</button> <button id="new-session" type="button">新建会话</button></div></header>
     <section id="memory-panel" hidden aria-label="长期记忆管理"><form id="memory-form"><input id="memory-key" aria-label="记忆主题" placeholder="主题，例如：偏好语言" maxlength="100" required><input id="memory-content" aria-label="记忆内容" placeholder="记忆内容" maxlength="2000" required><button type="submit">保存</button></form><ul id="memory-list"></ul></section>
+    <section id="run-panel" hidden aria-label="运行记录"><strong>当前会话的运行记录</strong><ul id="run-list"></ul><pre id="run-detail" hidden></pre></section>
     <section id="messages" aria-live="polite"></section>
     <form id="form"><textarea id="prompt" aria-label="输入消息" placeholder="输入消息，按 Enter 发送" required></textarea><button id="send">发送</button></form>
   </main>
@@ -37,6 +42,41 @@
     const button = document.querySelector('#send');
     const newSession = document.querySelector('#new-session');
     const memoryPanel = document.querySelector('#memory-panel');
+    const runPanel = document.querySelector('#run-panel');
+    const runList = document.querySelector('#run-list');
+    const runDetail = document.querySelector('#run-detail');
+    async function loadRuns() {
+      if (!sessionId) return;
+      const response = await fetch(`/api/sessions/${sessionId}/runs`);
+      if (!response.ok) throw new Error('无法读取运行记录');
+      runList.replaceChildren();
+      for (const run of (await response.json()).runs) {
+        const row = document.createElement('li');
+        const label = document.createElement('span');
+        label.textContent = `${new Date(run.created_at * 1000).toLocaleString()} · ${run.status} · ${run.model} · ${run.input_preview}`;
+        row.appendChild(label);
+        const inspect = document.createElement('button'); inspect.type = 'button'; inspect.textContent = '查看步骤';
+        inspect.addEventListener('click', () => showRun(run.id)); row.appendChild(inspect); runList.appendChild(row);
+      }
+    }
+    async function showRun(runId) {
+      const response = await fetch(`/api/sessions/${sessionId}/runs/${runId}`);
+      if (!response.ok) { status.textContent = '无法读取运行详情'; return; }
+      const run = await response.json();
+      const lines = [`Run ${run.id} · ${run.status} · ${run.model}`];
+      if (run.error) lines.push(`错误：${run.error}`);
+      for (const step of run.steps) {
+        lines.push(`\n${step.kind} · ${step.name} · ${step.status} · ${step.duration_ms ?? '—'} ms`);
+        if (step.error) lines.push(`错误：${step.error}`);
+        if (step.input) lines.push(`输入：${JSON.stringify(step.input, null, 2)}`);
+        if (step.output) lines.push(`输出：${JSON.stringify(step.output, null, 2)}`);
+      }
+      runDetail.textContent = lines.join('\n'); runDetail.hidden = false;
+    }
+    document.querySelector('#run-toggle').addEventListener('click', async () => {
+      runPanel.hidden = !runPanel.hidden;
+      if (!runPanel.hidden) { try { await loadRuns(); } catch (error) { status.textContent = error.message; } }
+    });
     async function loadMemories() {
       const response = await fetch('/api/memories');
       if (!response.ok) throw new Error('无法读取长期记忆');
@@ -87,6 +127,7 @@
       sessionId = (await response.json()).session_id;
       localStorage.setItem('x_claw_session_id', sessionId);
       list.replaceChildren();
+      runList.replaceChildren(); runDetail.hidden = true;
     }
     async function initialize() {
       try {
@@ -124,6 +165,7 @@
         const response = await fetch(`/api/sessions/${sessionId}/chat`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: select.value, content, client_message_id: crypto.randomUUID()})});
         const data = await response.json(); if (!response.ok) throw new Error(data.detail || '请求失败');
         append('assistant', data.content); status.textContent = `完成 · ${data.steps} 步`;
+        if (!runPanel.hidden) await loadRuns();
       } catch (error) { append('assistant', `请求失败：${error.message}`); status.textContent = '请求失败'; }
       finally { button.disabled = false; newSession.disabled = false; prompt.focus(); }
     });

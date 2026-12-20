@@ -19,6 +19,7 @@ from x_claw.memory.store import SessionStore
 from x_claw.memory.long_term import LongTermMemoryStore
 from x_claw.memory.service import SessionService
 from x_claw.prompts.renderer import PromptRenderer
+from x_claw.observability.tracing import http_request_id
 
 
 logger = logging.getLogger(__name__)
@@ -70,11 +71,14 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     async def log_interaction(request: Request, call_next):
         started = time.monotonic()
         request_id = uuid.uuid4().hex[:12]
+        context_token = http_request_id.set(request_id)
         try:
             response = await call_next(request)
         except Exception:
             logger.exception("request_id=%s method=%s path=%s", request_id, request.method, request.url.path)
             raise
+        finally:
+            http_request_id.reset(context_token)
         logger.info("request_id=%s method=%s path=%s status=%s elapsed_ms=%.1f", request_id, request.method, request.url.path, response.status_code, (time.monotonic() - started) * 1000)
         response.headers["X-Request-ID"] = request_id
         return response

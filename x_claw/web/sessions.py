@@ -40,6 +40,21 @@ async def delete_session(session_id: UUID, request: Request):
     return {"deleted": True}
 
 
+@router.get("/{session_id}/runs")
+async def list_runs(session_id: UUID, request: Request):
+    if await request.app.state.sessions.store.get_session(str(session_id)) is None:
+        raise HTTPException(404, "Session not found")
+    return {"runs": await request.app.state.sessions.store.list_runs(str(session_id))}
+
+
+@router.get("/{session_id}/runs/{run_id}")
+async def get_run(session_id: UUID, run_id: UUID, request: Request):
+    run = await request.app.state.sessions.store.get_run(str(session_id), str(run_id))
+    if run is None:
+        raise HTTPException(404, "Run not found")
+    return run
+
+
 @router.post("/{session_id}/chat")
 async def session_chat(session_id: UUID, body: SessionChatRequest, request: Request):
     model = body.model or request.app.state.settings.default_model

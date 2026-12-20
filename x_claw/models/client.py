@@ -8,6 +8,7 @@ import httpx
 
 from x_claw.config.settings import Settings
 from x_claw.logging.setup import setup_model_io_logging
+from x_claw.observability.tracing import run_context, safe_data, safe_text
 
 
 model_io_logger = logging.getLogger("x_claw.model_io")
@@ -49,7 +50,9 @@ class ModelRegistry:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
         call_id = uuid.uuid4().hex
-        model_io_logger.info("%s", json.dumps({"call_id": call_id, "event": "request", "model": name, "payload": payload}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
+        correlation = run_context.get()
+        ids = {"run_id": correlation[0], "step_id": correlation[1]} if correlation else {}
+        model_io_logger.info("%s", json.dumps({"call_id": call_id, **ids, "event": "request", "model": name, "payload": safe_data(payload)}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
         try:
             response = await self._client.post(
                 f"{spec.base_url.rstrip('/')}/chat/completions",
@@ -60,10 +63,10 @@ class ModelRegistry:
                 data = response.json()
             except ValueError:
                 data = response.text
-            model_io_logger.info("%s", json.dumps({"call_id": call_id, "event": "response", "model": name, "status": response.status_code, "body": data}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
+            model_io_logger.info("%s", json.dumps({"call_id": call_id, **ids, "event": "response", "model": name, "status": response.status_code, "body": safe_data(data)}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
             response.raise_for_status()
         except Exception as exc:
-            model_io_logger.error("%s", json.dumps({"call_id": call_id, "event": "error", "model": name, "error": str(exc)}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
+            model_io_logger.error("%s", json.dumps({"call_id": call_id, **ids, "event": "error", "model": name, "error": safe_text(exc)}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
             raise
         try:
             return data["choices"][0]["message"]
