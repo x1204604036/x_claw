@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from x_claw.agent.react import Agent
 from x_claw.config.settings import Settings
 from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
+from x_claw.memory.long_term import LongTermMemoryStore
 from x_claw.models.client import ModelRegistry
 
 
@@ -23,13 +25,35 @@ class SessionConflict(Exception):
     pass
 
 
+def extract_memory(content: str) -> tuple[str, str, str] | None:
+    """Extract a small set of user-stated facts without model inference."""
+    text = content.strip().rstrip("。.!！")
+    explicit = re.fullmatch(r"记住[\s，,:：]*(.+)", text, re.S)
+    fact = explicit.group(1).strip() if explicit else text
+    if not fact or len(fact) > 200 or "?" in fact or "？" in fact:
+        return None
+    for pattern, category, key in (
+        (r"我喜欢.+", "preference", "我喜欢"),
+        (r"我偏好.+", "preference", "我偏好"),
+        (r"我的名字是.+", "fact", "我的名字"),
+        (r"我正在做.+", "goal", "我正在做"),
+    ):
+        if re.fullmatch(pattern, fact, re.S):
+            if key in {"我喜欢", "我偏好"}:
+                color = re.fullmatch(r"(?:我喜欢|我偏好)(?:深|浅)?(?:红|蓝|绿|黄|黑|白|紫|粉|灰|橙|棕|金|银|青|咖啡)色", fact)
+                key = "喜欢的颜色" if color else fact
+            return category, key, fact
+    return ("fact", fact, fact) if explicit else None
+
+
 class SessionService:
-    def __init__(self, store: SessionStore, context: ContextBuilder, agent: Agent, models: ModelRegistry, settings: Settings):
+    def __init__(self, store: SessionStore, context: ContextBuilder, agent: Agent, models: ModelRegistry, settings: Settings, *, memories: LongTermMemoryStore | None = None):
         self.store = store
         self.context = context
         self.agent = agent
         self.models = models
         self.settings = settings
+        self.memories = memories
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     @staticmethod
@@ -73,17 +97,17 @@ class SessionService:
         if not turns:
             return None
         source = "\n".join(f"用户: {turn['user_text']}\n助手: {turn['assistant_text']}" for turn in turns)
-        source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        messages = [
+            {"role": "system", "content": self.context.prompts.render("summary_system")},
+            {"role": "user", "content": self.context.prompts.render("summary_user", history=source)},
+        ]
+        source_hash = hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode("utf-8")).hexdigest()
         start, end = turns[0]["seq"], turns[-1]["seq"]
         cached = await self.store.get_summary(session_id, start, end, source_hash)
         if cached is not None:
             await self.store.trace(session_id, request_id, 0, "summary_cache_hit", {"start_seq": start, "end_seq": end})
             self._flow(session_id, request_id, "summary_cache_hit", "summary", {"start_seq": start, "end_seq": end, "content": cached})
             return cached
-        messages = [
-            {"role": "system", "content": self.context.prompts.render("summary_system")},
-            {"role": "user", "content": self.context.prompts.render("summary_user", history=source)},
-        ]
         config = self.settings.models[model]
         if self.context.estimate(messages, []) > self.context.input_budget(config):
             self._flow(session_id, request_id, "summary_skipped", "summary", {"reason": "input_budget_exceeded", "start_seq": start, "end_seq": end})
@@ -166,7 +190,8 @@ class SessionService:
             self._flow(session_id, request_id, "context_recalled", "context", recall_payload)
             groups = self.context.groups(selected)
             current = [{"role": "user", "content": content}]
-            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model])
+            recalled_memories = await self.memories.search("local", content) if self.memories else []
+            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model], memories=recalled_memories)
             self._flow(session_id, request_id, "context_fitted", "context", {
                 "selected_group_count": len(groups), "fitted_group_count": len(fitted),
                 "dropped_group_count": len(groups) - len(fitted), "messages": fitted_messages,
@@ -178,12 +203,20 @@ class SessionService:
                 if summary:
                     fitted = [[{"role": "assistant", "content": self.context.prompts.render("history_summary", summary=summary, source_range=f"{dropped[0]['seq']}-{dropped[-1]['seq']}")}], *fitted]
             result = await self.agent.run(
-                model, current, context=self.context, model_config=self.settings.models[model], history_groups=fitted,
+                model, current, context=self.context, model_config=self.settings.models[model], history_groups=fitted, memories=recalled_memories,
                 trace=lambda step, event, payload: self._record_trace(session_id, request_id, step, event, payload),
                 before_tool=lambda: self.store.mark_side_effect(request_id),
             )
             self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
             response = await self.store.complete(session_id, request_id, client_message_id, content, model, result)
+            if self.memories:
+                candidate = extract_memory(content)
+                if candidate:
+                    category, memory_key, fact = candidate
+                    try:
+                        await self.memories.upsert("local", category, memory_key, fact, response["turn_id"])
+                    except Exception:
+                        flow_logger.exception("memory write failed for turn=%s", response["turn_id"])
             self._flow(session_id, request_id, "request_completed", "response", {"response": response}, started_at)
             return response
         except BaseException as exc:

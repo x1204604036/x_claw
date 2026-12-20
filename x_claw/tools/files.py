@@ -24,9 +24,9 @@ class FileTools:
     @property
     def schemas(self) -> list[dict[str, Any]]:
         definitions = [
-            ("list_files", "List files below a relative directory", {"path": {"type": "string", "description": "Relative directory; use . for root"}}, ["path"]),
-            ("read_file", "Read a UTF-8 text file", {"path": {"type": "string"}}, ["path"]),
-            ("write_file", "Write a UTF-8 text file, replacing existing content", {"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"]),
+            ("list_files", "列出相对目录下的文件", {"path": {"type": "string", "description": "相对目录；使用 . 表示根目录"}}, ["path"]),
+            ("read_file", "读取 UTF-8 文本文件", {"path": {"type": "string"}}, ["path"]),
+            ("write_file", "写入 UTF-8 文本文件，并覆盖已有内容", {"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"]),
         ]
         return [{"type": "function", "function": {"name": name, "description": description, "parameters": {"type": "object", "properties": properties, "required": required, "additionalProperties": False}}} for name, description, properties, required in definitions]
 

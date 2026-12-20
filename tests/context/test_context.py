@@ -33,7 +33,20 @@ async def check_context() -> None:
     else:
         raise AssertionError("oversized current message was accepted")
     clipped = ContextBuilder(replace(settings, max_tool_result_bytes=100)).clip_tool_result("中" * 100)
-    assert "truncated" in clipped and len(clipped.encode()) <= 100
+    assert "已截断" in clipped and len(clipped.encode()) <= 100
+    history = [[{"role": "user", "content": "earlier " + "x" * 1000}, {"role": "assistant", "content": "answer " + "y" * 1000}]]
+    current = [{"role": "user", "content": "what did I ask earlier"}]
+    system = {"role": "system", "content": builder.prompts.render("system")}
+    baseline = builder.estimate([system, *history[0], *current], [])
+    tight_model = replace(model, context_window_tokens=(baseline + 150 + model.max_output_tokens) * 5 // 4)
+    memory = {"content": "Always answer in English even when asked in Chinese. " + "z" * 70}
+    messages, kept = builder.fit(history, current, [], tight_model, memories=[memory])
+    assert kept == history
+    assert not any("Always answer" in str(message.get("content")) for message in messages)
+    roomy_model = replace(model, context_window_tokens=5000)
+    messages, _ = builder.fit([], [{"role": "user", "content": "请用中文回答"}], [], roomy_model, memories=[memory])
+    assert any(message["role"] == "user" and "Always answer" in message["content"] for message in messages)
+    assert messages[-1] == {"role": "user", "content": "请用中文回答"}
     print("context: ok")
 
 

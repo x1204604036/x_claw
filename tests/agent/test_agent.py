@@ -58,7 +58,7 @@ async def check_agent(root: Path) -> None:
             self.calls += 1
             if self.calls == 1:
                 return {"role": "assistant", "tool_calls": [{"id": "read-1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"large.txt"}'}}]}
-            assert messages[-1]["role"] == "tool" and "truncated" in messages[-1]["content"]
+                assert messages[-1]["role"] == "tool" and "已截断" in messages[-1]["content"]
             return {"role": "assistant", "content": "read complete"}
     (root / "large.txt").write_text("x" * 1000)
     settings = replace(load_test_settings({}), max_tool_result_bytes=100)

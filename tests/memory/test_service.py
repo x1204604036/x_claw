@@ -31,7 +31,7 @@ async def check_service() -> None:
             async def chat(self, name, messages, tools=None):
                 if not tools:
                     self.summary_calls += 1
-                    assert "Do not invent facts" in messages[0]["content"]
+                    assert "不要编造事实" in messages[0]["content"]
                     assert "用户: topic" in messages[1]["content"]
                     if self.fail_summary:
                         raise RuntimeError("summary unavailable")

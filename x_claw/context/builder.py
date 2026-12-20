@@ -62,14 +62,25 @@ class ContextBuilder:
     def input_budget(self, model: ModelConfig) -> int:
         return int(model.context_window_tokens * 0.8) - model.max_output_tokens
 
-    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
         kept = groups[:]
         system = {"role": "system", "content": self.prompts.render("system")}
+        memory_lines = []
+        memory_budget = max(0, int(self.input_budget(model) * 0.15))
+        for memory in memories or []:
+            line = str(memory["content"])
+            candidate = {"role": "user", "content": self.prompts.render("memory_profile", memories_json=json.dumps([*memory_lines, line], ensure_ascii=False))}
+            if self.estimate([candidate], []) <= memory_budget:
+                memory_lines.append(line)
         query_terms = terms(str(current[0].get("content", ""))) if current else set()
         while True:
-            messages = [system, *(message for group in kept for message in group), *current]
+            memory_message = [{"role": "user", "content": self.prompts.render("memory_profile", memories_json=json.dumps(memory_lines, ensure_ascii=False))}] if memory_lines else []
+            messages = [system, *memory_message, *(message for group in kept for message in group), *current]
             if self.estimate(messages, tools) <= self.input_budget(model):
                 return messages, kept
+            if memory_lines:
+                memory_lines.pop()
+                continue
             if not kept:
                 raise ContextTooLong("Current request and tool messages exceed the model context budget")
             def priority(group: list[dict[str, Any]]) -> float:
@@ -83,6 +94,6 @@ class ContextBuilder:
         encoded = value.encode("utf-8")
         if len(encoded) <= limit:
             return value
-        marker = "\n[Tool result truncated]"
+        marker = "\n[工具结果已截断]"
         prefix = encoded[:limit - len(marker.encode("utf-8"))].decode("utf-8", errors="ignore")
         return prefix + marker

@@ -16,11 +16,15 @@
     form { display: flex; gap: 10px; padding: 16px 0 22px; } textarea { flex: 1; resize: vertical; min-height: 48px; }
     button { border: 0; border-radius: 9px; padding: 0 20px; color: white; background: #2563eb; cursor: pointer; }
     button:disabled { opacity: .6; cursor: wait; } #status { font-size: .85rem; color: #64748b; }
+    #memory-panel { border-bottom: 1px solid #dce2eb; padding: 12px 0; } #memory-panel[hidden] { display: none; }
+    #memory-form { display: flex; gap: 8px; } #memory-form input { flex: 1; min-width: 0; padding: 8px; }
+    #memory-list { padding-left: 20px; } #memory-list li { margin: 8px 0; } #memory-list button { margin-left: 8px; padding: 5px 8px; }
   </style>
 </head>
 <body>
   <main>
-    <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><div><select id="model" aria-label="选择模型"></select> <button id="new-session" type="button">新建会话</button></div></header>
+    <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><div><select id="model" aria-label="选择模型"></select> <button id="memory-toggle" type="button">长期记忆</button> <button id="new-session" type="button">新建会话</button></div></header>
+    <section id="memory-panel" hidden aria-label="长期记忆管理"><form id="memory-form"><input id="memory-key" aria-label="记忆主题" placeholder="主题，例如：偏好语言" maxlength="100" required><input id="memory-content" aria-label="记忆内容" placeholder="记忆内容" maxlength="2000" required><button type="submit">保存</button></form><ul id="memory-list"></ul></section>
     <section id="messages" aria-live="polite"></section>
     <form id="form"><textarea id="prompt" aria-label="输入消息" placeholder="输入消息，按 Enter 发送" required></textarea><button id="send">发送</button></form>
   </main>
@@ -32,6 +36,44 @@
     const prompt = document.querySelector('#prompt');
     const button = document.querySelector('#send');
     const newSession = document.querySelector('#new-session');
+    const memoryPanel = document.querySelector('#memory-panel');
+    async function loadMemories() {
+      const response = await fetch('/api/memories');
+      if (!response.ok) throw new Error('无法读取长期记忆');
+      const items = await response.json();
+      const listNode = document.querySelector('#memory-list'); listNode.replaceChildren();
+      for (const item of items) {
+        const row = document.createElement('li');
+        const label = document.createElement('span'); label.textContent = `${item.memory_key}：${item.content}`; row.appendChild(label);
+        const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = '修改';
+        edit.addEventListener('click', async () => {
+          const content = window.prompt('修改记忆内容', item.content);
+          if (content === null) return;
+          const response = await fetch(`/api/memories/${item.id}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({content: content.trim()})});
+          if (!response.ok) { status.textContent = '修改记忆失败'; return; }
+          await loadMemories();
+        }); row.appendChild(edit);
+        const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '删除';
+        remove.addEventListener('click', async () => {
+          const response = await fetch(`/api/memories/${item.id}`, {method: 'DELETE'});
+          if (!response.ok) { status.textContent = '删除记忆失败'; return; }
+          await loadMemories();
+        }); row.appendChild(remove); listNode.appendChild(row);
+      }
+    }
+    document.querySelector('#memory-toggle').addEventListener('click', async () => {
+      memoryPanel.hidden = !memoryPanel.hidden;
+      if (!memoryPanel.hidden) { try { await loadMemories(); } catch (error) { status.textContent = error.message; } }
+    });
+    document.querySelector('#memory-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const key = document.querySelector('#memory-key').value.trim();
+      const content = document.querySelector('#memory-content').value.trim();
+      if (!key || !content) return;
+      const response = await fetch('/api/memories', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key, content})});
+      if (!response.ok) { status.textContent = '保存记忆失败'; return; }
+      event.target.reset(); await loadMemories();
+    });
     function append(role, content) {
       const node = document.createElement('div');
       node.className = `message ${role}`;

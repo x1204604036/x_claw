@@ -25,6 +25,7 @@ class Agent:
 
     async def run(self, model: str, messages: list[dict[str, Any]], *, context: ContextBuilder | None = None,
                   model_config: ModelConfig | None = None, history_groups: list[list[dict[str, Any]]] | None = None,
+                  memories: list[dict[str, Any]] | None = None,
                   trace: Callable[[int, str, Any], Awaitable[None]] | None = None,
                   before_tool: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
         conversation = messages[:]
@@ -34,7 +35,7 @@ class Agent:
             async with asyncio.timeout(self.timeout_seconds):
                 for step in range(1, self.max_steps + 1):
                     if context and model_config:
-                        model_messages, groups = context.fit(groups, conversation, self.tools.schemas, model_config)
+                        model_messages, groups = context.fit(groups, conversation, self.tools.schemas, model_config, memories=memories)
                     else:
                         model_messages = [{"role": "system", "content": self.prompts.render("system")}, *conversation]
                     if trace:

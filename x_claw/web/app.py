@@ -9,12 +9,14 @@ import uuid
 from x_claw.agent.react import Agent
 from x_claw.web.routes import router
 from x_claw.web.sessions import router as session_router
+from x_claw.web.memories import router as memory_router
 from x_claw.config.settings import Settings
 from x_claw.logging.setup import setup_logging, setup_request_flow_logging
 from x_claw.models.client import ModelRegistry
 from x_claw.tools.files import FileTools
 from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
+from x_claw.memory.long_term import LongTermMemoryStore
 from x_claw.memory.service import SessionService
 from x_claw.prompts.renderer import PromptRenderer
 
@@ -30,13 +32,15 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     registry = models or ModelRegistry(settings)
     tools = FileTools(settings.tool_root)
     store = SessionStore(settings.database)
+    memories = LongTermMemoryStore(settings.database)
     prompts = PromptRenderer()
     agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts)
-    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings)
+    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings, memories=memories)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await store.initialize()
+        await memories.initialize()
         await store.cleanup(settings.retention_days)
         async def cleanup_loop():
             while True:
@@ -60,6 +64,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     app.state.models = registry
     app.state.agent = agent
     app.state.sessions = sessions
+    app.state.memories = memories
 
     @app.middleware("http")
     async def log_interaction(request: Request, call_next):
@@ -76,4 +81,5 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
 
     app.include_router(router)
     app.include_router(session_router)
+    app.include_router(memory_router)
     return app

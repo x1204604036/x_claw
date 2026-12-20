@@ -29,11 +29,21 @@ python3 -m venv .venv
 
 已完成轮次写入 `SESSION_DATABASE`（默认 `./data/sessions.sqlite3`）。活跃会话优先带入最近 6 轮；超过 12 小时未成功交互时，按当前问题召回相关历史，必要时生成并缓存摘要。ReAct 在每次模型调用前重新检查上下文预算；工具结果过长时截断给模型的副本。会话与 Trace 由清理任务按默认 7 天保留期回收。相同 `client_message_id` 的成功重试直接返回原结果，进行中或失败的重复请求返回 409，避免自动重放工具。模型的 `context_window_tokens` 和 `max_output_tokens` 在 TOML 中配置，请按实际部署模型的限制核对。
 
+## 长期记忆
+
+长期记忆保存在同一个 SQLite 文件的独立表中，按本地单用户范围管理。新建或删除会话、会话 7 天过期清理都不会删除长期记忆。聊天时按当前问题的词项与记忆内容匹配，最多召回 4 条；记忆占用单独的上下文额度，超预算时会被裁剪。当前是词面检索，尚未使用 embedding。网页顶部的“长期记忆”可查看、添加、修改和删除记忆。
+
+用户说“记住我喜欢红色”等以“记住”开头的话，成功回复后会写入记忆；“我喜欢……”“我偏好……”“我的名字是……”“我正在做……”也会自动记录。名字、喜欢的颜色和当前目标等已识别主题的新陈述会更新原值；其他偏好分别保存，可在网页中修改或删除。模型回答和工具输出不会自动作为事实写入。当前只支持这些明确句式，复杂事实可在网页中手动添加。
+
+接口：`GET /api/memories` 列表；`POST /api/memories` 接收 `{"category":"preference","key":"我喜欢","content":"我喜欢红色"}`；`PATCH /api/memories/{id}` 修改 `content`；`DELETE /api/memories/{id}` 删除。分类可用 `fact`、`preference`、`goal`。本地版没有身份认证，所有访问者共用这一组记忆，因此服务应只绑定可信的本机地址。记忆写入发生在聊天结果保存后；若该步骤失败，聊天仍返回成功，可通过日志发现并手动补录。
+
 ## Prompt 模板
 
-提示词集中在 `x_claw/prompts/templates/`，由 `PromptRenderer` 按名称加载与渲染。`system.txt` 用于对话系统提示词；`summary_system.txt`、`summary_user.txt` 用于生成历史摘要，其中 `${history}` 注入待总结内容；`history_summary.txt` 用 `${summary}` 和 `${source_range}` 把摘要作为历史上下文插入。模板使用 `$变量名` 语法，字面量 `$` 写为 `$$`。模板会缓存在应用实例中，修改文件后需重启服务。
+提示词集中在 `x_claw/prompts/templates/` 的 `.jinja2` 文件中，由 `PromptRenderer` 按名称加载并使用 Jinja2 渲染。`system.jinja2` 用于对话系统提示词；`summary_system.jinja2`、`summary_user.jinja2` 用于生成历史摘要；`history_summary.jinja2` 将摘要插入历史上下文；`memory_profile.jinja2` 用于注入已召回的长期记忆。变量使用 `{{ history }}` 形式，缺少变量会报错。模板会缓存在应用实例中，修改文件后需重启服务。文件工具的描述也使用中文，但工具名和参数名保持不变。
 
-文件工具提供 `list_files`、`read_file`、`write_file`。路径只允许位于 `TOOL_ROOT` 中；读写上限各为 100 KB。`MAX_STEPS` 与 `AGENT_TIMEOUT_SECONDS` 限制 ReAct 循环。HTTP 请求结束时，方法、路径、状态码和耗时会立即写入 `LOG_FILE`；日志不记录聊天内容或 API Key。
+文件工具提供 `list_files`、`read_file`、`write_file`。路径只允许位于 `TOOL_ROOT` 中；读写上限各为 100 KB。`MAX_STEPS` 与 `AGENT_TIMEOUT_SECONDS` 限制 ReAct 循环。HTTP 请求结束时，方法、路径、状态码和耗时会立即写入 `LOG_FILE`；该日志不记录聊天内容或 API Key。
+
+会话请求的全流程记录单独写入 `REQUEST_FLOW_LOG_FILE`（默认 `./logs/request_flow.log`）。每行以时间、文件名/代码行号和日志等级开头，后接事件名、`session_id`、`request_id`、阶段及相关内容；文本载荷以 JSON 字符串形式呈现，可用于追踪请求进入、历史召回与上下文裁剪、摘要缓存或生成、Agent/模型/工具步骤、结果返回和失败。该日志包含用户消息、摘要、模型上下文以及工具输入和输出；请按敏感数据妥善保管，并限制对日志文件的访问。
 
 每次模型调用的完整请求体和响应体单独写入 `MODEL_IO_LOG_FILE`（默认 `./logs/model_io.log`），包括本轮对话历史、工具定义和工具结果。每组请求与响应使用相同的 `call_id`，方便在 ReAct 多步调用中对应。此日志不记录请求头中的 API Key，但可能包含聊天内容及文件工具读取的内容，应妥善保管。
 
