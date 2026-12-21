@@ -1,0 +1,6 @@
+{
+  "id": "direct-answer",
+  "input": "请向我问好",
+  "model_responses": [{"content": "你好！"}],
+  "expect": {"response_contains": ["你好"], "tool_names": [], "max_model_steps": 1}
+}

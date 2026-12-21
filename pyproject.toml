@@ -9,9 +9,10 @@ dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "httpx[socks]>=0.27,<1"
 test = []
 
 [tool.setuptools.packages.find]
-include = ["x_claw*"]
+include = ["x_claw*", "evals*"]
 
 [tool.setuptools.package-data]
 "x_claw.config" = ["*.toml"]
 "x_claw.web" = ["static/*.html"]
 "x_claw.prompts" = ["templates/*.jinja2"]
+"evals" = ["cases/*.json"]

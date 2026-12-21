@@ -47,6 +47,24 @@ python3 -m venv .venv
 
 每次模型调用的完整请求体和响应体单独写入 `MODEL_IO_LOG_FILE`（默认 `./logs/model_io.log`），包括本轮对话历史、工具定义和工具结果。每组请求与响应使用相同的 `call_id`，方便在 ReAct 多步调用中对应。此日志不记录请求头中的 API Key，但可能包含聊天内容及文件工具读取的内容，应妥善保管。
 
+## 评测集
+
+`evals/cases/` 保存可重复运行的案例。离线模式使用预设模型响应，每个案例在独立的临时文件目录和数据库中执行，并检查最终回复、实际文件和 Run 轨迹；无需连接模型服务：
+
+```bash
+.venv/bin/python -m evals run --output /tmp/xclaw-evals.json
+.venv/bin/python -m evals run --case write-file
+.venv/bin/python -m evals compare /tmp/xclaw-baseline.json /tmp/xclaw-evals.json
+```
+
+首次运行后，可将通过的 JSON 报告保存为基线，后续版本与基线比较。真实模型模式需先配置可用模型；它会实际调用模型，并仍将文件操作限制在临时目录。此模式只手动运行，不属于日常测试门禁；仅运行支持真实模型的案例：
+
+```bash
+.venv/bin/python -m evals run --mode live --model ollama --output /tmp/xclaw-live-evals.json
+```
+
+失败案例的 JSON 报告包含脱敏后的 Run 轨迹。报告中的步骤数和耗时可与基线比较；当前不统计真实 Token 与费用。
+
 ## 功能验证
 
 ```bash

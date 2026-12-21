@@ -1,0 +1,7 @@
+{
+  "id": "session-history",
+  "history": [{"user": "项目代号是海鸥", "assistant": "已记下项目代号海鸥。"}],
+  "input": "项目代号是什么？",
+  "model_responses": [{"content": "项目代号是海鸥。"}],
+  "expect": {"response_contains": ["海鸥"], "context_contains": ["项目代号是海鸥"], "tool_names": [], "max_model_steps": 1}
+}

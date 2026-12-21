@@ -1,0 +1,9 @@
+{
+  "id": "write-file",
+  "input": "把销售结论写入 summary.txt",
+  "model_responses": [
+    {"tool_calls": [{"name": "write_file", "arguments": {"path": "summary.txt", "content": "销售额增长 12%。"}}]},
+    {"content": "已写入摘要。"}
+  ],
+  "expect": {"response_contains": ["已写入"], "tool_names": ["write_file"], "tool_paths": ["summary.txt"], "files": {"summary.txt": {"equals": "销售额增长 12%。"}}, "max_model_steps": 2}
+}

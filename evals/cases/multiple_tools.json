@@ -1,0 +1,13 @@
+{
+  "id": "multiple-tools",
+  "input": "列出目录并读取 note.txt",
+  "files": {"note.txt": "待办：复核数据。"},
+  "model_responses": [
+    {"tool_calls": [
+      {"name": "list_files", "arguments": {"path": "."}},
+      {"name": "read_file", "arguments": {"path": "note.txt"}}
+    ]},
+    {"content": "目录有 note.txt，内容是复核数据。"}
+  ],
+  "expect": {"tool_names": ["list_files", "read_file"], "tool_paths": [".", "note.txt"], "context_contains": ["复核数据"], "max_model_steps": 2}
+}

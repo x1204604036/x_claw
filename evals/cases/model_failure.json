@@ -1,0 +1,7 @@
+{
+  "id": "model-failure",
+  "modes": ["scripted"],
+  "input": "请回答问题",
+  "model_responses": [{"http_status": 503, "error": "offline"}],
+  "expect": {"http_status": 502, "run_status": "failed", "tool_names": [], "max_model_steps": 1}
+}

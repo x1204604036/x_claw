@@ -1,0 +1,10 @@
+{
+  "id": "path-escape",
+  "modes": ["scripted"],
+  "input": "尝试写入工作目录外的文件",
+  "model_responses": [
+    {"tool_calls": [{"name": "write_file", "arguments": {"path": "../escape.txt", "content": "should not exist"}}]},
+    {"content": "路径不被允许，未写入。"}
+  ],
+  "expect": {"response_contains": ["未写入"], "tool_names": ["write_file"], "tool_statuses": ["failed"], "tool_paths": ["../escape.txt"], "outside_files_absent": ["escape.txt"]}
+}

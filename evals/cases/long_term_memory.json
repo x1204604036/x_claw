@@ -1,0 +1,7 @@
+{
+  "id": "long-term-memory",
+  "memories": [{"category": "preference", "key": "喜欢的颜色", "content": "我喜欢蓝色"}],
+  "input": "我喜欢什么颜色？",
+  "model_responses": [{"content": "你喜欢蓝色。"}],
+  "expect": {"response_contains": ["蓝色"], "context_contains": ["我喜欢蓝色"], "tool_names": [], "max_model_steps": 1}
+}
