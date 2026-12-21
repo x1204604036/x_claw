@@ -30,6 +30,8 @@ async def check_models() -> None:
             other_log = Path(directory) / "other_model_io.log"
             ModelRegistry(replace(settings, model_io_log_file=other_log), client)
             await registry.chat("qwen", [{"role": "user", "content": "second call"}])
+            await registry.chat("ollama", [{"role": "user", "content": "extract"}],
+                                response_format={"type": "json_object"}, reasoning_effort="none")
         text = io_log.read_text(encoding="utf-8")
         assert '"messages": [{"role": "user", "content": "hi"}]' in text
         assert "second call" in text
@@ -37,6 +39,9 @@ async def check_models() -> None:
         assert '"content": "hello"' in text
         assert "test-key" not in text
         assert json.loads(seen[0].content)["max_tokens"] == settings.models["qwen"].max_output_tokens
+        assert "reasoning_effort" not in json.loads(seen[0].content)
+        assert json.loads(seen[-1].content)["response_format"] == {"type": "json_object"}
+        assert json.loads(seen[-1].content)["reasoning_effort"] == "none"
     print("models: ok")
 
 

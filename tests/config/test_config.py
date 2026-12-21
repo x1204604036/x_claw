@@ -18,6 +18,7 @@ async def check_config() -> None:
     assert settings.models["ollama"].model
     assert settings.model_io_log_file.name == "model_io.log"
     assert load_test_settings({"OLLAMA_MODEL": "custom:1"}).models["ollama"].model == "custom:1"
+    assert load_test_settings({"MEMORY_EXTRACT_TIMEOUT_SECONDS": "3"}).memory_extract_timeout_seconds == 3
     with tempfile.TemporaryDirectory() as directory:
         custom = Path(directory) / "custom.toml"
         source = (Path(__file__).parents[2] / "x_claw/config/default.toml").read_text()

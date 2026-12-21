@@ -1,5 +1,5 @@
 [app]
-default_model = "qwen"
+default_model = "ollama"
 max_steps = 8
 agent_timeout_seconds = 120
 
@@ -37,3 +37,6 @@ max_recalled_turns = 4
 min_relevance = 0.30
 summary_timeout_seconds = 15
 max_tool_result_bytes = 16000
+
+[memory]
+extract_timeout_seconds = 15

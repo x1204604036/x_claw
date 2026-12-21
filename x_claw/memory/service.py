@@ -3,7 +3,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import re
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -14,6 +13,7 @@ from x_claw.config.settings import Settings
 from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
 from x_claw.memory.long_term import LongTermMemoryStore
+from x_claw.memory.extractor import MemoryExtractor
 from x_claw.models.client import ModelRegistry
 from x_claw.observability.tracing import RunTracer, http_request_id, model_scope, safe_data
 
@@ -26,27 +26,6 @@ class SessionConflict(Exception):
     pass
 
 
-def extract_memory(content: str) -> tuple[str, str, str] | None:
-    """Extract a small set of user-stated facts without model inference."""
-    text = content.strip().rstrip("。.!！")
-    explicit = re.fullmatch(r"记住[\s，,:：]*(.+)", text, re.S)
-    fact = explicit.group(1).strip() if explicit else text
-    if not fact or len(fact) > 200 or "?" in fact or "？" in fact:
-        return None
-    for pattern, category, key in (
-        (r"我喜欢.+", "preference", "我喜欢"),
-        (r"我偏好.+", "preference", "我偏好"),
-        (r"我的名字是.+", "fact", "我的名字"),
-        (r"我正在做.+", "goal", "我正在做"),
-    ):
-        if re.fullmatch(pattern, fact, re.S):
-            if key in {"我喜欢", "我偏好"}:
-                color = re.fullmatch(r"(?:我喜欢|我偏好)(?:深|浅)?(?:红|蓝|绿|黄|黑|白|紫|粉|灰|橙|棕|金|银|青|咖啡)色", fact)
-                key = "喜欢的颜色" if color else fact
-            return category, key, fact
-    return ("fact", fact, fact) if explicit else None
-
-
 class SessionService:
     def __init__(self, store: SessionStore, context: ContextBuilder, agent: Agent, models: ModelRegistry, settings: Settings, *, memories: LongTermMemoryStore | None = None):
         self.store = store
@@ -55,6 +34,7 @@ class SessionService:
         self.models = models
         self.settings = settings
         self.memories = memories
+        self.extractor = MemoryExtractor(models, context, context.prompts, settings.memory_extract_timeout_seconds) if memories else None
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     @staticmethod
@@ -153,13 +133,24 @@ class SessionService:
             async with asyncio.timeout(self.settings.request_timeout_seconds):
                 async with self._locks[session_id]:
                     entered_lock = True
-                    return await self._chat_locked(session_id, client_message_id, model, content, started_at)
+                    response, request_id = await self._chat_locked(session_id, client_message_id, model, content, started_at)
         except BaseException as exc:
             if not entered_lock:
                 self._flow(session_id, None, "request_failed", "request", {"type": type(exc).__name__, "message": str(exc)}, started_at)
             raise
+        if self.memories and self.extractor and request_id:
+            try:
+                existing = await self.memories.list("local")
+                candidates = await self.extractor.extract(model, self.settings.models[model], content, existing)
+                for category, memory_key, fact in candidates:
+                    await self.memories.upsert("local", category, memory_key, fact, response["turn_id"])
+                await self.store.trace(session_id, request_id, 0, "memory_extraction", {"count": len(candidates)})
+                self._flow(session_id, request_id, "memory_extracted", "memory", {"count": len(candidates)})
+            except Exception as exc:
+                self._flow(session_id, request_id, "memory_extraction_failed", "memory", {"type": type(exc).__name__, "message": str(exc)})
+        return response
 
-    async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str, started_at: float) -> dict[str, Any]:
+    async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str, started_at: float) -> tuple[dict[str, Any], str | None]:
         try:
             session = await self.store.get_session(session_id)
         except BaseException as exc:
@@ -182,7 +173,7 @@ class SessionService:
                 self._flow(session_id, request_id, "request_failed", "response_restore", {"type": type(exc).__name__, "message": str(exc)}, started_at)
                 raise
             self._flow(session_id, request_id, "cached_response_returned", "response", {"response": response}, started_at)
-            return response
+            return response, None
         if request["status"] != "new":
             self._flow(session_id, request_id, "request_conflict", "request_registration", {"status": request["status"]}, started_at)
             raise SessionConflict("This message was already started; retry with a new message ID after checking tool effects")
@@ -228,16 +219,8 @@ class SessionService:
             )
             self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
             response = await self.store.complete(session_id, request_id, client_message_id, content, model, result)
-            if self.memories:
-                candidate = extract_memory(content)
-                if candidate:
-                    category, memory_key, fact = candidate
-                    try:
-                        await self.memories.upsert("local", category, memory_key, fact, response["turn_id"])
-                    except Exception:
-                        flow_logger.exception("memory write failed for turn=%s", response["turn_id"])
             self._flow(session_id, request_id, "request_completed", "response", {"response": response}, started_at)
-            return response
+            return response, request_id
         except BaseException as exc:
             if context_step_id:
                 await tracer.finish(context_step_id, "failed", error=exc)

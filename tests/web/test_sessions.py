@@ -20,6 +20,8 @@ async def check_sessions() -> None:
         calls = []
         def respond(request):
             body = __import__("json").loads(request.content)
+            if not body.get("tools"):
+                return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": '{"memories":[]}'}}]})
             calls.append(body)
             return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": f"answer-{len(calls)}"}}]})
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as model_client:
@@ -58,7 +60,10 @@ async def check_sessions() -> None:
                     assert state["turns"] == [] and state["last_active_at"] == before
         tool_calls = []
         def tool_respond(request):
-            tool_calls.append(json.loads(request.content))
+            payload = json.loads(request.content)
+            if not payload.get("tools"):
+                return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": '{"memories":[]}'}}]})
+            tool_calls.append(payload)
             if len(tool_calls) == 1:
                 message = {"role": "assistant", "tool_calls": [{"id": "write-1", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "once.txt", "content": "written once"})}}]}
             else:

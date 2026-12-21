@@ -1,5 +1,6 @@
 """A remembered preference must survive a new session and be correctable."""
 import asyncio
+import json
 import tempfile
 import uuid
 from pathlib import Path
@@ -24,9 +25,25 @@ async def check_long_term_integration() -> None:
         class Models:
             def __init__(self):
                 self.inputs = []
-            async def chat(self, name, messages, tools=None):
-                self.inputs.append(messages)
-                return {"role": "assistant", "content": "好的"}
+            async def chat(self, name, messages, tools=None, **options):
+                if tools:
+                    self.inputs.append(messages)
+                    return {"role": "assistant", "content": "好的"}
+                source = messages[1]["content"]
+                cases = {
+                    "记住我喜欢红色": ('preference', '喜欢的颜色', '我喜欢红色'),
+                    "记住我喜欢蓝色": ('preference', '喜欢的颜色', '我喜欢蓝色'),
+                    "我喜欢咖啡": ('preference', '喜欢的饮品', '我喜欢咖啡'),
+                    "我的名字是小明": ('fact', '我的名字', '我的名字是小明'),
+                    "下周的报告请继续用中文写": ('preference', '报告语言', '报告使用中文'),
+                }
+                for utterance, (category, key, content) in cases.items():
+                    if f"本轮用户消息：\n{utterance}\n" in source:
+                        payload = {"memories": [{"category": category, "key": key, "content": content, "evidence": utterance}]}
+                        return {"role": "assistant", "content": json.dumps(payload, ensure_ascii=False)}
+                if "本轮用户消息：\n让模型提取失败\n" in source:
+                    return {"role": "assistant", "content": "invalid json"}
+                return {"role": "assistant", "content": '{"memories":[]}'}
         models = Models()
         context = ContextBuilder(settings)
         service = SessionService(store, context, Agent(models, FileTools(root / "tools"), 2, 10), models, settings, memories=memories)
@@ -52,6 +69,13 @@ async def check_long_term_integration() -> None:
         fourth = (await service.create())["session_id"]
         await service.chat(fourth, str(uuid.uuid4()), "ollama", "我的名字是什么？")
         assert "我的名字是小明" in str(models.inputs[-1])
+        await service.chat(fourth, str(uuid.uuid4()), "ollama", "下周的报告请继续用中文写")
+        fifth = (await service.create())["session_id"]
+        await service.chat(fifth, str(uuid.uuid4()), "ollama", "报告语言是什么？")
+        assert "报告使用中文" in str(models.inputs[-1])
+        result = await service.chat(fifth, str(uuid.uuid4()), "ollama", "让模型提取失败")
+        assert result["content"] == "好的"
+        assert len(await memories.list("local")) == 4
     print("long-term integration: ok")
 
 

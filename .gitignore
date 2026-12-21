@@ -10,3 +10,4 @@ tests/config/test.toml
 workspace/
 logs/
 data/
+docs/

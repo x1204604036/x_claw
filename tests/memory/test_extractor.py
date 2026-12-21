@@ -1,0 +1,56 @@
+"""Model-based long-term memory extraction and response validation."""
+import asyncio
+
+from tests.config.loader import load_test_settings
+from x_claw.context.builder import ContextBuilder
+from x_claw.memory.extractor import MemoryExtractor
+from x_claw.prompts.renderer import PromptRenderer
+
+
+async def check_extractor() -> None:
+    settings = load_test_settings({})
+    class Models:
+        def __init__(self, result):
+            self.result = result
+            self.messages = None
+        async def chat(self, model, messages, tools=None, **options):
+            assert model == "ollama" and tools is None
+            assert options == {"response_format": {"type": "json_object"}, "reasoning_effort": "none"}
+            self.messages = messages
+            return {"role": "assistant", "content": self.result}
+
+    user_text = "下周的报告请继续用中文写"
+    models = Models('{"memories":[{"category":"preference","key":"报告语言","content":"报告使用中文","evidence":"报告请继续用中文写"}]}')
+    extractor = MemoryExtractor(models, ContextBuilder(settings), PromptRenderer(), 2)
+    found = await extractor.extract("ollama", settings.models["ollama"], user_text, [])
+    assert found == [("preference", "报告语言", "报告使用中文")]
+    assert user_text in models.messages[1]["content"]
+    assert "JSON" in models.messages[0]["content"]
+
+    models.result = '{"memories":[{"category":"fact","key":"职业","content":"用户是医生","evidence":"我是医生"}]}'
+    assert await extractor.extract("ollama", settings.models["ollama"], user_text, []) == []
+    models.result = '{"memories":[]}'
+    assert await extractor.extract("ollama", settings.models["ollama"], "今天星期几？", []) == []
+    models.result = "not json"
+    try:
+        await extractor.extract("ollama", settings.models["ollama"], user_text, [])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("malformed model JSON was accepted")
+    class SlowModels:
+        async def chat(self, model, messages, tools=None, **options):
+            await asyncio.sleep(0.05)
+            return {"role": "assistant", "content": '{"memories":[]}'}
+    slow = MemoryExtractor(SlowModels(), ContextBuilder(settings), PromptRenderer(), 0.001)
+    try:
+        await slow.extract("ollama", settings.models["ollama"], user_text, [])
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError("memory extraction timeout was ignored")
+    print("memory extractor: ok")
+
+
+if __name__ == "__main__":
+    asyncio.run(check_extractor())

@@ -36,6 +36,7 @@ class Settings:
     min_relevance: float
     summary_timeout_seconds: float
     max_tool_result_bytes: int
+    memory_extract_timeout_seconds: float = 15
 
     @classmethod
     def load(cls, path: str | Path | None = None, environ: dict[str, str] | None = None) -> "Settings":
@@ -73,6 +74,7 @@ class Settings:
             min_relevance=float(env.get("MIN_RELEVANCE", data["context"]["min_relevance"])),
             summary_timeout_seconds=float(env.get("SUMMARY_TIMEOUT_SECONDS", data["context"]["summary_timeout_seconds"])),
             max_tool_result_bytes=int(env.get("MAX_TOOL_RESULT_BYTES", data["context"]["max_tool_result_bytes"])),
+            memory_extract_timeout_seconds=float(env.get("MEMORY_EXTRACT_TIMEOUT_SECONDS", data.get("memory", {}).get("extract_timeout_seconds", 15))),
         )
         settings.validate()
         return settings
@@ -96,3 +98,5 @@ class Settings:
             raise ValueError("Invalid session or context settings")
         if self.max_tool_result_bytes < 64:
             raise ValueError("MAX_TOOL_RESULT_BYTES must be at least 64")
+        if self.memory_extract_timeout_seconds <= 0:
+            raise ValueError("MEMORY_EXTRACT_TIMEOUT_SECONDS must be positive")

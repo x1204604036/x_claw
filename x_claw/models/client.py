@@ -43,12 +43,17 @@ class ModelRegistry:
         except KeyError as exc:
             raise ValueError(f"Model unavailable: {name}") from exc
 
-    async def chat(self, name: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    async def chat(self, name: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
+                   *, response_format: dict[str, Any] | None = None, reasoning_effort: str | None = None) -> dict[str, Any]:
         spec = self.get(name)
         payload: dict[str, Any] = {"model": spec.model, "messages": messages, "stream": False, "max_tokens": spec.max_output_tokens}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        if response_format is not None:
+            payload["response_format"] = response_format
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
         call_id = uuid.uuid4().hex
         correlation = run_context.get()
         ids = {"run_id": correlation[0], "step_id": correlation[1]} if correlation else {}
