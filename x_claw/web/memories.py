@@ -41,7 +41,10 @@ async def get_memory_job(job_id: UUID, request: Request):
 @router.post("")
 async def create_memory(body: CreateMemory, request: Request):
     try:
-        return await request.app.state.memories.upsert("local", body.category, body.key, body.content, scope=body.scope)
+        result = await request.app.state.memories.upsert("local", body.category, body.key, body.content, scope=body.scope)
+        if request.app.state.sessions.semantic:
+            request.app.state.sessions.semantic.wake()
+        return result
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -54,6 +57,8 @@ async def update_memory(memory_id: UUID, body: UpdateMemory, request: Request):
         raise HTTPException(422, str(exc)) from exc
     if result is None:
         raise HTTPException(404, "Memory not found")
+    if request.app.state.sessions.semantic:
+        request.app.state.sessions.semantic.wake()
     return result
 
 

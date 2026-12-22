@@ -26,6 +26,21 @@ async def check_config() -> None:
         assert Settings.load(custom, environ={"DEFAULT_MODEL": "ollama"}).models["ollama"].model == "file-model:2"
         assert Settings.load(environ={"X_CLAW_CONFIG": str(custom), "DEFAULT_MODEL": "ollama"}).models["ollama"].model == "file-model:2"
         assert Settings.load(custom, environ={"OLLAMA_MODEL": "override:3", "DEFAULT_MODEL": "ollama"}).models["ollama"].model == "override:3"
+        local = Settings.load(custom, environ={"DEFAULT_MODEL": "ollama"})
+        assert local.default_embedding == "ollama" and local.embedding.model == "qwen3-embedding:0.6b"
+        online = Settings.load(custom, environ={"DEFAULT_MODEL": "ollama", "DEFAULT_EMBEDDING": "qwen", "QWEN_API_KEY": "test-key"})
+        assert online.embedding.model == "text-embedding-v4" and online.embedding.api_key == "test-key"
+        assert Settings.load(custom, environ={"DEFAULT_MODEL": "ollama", "DEFAULT_EMBEDDING": "none"}).embedding is None
+        assert Settings.load(custom, environ={"DEFAULT_MODEL": "ollama", "OLLAMA_EMBEDDING_MODEL": "local-test"}).embedding.model == "local-test"
+        try:
+            Settings.load(custom, environ={"DEFAULT_MODEL": "ollama", "DEFAULT_EMBEDDING": "qwen"})
+        except ValueError as exc:
+            assert "API key missing" in str(exc)
+        else:
+            raise AssertionError("online embedding without a key was accepted")
+        legacy = Path(directory) / "legacy.toml"
+        legacy.write_text(source.split("[embeddings.qwen]")[0].replace("default_embedding = \"ollama\"\n", "").replace("[embeddings.ollama]", "[embedding]"))
+        assert Settings.load(legacy, environ={"DEFAULT_MODEL": "ollama"}).embedding.model == "qwen3-embedding:0.6b"
     print("config: ok")
 
 

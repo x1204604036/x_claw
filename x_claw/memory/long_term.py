@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import struct
 import time
 import uuid
 from contextlib import closing
@@ -52,6 +53,20 @@ class LongTermMemoryStore:
                 UNIQUE(owner_id, category, memory_key)
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS idx_long_term_owner ON long_term_memories(owner_id)")
+            embedding_schema = """CREATE TABLE IF NOT EXISTS memory_embeddings (
+                memory_id TEXT NOT NULL REFERENCES long_term_memories(id) ON DELETE CASCADE,
+                memory_version INTEGER NOT NULL, model_id TEXT NOT NULL,
+                dimension INTEGER NOT NULL, vector BLOB NOT NULL,
+                PRIMARY KEY(memory_id,model_id)
+            )"""
+            db.execute(embedding_schema)
+            embedding_pk = [row["name"] for row in db.execute("PRAGMA table_info(memory_embeddings)") if row["pk"]]
+            if embedding_pk != ["memory_id", "model_id"]:
+                db.execute("ALTER TABLE memory_embeddings RENAME TO memory_embeddings_old")
+                db.execute(embedding_schema)
+                db.execute("""INSERT INTO memory_embeddings (memory_id,memory_version,model_id,dimension,vector)
+                    SELECT memory_id,memory_version,model_id,dimension,vector FROM memory_embeddings_old""")
+                db.execute("DROP TABLE memory_embeddings_old")
             columns = {row[1] for row in db.execute("PRAGMA table_info(long_term_memories)")}
             for name, definition in {
                 "version": "INTEGER NOT NULL DEFAULT 1", "manual": "INTEGER NOT NULL DEFAULT 0",
@@ -105,8 +120,44 @@ class LongTermMemoryStore:
         return await self._call(save)
 
     async def delete(self, owner_id: str, memory_id: str) -> bool:
-        return await self._call(lambda db: db.execute(
-            "UPDATE long_term_memories SET deleted=1,manual=1,content='',evidence='',source_turn_id=NULL,version=version+1,updated_at=? WHERE owner_id=? AND id=? AND deleted=0", (time.time(), owner_id, memory_id)).rowcount > 0)
+        def remove(db):
+            changed = db.execute(
+                "UPDATE long_term_memories SET deleted=1,manual=1,content='',evidence='',source_turn_id=NULL,version=version+1,updated_at=? WHERE owner_id=? AND id=? AND deleted=0", (time.time(), owner_id, memory_id)).rowcount > 0
+            if changed:
+                db.execute("DELETE FROM memory_embeddings WHERE memory_id=?", (memory_id,))
+            return changed
+        return await self._call(remove)
+
+    async def next_unindexed(self, model_id: str) -> dict[str, Any] | None:
+        def fetch(db):
+            row = db.execute("""SELECT m.* FROM long_term_memories m
+                LEFT JOIN memory_embeddings e ON e.memory_id=m.id AND e.model_id=?
+                WHERE m.deleted=0 AND (e.memory_id IS NULL OR e.memory_version!=m.version)
+                ORDER BY m.updated_at,m.id LIMIT 1""", (model_id,)).fetchone()
+            return dict(row) if row else None
+        return await self._call(fetch)
+
+    async def save_embedding(self, memory_id: str, version: int, model_id: str, vector: list[float]) -> bool:
+        packed = struct.pack(f"<{len(vector)}f", *vector)
+        def save(db):
+            row = db.execute("SELECT version,deleted FROM long_term_memories WHERE id=?", (memory_id,)).fetchone()
+            if row is None or row["deleted"] or row["version"] != version:
+                return False
+            db.execute("""INSERT INTO memory_embeddings (memory_id,memory_version,model_id,dimension,vector)
+                VALUES (?,?,?,?,?) ON CONFLICT(memory_id,model_id) DO UPDATE SET
+                memory_version=excluded.memory_version,model_id=excluded.model_id,
+                dimension=excluded.dimension,vector=excluded.vector""",
+                (memory_id, version, model_id, len(vector), packed))
+            return True
+        return await self._call(save)
+
+    async def indexed_vectors(self, owner_id: str, model_id: str) -> list[dict[str, Any]]:
+        def fetch(db):
+            return [dict(row) for row in db.execute("""SELECT m.id,e.dimension,e.vector FROM memory_embeddings e
+                JOIN long_term_memories m ON m.id=e.memory_id
+                WHERE m.owner_id=? AND m.deleted=0 AND e.memory_version=m.version AND e.model_id=?""",
+                (owner_id, model_id))]
+        return await self._call(fetch)
 
     async def apply_candidates(self, owner_id: str, candidates: list[dict[str, Any]], turn_id: str, source_at: float, *, job: dict | None = None, diagnostics: dict[str, Any] | None = None) -> dict[str, Any]:
         """Validate and commit an entire extraction atomically, optionally with its lease."""

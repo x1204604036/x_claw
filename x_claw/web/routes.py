@@ -29,6 +29,16 @@ async def index():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@router.get("/runs")
+async def runs_page():
+    return FileResponse(STATIC_DIR / "runs.html")
+
+
+@router.get("/memories")
+async def memories_page():
+    return FileResponse(STATIC_DIR / "memories.html")
+
+
 @router.get("/api/models")
 async def models(request: Request):
     return {"models": request.app.state.models.available(), "default": request.app.state.settings.default_model}

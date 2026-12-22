@@ -1,5 +1,6 @@
 [app]
-default_model = "qwen"
+default_model = "ollama"
+default_embedding = "ollama"
 max_steps = 8
 agent_timeout_seconds = 120
 
@@ -40,3 +41,19 @@ max_tool_result_bytes = 16000
 
 [memory]
 extract_timeout_seconds = 15
+
+[embeddings.ollama]
+model = "qwen3-embedding:0.6b"
+base_url = "http://127.0.0.1:11434/v1"
+api_key = "ollama"
+timeout_seconds = 10
+query_timeout_seconds = 3
+min_similarity = 0.45
+
+[embeddings.qwen]
+model = "text-embedding-v4"
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key_env = "QWEN_API_KEY"
+timeout_seconds = 15
+query_timeout_seconds = 5
+min_similarity = 0.45

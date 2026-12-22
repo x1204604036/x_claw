@@ -15,6 +15,7 @@ from x_claw.memory.store import SessionStore
 from x_claw.memory.long_term import LongTermMemoryStore
 from x_claw.memory.extractor import MemoryExtractor
 from x_claw.memory.worker import MemoryWorker
+from x_claw.memory.semantic import SemanticMemory
 from x_claw.models.client import ModelRegistry
 from x_claw.observability.tracing import RunTracer, http_request_id, model_scope, safe_data
 
@@ -28,13 +29,14 @@ class SessionConflict(Exception):
 
 
 class SessionService:
-    def __init__(self, store: SessionStore, context: ContextBuilder, agent: Agent, models: ModelRegistry, settings: Settings, *, memories: LongTermMemoryStore | None = None):
+    def __init__(self, store: SessionStore, context: ContextBuilder, agent: Agent, models: ModelRegistry, settings: Settings, *, memories: LongTermMemoryStore | None = None, semantic: SemanticMemory | None = None):
         self.store = store
         self.context = context
         self.agent = agent
         self.models = models
         self.settings = settings
         self.memories = memories
+        self.semantic = semantic
         self.extractor = MemoryExtractor(models, context, context.prompts, settings.memory_extract_timeout_seconds) if memories else None
         self.memory_worker = MemoryWorker(memories, self.extractor, settings) if memories else None
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -193,10 +195,10 @@ class SessionService:
             self._flow(session_id, request_id, "context_recalled", "context", recall_payload)
             groups = self.context.groups(selected)
             current = [{"role": "user", "content": content}]
-            recalled_memories = await self.memories.search("local", content) if self.memories else []
+            recalled_memories = await self.semantic.search("local", content) if self.semantic else await self.memories.search("local", content) if self.memories else []
             memory_diagnostics = {}
             fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model], memories=recalled_memories, memory_diagnostics=memory_diagnostics)
-            await tracer.finish(context_step_id, "succeeded", {"selected_turns": [item["seq"] for item in selected_turns], "fitted_groups": len(fitted), "memory_count": len(recalled_memories), "memory_selection": memory_diagnostics, "memory_scores": [{"id": item["id"], "relevance": item["relevance"]} for item in recalled_memories], "message_count": len(fitted_messages)})
+            await tracer.finish(context_step_id, "succeeded", {"selected_turns": [item["seq"] for item in selected_turns], "fitted_groups": len(fitted), "memory_count": len(recalled_memories), "memory_selection": memory_diagnostics, "memory_scores": [{"id": item["id"], "relevance": item["relevance"], "semantic_similarity": item.get("semantic_similarity"), "priority": item["priority"]} for item in recalled_memories], "message_count": len(fitted_messages)})
             context_step_id = None
             self._flow(session_id, request_id, "context_fitted", "context", {
                 "selected_group_count": len(groups), "fitted_group_count": len(fitted),
@@ -216,6 +218,8 @@ class SessionService:
             )
             self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
             response = await self.store.complete(session_id, request_id, client_message_id, content, model, result, memory_job=self.memories is not None)
+            if self.semantic:
+                self.semantic.wake()
             self._flow(session_id, request_id, "request_completed", "response", {"response": response}, started_at)
             return response, request_id
         except BaseException as exc:

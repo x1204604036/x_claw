@@ -1,5 +1,5 @@
 """Load application settings from TOML, then apply environment overrides."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import os
 import tomllib
@@ -15,6 +15,16 @@ class ModelConfig:
     api_key: str = ""
     context_window_tokens: int = 8192
     max_output_tokens: int = 1024
+
+
+@dataclass(frozen=True)
+class EmbeddingConfig:
+    model: str
+    base_url: str
+    api_key: str = ""
+    timeout_seconds: float = 10
+    query_timeout_seconds: float = 3
+    min_similarity: float = 0.45
 
 
 @dataclass(frozen=True)
@@ -37,6 +47,12 @@ class Settings:
     summary_timeout_seconds: float
     max_tool_result_bytes: int
     memory_extract_timeout_seconds: float = 15
+    embeddings: dict[str, EmbeddingConfig] = field(default_factory=dict)
+    default_embedding: str | None = None
+
+    @property
+    def embedding(self) -> EmbeddingConfig | None:
+        return self.embeddings[self.default_embedding] if self.default_embedding else None
 
     @classmethod
     def load(cls, path: str | Path | None = None, environ: dict[str, str] | None = None) -> "Settings":
@@ -56,6 +72,21 @@ class Settings:
                 context_window_tokens=int(env.get(f"{prefix}_CONTEXT_WINDOW_TOKENS", definition.get("context_window_tokens", 8192))),
                 max_output_tokens=int(env.get(f"{prefix}_MAX_OUTPUT_TOKENS", definition.get("max_output_tokens", 1024))),
             )
+        legacy_embedding = "embedding" in data and "embeddings" not in data
+        embedding_definitions = data.get("embeddings", {"default": data["embedding"]} if legacy_embedding else {})
+        embeddings = {}
+        for name, definition in embedding_definitions.items():
+            prefix = "EMBEDDING" if legacy_embedding else f"{name.upper()}_EMBEDDING"
+            key_env = definition.get("api_key_env")
+            embeddings[name] = EmbeddingConfig(
+                model=env.get(f"{prefix}_MODEL", definition["model"]),
+                base_url=env.get(f"{prefix}_BASE_URL", definition["base_url"]),
+                api_key=env.get(f"{prefix}_API_KEY", env.get(key_env, "") if key_env else definition.get("api_key", "")),
+                timeout_seconds=float(env.get(f"{prefix}_TIMEOUT_SECONDS", definition.get("timeout_seconds", 10))),
+                query_timeout_seconds=float(env.get(f"{prefix}_QUERY_TIMEOUT_SECONDS", definition.get("query_timeout_seconds", 3))),
+                min_similarity=float(env.get(f"{prefix}_MIN_SIMILARITY", definition.get("min_similarity", 0.45))),
+            )
+        selected_embedding = env.get("DEFAULT_EMBEDDING", app.get("default_embedding", "default" if legacy_embedding else "none"))
         settings = cls(
             models=models,
             default_model=env.get("DEFAULT_MODEL", app["default_model"]),
@@ -75,6 +106,8 @@ class Settings:
             summary_timeout_seconds=float(env.get("SUMMARY_TIMEOUT_SECONDS", data["context"]["summary_timeout_seconds"])),
             max_tool_result_bytes=int(env.get("MAX_TOOL_RESULT_BYTES", data["context"]["max_tool_result_bytes"])),
             memory_extract_timeout_seconds=float(env.get("MEMORY_EXTRACT_TIMEOUT_SECONDS", data.get("memory", {}).get("extract_timeout_seconds", 15))),
+            embeddings=embeddings,
+            default_embedding=selected_embedding if selected_embedding and selected_embedding.lower() != "none" else None,
         )
         settings.validate()
         return settings
@@ -100,3 +133,10 @@ class Settings:
             raise ValueError("MAX_TOOL_RESULT_BYTES must be at least 64")
         if self.memory_extract_timeout_seconds <= 0:
             raise ValueError("MEMORY_EXTRACT_TIMEOUT_SECONDS must be positive")
+        if self.default_embedding and self.default_embedding not in self.embeddings:
+            raise ValueError("DEFAULT_EMBEDDING must name a configured embedding model or none")
+        if self.embedding and not self.embedding.api_key:
+            raise ValueError("Default embedding model is unavailable: API key missing")
+        for name, embedding in self.embeddings.items():
+            if not embedding.model or not embedding.base_url or embedding.timeout_seconds <= 0 or embedding.query_timeout_seconds <= 0 or not 0 <= embedding.min_similarity <= 1:
+                raise ValueError(f"Invalid embedding settings for {name}")

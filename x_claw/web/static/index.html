@@ -16,20 +16,14 @@
     form { display: flex; gap: 10px; padding: 16px 0 22px; } textarea { flex: 1; resize: vertical; min-height: 48px; }
     button { border: 0; border-radius: 9px; padding: 0 20px; color: white; background: #2563eb; cursor: pointer; }
     button:disabled { opacity: .6; cursor: wait; } #status { font-size: .85rem; color: #64748b; }
-    #memory-panel { border-bottom: 1px solid #dce2eb; padding: 12px 0; } #memory-panel[hidden] { display: none; }
-    #memory-form { display: flex; gap: 8px; } #memory-form input { flex: 1; min-width: 0; padding: 8px; }
-    #memory-list { padding-left: 20px; } #memory-list li { margin: 8px 0; } #memory-list button { margin-left: 8px; padding: 5px 8px; }
-    #run-panel { border-bottom: 1px solid #dce2eb; padding: 12px 0; max-height: 45vh; overflow: auto; } #run-panel[hidden] { display: none; }
-    #run-list { padding-left: 20px; } #run-list li { margin: 8px 0; }
-    #run-list button { padding: 5px 8px; margin-left: 8px; }
-    #run-detail { white-space: pre-wrap; overflow-wrap: anywhere; background: white; padding: 12px; border-radius: 8px; }
+    header nav { display: flex; align-items: center; gap: 8px; }
+    header nav a { color: #2563eb; text-decoration: none; padding: 10px; }
+    header nav a:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
   <main>
-    <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><div><select id="model" aria-label="选择模型"></select> <button id="run-toggle" type="button">运行记录</button> <button id="memory-toggle" type="button">长期记忆</button> <button id="new-session" type="button">新建会话</button></div></header>
-    <section id="memory-panel" hidden aria-label="长期记忆管理"><form id="memory-form"><input id="memory-key" aria-label="记忆主题" placeholder="主题，例如：偏好语言" maxlength="100" required><input id="memory-content" aria-label="记忆内容" placeholder="记忆内容" maxlength="2000" required><select id="memory-category" aria-label="记忆类别"><option value="fact">事实</option><option value="preference">偏好</option><option value="goal">目标</option></select><select id="memory-scope" aria-label="适用范围"><option value="personal">个人</option><option value="project">项目</option><option value="global">全局回答偏好</option></select><button type="submit">保存</button></form><p>手动保存或修改的记忆受保护，自动提取不会覆盖。项目记忆请在内容中写明项目名称。</p><button id="memory-refresh" type="button">刷新</button><ul id="memory-list"></ul><p id="memory-jobs" aria-live="polite"></p></section>
-    <section id="run-panel" hidden aria-label="运行记录"><strong>当前会话的运行记录</strong><ul id="run-list"></ul><pre id="run-detail" hidden></pre></section>
+    <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><nav aria-label="页面导航"><select id="model" aria-label="选择模型"></select><a href="/runs">运行记录</a><a href="/memories">长期记忆</a><button id="new-session" type="button">新建会话</button></nav></header>
     <section id="messages" aria-live="polite"></section>
     <form id="form"><textarea id="prompt" aria-label="输入消息" placeholder="输入消息，按 Enter 发送" required></textarea><button id="send">发送</button></form>
   </main>
@@ -41,93 +35,6 @@
     const prompt = document.querySelector('#prompt');
     const button = document.querySelector('#send');
     const newSession = document.querySelector('#new-session');
-    const memoryPanel = document.querySelector('#memory-panel');
-    const runPanel = document.querySelector('#run-panel');
-    const runList = document.querySelector('#run-list');
-    const runDetail = document.querySelector('#run-detail');
-    async function loadRuns() {
-      if (!sessionId) return;
-      const response = await fetch(`/api/sessions/${sessionId}/runs`);
-      if (!response.ok) throw new Error('无法读取运行记录');
-      runList.replaceChildren();
-      for (const run of (await response.json()).runs) {
-        const row = document.createElement('li');
-        const label = document.createElement('span');
-        label.textContent = `${new Date(run.created_at * 1000).toLocaleString()} · ${run.status} · ${run.model} · ${run.input_preview}`;
-        row.appendChild(label);
-        const inspect = document.createElement('button'); inspect.type = 'button'; inspect.textContent = '查看步骤';
-        inspect.addEventListener('click', () => showRun(run.id)); row.appendChild(inspect); runList.appendChild(row);
-      }
-    }
-    async function showRun(runId) {
-      const response = await fetch(`/api/sessions/${sessionId}/runs/${runId}`);
-      if (!response.ok) { status.textContent = '无法读取运行详情'; return; }
-      const run = await response.json();
-      const lines = [`Run ${run.id} · ${run.status} · ${run.model}`];
-      if (run.error) lines.push(`错误：${run.error}`);
-      for (const step of run.steps) {
-        lines.push(`\n${step.kind} · ${step.name} · ${step.status} · ${step.duration_ms ?? '—'} ms`);
-        if (step.error) lines.push(`错误：${step.error}`);
-        if (step.input) lines.push(`输入：${JSON.stringify(step.input, null, 2)}`);
-        if (step.output) lines.push(`输出：${JSON.stringify(step.output, null, 2)}`);
-      }
-      runDetail.textContent = lines.join('\n'); runDetail.hidden = false;
-    }
-    document.querySelector('#run-toggle').addEventListener('click', async () => {
-      runPanel.hidden = !runPanel.hidden;
-      if (!runPanel.hidden) { try { await loadRuns(); } catch (error) { status.textContent = error.message; } }
-    });
-    async function loadMemories() {
-      const response = await fetch('/api/memories');
-      if (!response.ok) throw new Error('无法读取长期记忆');
-      const items = await response.json();
-      const listNode = document.querySelector('#memory-list'); listNode.replaceChildren();
-      for (const item of items) {
-        const row = document.createElement('li');
-        const categories = {fact: '事实', preference: '偏好', goal: '目标'};
-        const scopes = {personal: '个人', project: '项目', global: '全局'};
-        const label = document.createElement('span'); label.textContent = `${item.memory_key}：${item.content} · ${categories[item.category]} / ${scopes[item.scope]} · ${item.manual ? '手动维护，受保护' : '自动提取'} · ${new Date(item.updated_at * 1000).toLocaleString()}`;
-        if (item.evidence) label.title = `来源原话：${item.evidence}`;
-        row.appendChild(label);
-        const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = '修改';
-        edit.addEventListener('click', async () => {
-          const content = window.prompt('修改记忆内容', item.content);
-          if (content === null) return;
-          const response = await fetch(`/api/memories/${item.id}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({content: content.trim()})});
-          if (!response.ok) { status.textContent = '修改记忆失败'; return; }
-          await loadMemories();
-        }); row.appendChild(edit);
-        const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '删除';
-        remove.addEventListener('click', async () => {
-          const response = await fetch(`/api/memories/${item.id}`, {method: 'DELETE'});
-          if (!response.ok) { status.textContent = '删除记忆失败'; return; }
-          await loadMemories();
-        }); row.appendChild(remove); listNode.appendChild(row);
-      }
-      const jobsResponse = await fetch('/api/memories/jobs');
-      if (jobsResponse.ok) {
-        const labels = {pending: '等待提取', running: '正在提取', succeeded: '提取完成', failed: '提取失败'};
-        const jobs = await jobsResponse.json();
-        document.querySelector('#memory-jobs').textContent = jobs.slice(0, 5).map(job => `${new Date(job.created_at * 1000).toLocaleTimeString()} ${labels[job.status]}${job.result ? `（新增 ${job.result.created || 0}，更新 ${job.result.updated || 0}）` : ''}`).join('；');
-      }
-    }
-    document.querySelector('#memory-refresh').addEventListener('click', () => loadMemories().catch(error => { status.textContent = error.message; }));
-    document.querySelector('#memory-toggle').addEventListener('click', async () => {
-      memoryPanel.hidden = !memoryPanel.hidden;
-      if (!memoryPanel.hidden) { try { await loadMemories(); } catch (error) { status.textContent = error.message; } }
-    });
-    document.querySelector('#memory-form').addEventListener('submit', async event => {
-      event.preventDefault();
-      const key = document.querySelector('#memory-key').value.trim();
-      const content = document.querySelector('#memory-content').value.trim();
-      if (!key || !content) return;
-      const category = document.querySelector('#memory-category').value;
-      const scope = document.querySelector('#memory-scope').value;
-      if (scope === 'global' && category !== 'preference') { status.textContent = '全局范围仅适用于回答偏好'; return; }
-      const response = await fetch('/api/memories', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key, content, category, scope})});
-      if (!response.ok) { status.textContent = '保存记忆失败'; return; }
-      event.target.reset(); await loadMemories();
-    });
     function append(role, content) {
       const node = document.createElement('div');
       node.className = `message ${role}`;
@@ -141,7 +48,6 @@
       sessionId = (await response.json()).session_id;
       localStorage.setItem('x_claw_session_id', sessionId);
       list.replaceChildren();
-      runList.replaceChildren(); runDetail.hidden = true;
     }
     async function initialize() {
       try {
@@ -179,7 +85,6 @@
         const response = await fetch(`/api/sessions/${sessionId}/chat`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: select.value, content, client_message_id: crypto.randomUUID()})});
         const data = await response.json(); if (!response.ok) throw new Error(data.detail || '请求失败');
         append('assistant', data.content); status.textContent = `完成 · ${data.steps} 步`;
-        if (!runPanel.hidden) await loadRuns();
       } catch (error) { append('assistant', `请求失败：${error.message}`); status.textContent = '请求失败'; }
       finally { button.disabled = false; newSession.disabled = false; prompt.focus(); }
     });

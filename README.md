@@ -15,7 +15,7 @@ python3 -m venv .venv
 
 默认配置在 [x_claw/config/default.toml](x_claw/config/default.toml)，模型名、接口地址、默认模型、工具目录和运行限制均在其中。可以复制该文件并通过 `X_CLAW_CONFIG=/path/to/custom.toml` 指定配置；环境变量覆盖 TOML 中的相应值。远程 Qwen 的密钥通过 `QWEN_API_KEY` 读取，不写入配置文件。可选的覆盖变量列在 `.env.example` 中。
 
-当前默认模型是 `qwen`，启动前需导出 `QWEN_API_KEY`。使用本地 Ollama 时可以设置 `DEFAULT_MODEL=ollama`。运行：
+聊天模型由 `default_model` 或 `DEFAULT_MODEL` 选择；当前默认使用本地 Ollama。选择远程 Qwen 时需导出 `QWEN_API_KEY`。运行：
 
 ```bash
 .venv/bin/uvicorn x_claw.web.app:create_app --factory --host 127.0.0.1 --port 8000
@@ -31,11 +31,13 @@ python3 -m venv .venv
 
 ## 长期记忆
 
-长期记忆保存在同一个 SQLite 文件的独立表中，按本地单用户范围管理。新建或删除会话、会话 7 天过期清理都不会删除已保存的长期记忆。聊天时按当前问题的词项与记忆主题、内容匹配，过滤部分常见词，相关性阈值为 0.15，最多召回 4 条，其中全局回答偏好最多 2 条。记忆占约 15% 的输入预算，整体超预算时比较记忆与历史的相关性再裁剪。每轮模型调用的 `memory_selection` 事件记录实际注入的记忆 ID 和裁剪原因。当前仍为词面检索；token 预算继续使用保守的字节估算。网页顶部的“长期记忆”可查看、添加、修改和删除记忆，并查看来源、范围、保护状态和最近的提取任务。
+长期记忆保存在同一个 SQLite 文件的独立表中，按本地单用户范围管理。新建或删除会话、会话 7 天过期清理都不会删除已保存的长期记忆。聊天时同时使用词项匹配和语义向量召回：词项相关性阈值为 0.15，两路结果按排名融合，语义相似度门槛默认为 0.45，最多召回 4 条，其中全局回答偏好最多 2 条。记忆占约 15% 的输入预算，整体超预算时比较记忆与历史的相关性再裁剪。每轮模型调用的 `memory_selection` 事件记录实际注入的记忆 ID 和裁剪原因，context 步骤记录语义相似度。token 预算继续使用保守的字节估算。网页顶部的“长期记忆”跳转到独立页面，可查看、添加、修改和删除记忆，并查看来源、范围、保护状态和最近的提取任务。
 
 成功回复与提取任务在同一 SQLite 事务中保存。普通消息立即返回，由后台 worker 调用本次选定的模型提取；包含“记住”或 remember 的消息最多等待提取超时时间加 2 秒，再返回。后台提取具有租约和最多 3 次尝试，失败后退避重试，应用重启可恢复待处理或租约过期的任务。紧接着发送的下一条消息可能尚未读到新记忆；面板中的“刷新”可检查是否完成。删除会话会取消其尚未提交的提取任务。
 
 提取只依据本轮用户原话，保留证据，最多 4 条；先提供相关主题，再补充最近主题，最多 20 条。更新已有主题时沿用其 ID、类别和键，检查来源消息时间和提取时看到的版本，防止旧结果覆盖新值。相同内容不刷新更新时间。带“今天、下周、本次、暂时”等明显临时限定的整条消息会保守跳过，不将临时要求概括为永久偏好。范围为 personal（个人）、project（项目）或 global（通用回答偏好）；项目范围还需在内容里保留项目名。模型判断仍不能保证语义去重和范围识别完全准确。
+
+语义召回有两套可选配置：`[embeddings.ollama]` 使用本地 `qwen3-embedding:0.6b`（先运行 `ollama pull qwen3-embedding:0.6b`），`[embeddings.qwen]` 使用百炼 `text-embedding-v4` 和 `QWEN_API_KEY`。由 `[app] default_embedding` 或 `DEFAULT_EMBEDDING=ollama|qwen|none` 选择；`none` 仅使用关键词检索。每套配置可独立设置模型、接口地址、密钥、索引及查询超时和相似度门槛；环境变量使用 `OLLAMA_EMBEDDING_` 或 `QWEN_EMBEDDING_` 前缀，具体见 `.env.example`。启动后后台会逐条为旧记忆补向量；新增和修改会按版本重建，两套模型的向量分别缓存，删除会移除向量。尚未建好向量或 embedding 服务出错时继续使用关键词结果。当前 project 范围仍没有独立的项目 ID，不会按项目隔离；跨项目使用前需要增加明确的项目标识。可运行 `.venv/bin/python -m evals.memory_retrieval` 对当前选中的 embedding 模型进行召回评测并调整门槛。
 
 接口：`GET /api/memories` 列表；`POST /api/memories` 接收 `{"category":"preference","key":"回答长度","content":"回答尽量简洁","scope":"global"}`；`PATCH /api/memories/{id}` 修改 `content`；`DELETE /api/memories/{id}` 删除。分类可用 `fact`、`preference`、`goal`，仅 preference 可使用 global。手动新增或修改的条目受保护，不会被自动提取覆盖；删除会清空内容与证据，并保留主题删除标记以拦截旧任务重建。显式通过 POST 保存同一类别和主题键可恢复该条目。`GET /api/memories/jobs` 查看最近 20 个任务，`GET /api/memories/jobs/{id}` 查看状态、重试次数和写入统计；会话聊天结果带 `memory_job_id`。旧库在启动时自动增加字段，原记录保留。提取调用默认超时 15 秒，可通过 `MEMORY_EXTRACT_TIMEOUT_SECONDS` 配置。本地版没有身份认证，所有访问者共用这一组记忆，因此服务应只绑定可信的本机地址。
 

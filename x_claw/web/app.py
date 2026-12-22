@@ -18,6 +18,8 @@ from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
 from x_claw.memory.long_term import LongTermMemoryStore
 from x_claw.memory.service import SessionService
+from x_claw.memory.embedding import EmbeddingClient
+from x_claw.memory.semantic import SemanticMemory
 from x_claw.prompts.renderer import PromptRenderer
 from x_claw.observability.tracing import http_request_id
 
@@ -35,9 +37,12 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     tools = FileTools(settings.tool_root)
     store = SessionStore(settings.database)
     memories = LongTermMemoryStore(settings.database)
+    embedder = EmbeddingClient(settings.embedding) if settings.embedding else None
+    semantic = SemanticMemory(memories, embedder, min_similarity=settings.embedding.min_similarity,
+                              query_timeout_seconds=settings.embedding.query_timeout_seconds) if embedder else None
     prompts = PromptRenderer()
     agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts)
-    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings, memories=memories)
+    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings, memories=memories, semantic=semantic)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -51,15 +56,20 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
         cleanup_task = asyncio.create_task(cleanup_loop())
         sessions.memory_worker.start()
         memory_task = asyncio.create_task(sessions.memory_worker.run())
+        semantic_task = asyncio.create_task(semantic.run()) if semantic else None
         logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
         try:
             yield
         finally:
             sessions.memory_worker.stop()
+            if semantic:
+                semantic.stop()
             try:
                 await memory_task
             except asyncio.CancelledError:
                 pass
+            if semantic_task:
+                await semantic_task
             cleanup_task.cancel()
             try:
                 await cleanup_task
@@ -67,6 +77,8 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                 pass
             try:
                 await registry.aclose()
+                if embedder:
+                    await embedder.aclose()
                 logger.info("shutdown")
             finally:
                 for owner, handler in log_handlers:
