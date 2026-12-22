@@ -13,6 +13,7 @@ class CreateMemory(BaseModel):
     category: Literal["fact", "preference", "goal"] = "fact"
     key: str = Field(min_length=1, max_length=100)
     content: str = Field(min_length=1, max_length=2000)
+    scope: Literal["personal", "project", "global"] = "personal"
 
 
 class UpdateMemory(BaseModel):
@@ -24,10 +25,23 @@ async def list_memories(request: Request):
     return await request.app.state.memories.list("local")
 
 
+@router.get("/jobs")
+async def list_memory_jobs(request: Request):
+    return await request.app.state.sessions.memory_worker.jobs.recent()
+
+
+@router.get("/jobs/{job_id}")
+async def get_memory_job(job_id: UUID, request: Request):
+    result = await request.app.state.sessions.memory_worker.jobs.get(str(job_id))
+    if result is None:
+        raise HTTPException(404, "Memory job not found")
+    return result
+
+
 @router.post("")
 async def create_memory(body: CreateMemory, request: Request):
     try:
-        return await request.app.state.memories.upsert("local", body.category, body.key, body.content)
+        return await request.app.state.memories.upsert("local", body.category, body.key, body.content, scope=body.scope)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

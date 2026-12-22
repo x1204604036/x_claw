@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+from contextlib import closing
 import tempfile
 import uuid
 from dataclasses import replace
@@ -52,7 +53,7 @@ async def check_service() -> None:
             key = str(uuid.uuid4())
             req = await store.begin_request(sid, key)
             await store.complete(sid, req["id"], key, "topic " + "x" * 120, "ollama", {"content": "y" * 120, "steps": 1, "tool_calls": []})
-        with sqlite3.connect(settings.database) as db:
+        with closing(sqlite3.connect(settings.database)) as db, db:
             db.execute("UPDATE sessions SET last_active_at=0 WHERE id=?", (sid,))
         before = (await store.get_session(sid))["last_active_at"]
         result = await service.chat(sid, str(uuid.uuid4()), "ollama", "topic")
@@ -73,9 +74,9 @@ async def check_service() -> None:
         assert await service._summary(sid, "manual-check", "ollama", changed) is None
         models.fail_summary = False
         assert (await store.turns(sid))[-1]["assistant_text"] == "finished"
-        with sqlite3.connect(settings.database) as db:
+        with closing(sqlite3.connect(settings.database)) as db, db:
             assert db.execute("SELECT count(*) FROM trace_events WHERE session_id=?", (sid,)).fetchone()[0] > 0
-        with sqlite3.connect(settings.database) as db:
+        with closing(sqlite3.connect(settings.database)) as db, db:
             db.execute("UPDATE sessions SET last_active_at=0 WHERE id=?", (sid,))
         await service.chat(sid, str(uuid.uuid4()), "ollama", "unrelated")
         assert len(models.main_messages[-1]) == 2

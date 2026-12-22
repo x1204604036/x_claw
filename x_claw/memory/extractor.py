@@ -1,6 +1,7 @@
 """Extract grounded, structured memories with the selected chat model."""
 import asyncio
 import json
+import re
 from typing import Any
 
 from x_claw.config.settings import ModelConfig
@@ -16,8 +17,15 @@ class MemoryExtractor:
         self.prompts = prompts
         self.timeout_seconds = timeout_seconds
 
-    async def extract(self, model: str, config: ModelConfig, user_text: str, existing: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
-        known = [{"category": item["category"], "key": item["memory_key"], "content": item["content"]} for item in existing[:20]]
+    async def extract(self, model: str, config: ModelConfig, user_text: str, existing: list[dict[str, Any]], *, diagnostics: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        # Temporal requests are kept in conversation history, never broadened into permanent preferences.
+        if re.search(r"今天|明天|今晚|本次|这次|这一次|下周|本周|这周|下个月|本月|这份|这篇|这封|仅限|暂时|\b(today|tomorrow|tonight|this time|next week|this week|temporarily)\b", user_text, re.I):
+            if diagnostics is not None:
+                diagnostics["skip_reason"] = "temporary_scope"
+            return []
+        known = [{"id": item.get("id"), "category": item["category"], "key": item["memory_key"],
+                  "content": item["content"], "scope": item.get("scope", "personal"),
+                  "protected": bool(item.get("manual") or item.get("deleted"))} for item in existing[:20]]
         system = {"role": "system", "content": self.prompts.render("memory_extract_system")}
         while True:
             user = {"role": "user", "content": self.prompts.render(
@@ -26,6 +34,8 @@ class MemoryExtractor:
             if self.context.estimate(messages, []) <= self.context.input_budget(config):
                 break
             if not known:
+                if diagnostics is not None:
+                    diagnostics["skip_reason"] = "input_budget"
                 return []
             known.pop()
         async with asyncio.timeout(self.timeout_seconds):
@@ -44,6 +54,9 @@ class MemoryExtractor:
         if not isinstance(payload, dict) or not isinstance(payload.get("memories"), list):
             raise ValueError("Memory extraction response has no memories list")
         result = []
+        supplied_ids = {entry["id"] for entry in known if entry["id"]}
+        known_by_id = {item["id"]: item for item in existing if item.get("id") in supplied_ids}
+        seen = set()
         for item in payload["memories"][:4]:
             if not isinstance(item, dict):
                 continue
@@ -55,5 +68,25 @@ class MemoryExtractor:
                 continue
             if len(key) > 100 or len(fact) > 2000 or evidence not in user_text:
                 continue
-            result.append((category, key, fact))
+            scope = item.get("scope", "personal")
+            if not isinstance(scope, str) or scope not in {"personal", "project", "global"} or (scope == "global" and category != "preference"):
+                continue
+            target = item.get("target_memory_id")
+            if target is not None and (not isinstance(target, str) or target not in known_by_id):
+                continue
+            if target:
+                previous = known_by_id[target]
+                category, key = previous["category"], previous["memory_key"]
+            else:
+                # Legacy model outputs can omit target IDs: still attach the observed version.
+                target = next((entry["id"] for entry in known if entry["category"] == category and entry["key"] == key and entry["id"]), None)
+            identity = (category, key)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            result.append({"category": category, "key": key, "content": fact, "evidence": evidence,
+                           "scope": scope, "target_memory_id": target,
+                           "expected_version": known_by_id[target]["version"] if target else None})
+        if diagnostics is not None:
+            diagnostics.update({"accepted_candidates": len(result), "rejected_candidates": len(payload["memories"][:4]) - len(result)})
         return result

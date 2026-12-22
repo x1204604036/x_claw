@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
 import tempfile
 import uuid
 from dataclasses import replace
@@ -79,7 +80,7 @@ async def check_sessions() -> None:
                     replay = await client.post(f"/api/sessions/{sid}/chat", json=body)
                     assert first.status_code == 200 and replay.json() == first.json()
                     assert len(tool_calls) == 2 and (root / "tools/once.txt").read_text() == "written once"
-                    with sqlite3.connect(settings.database) as db:
+                    with closing(sqlite3.connect(settings.database)) as db, db:
                         assert db.execute("SELECT side_effect_started FROM chat_requests WHERE session_id=?", (sid,)).fetchone()[0] == 1
     print("sessions/api: ok")
 

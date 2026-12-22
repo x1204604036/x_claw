@@ -47,6 +47,14 @@ async def check_context() -> None:
     messages, _ = builder.fit([], [{"role": "user", "content": "请用中文回答"}], [], roomy_model, memories=[memory])
     assert any(message["role"] == "user" and "Always answer" in message["content"] for message in messages)
     assert messages[-1] == {"role": "user", "content": "请用中文回答"}
+    diagnostics = {}
+    preferred = {"id": "global", "content": "回答简洁", "priority": 0.75}
+    unrelated = [[{"role": "user", "content": "z" * 1800}]]
+    constrained = replace(model, context_window_tokens=2600)
+    messages, kept = builder.fit(unrelated, [{"role": "user", "content": "database"}], [], constrained,
+                                 memories=[preferred], memory_diagnostics=diagnostics)
+    assert not kept and diagnostics["injected_ids"] == ["global"]
+    assert any("回答简洁" in item["content"] for item in messages)
     print("context: ok")
 
 

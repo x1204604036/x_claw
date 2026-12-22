@@ -38,7 +38,10 @@ class Agent:
             async with asyncio.timeout(self.timeout_seconds):
                 for step in range(1, self.max_steps + 1):
                     if context and model_config:
-                        model_messages, groups = context.fit(groups, conversation, self.tools.schemas, model_config, memories=memories)
+                        memory_diagnostics = {}
+                        model_messages, groups = context.fit(groups, conversation, self.tools.schemas, model_config, memories=memories, memory_diagnostics=memory_diagnostics)
+                        if trace:
+                            await trace(step, "memory_selection", memory_diagnostics)
                     else:
                         model_messages = [{"role": "system", "content": self.prompts.render("system")}, *conversation]
                     if trace:

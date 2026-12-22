@@ -14,6 +14,7 @@ from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
 from x_claw.memory.long_term import LongTermMemoryStore
 from x_claw.memory.extractor import MemoryExtractor
+from x_claw.memory.worker import MemoryWorker
 from x_claw.models.client import ModelRegistry
 from x_claw.observability.tracing import RunTracer, http_request_id, model_scope, safe_data
 
@@ -35,6 +36,7 @@ class SessionService:
         self.settings = settings
         self.memories = memories
         self.extractor = MemoryExtractor(models, context, context.prompts, settings.memory_extract_timeout_seconds) if memories else None
+        self.memory_worker = MemoryWorker(memories, self.extractor, settings) if memories else None
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     @staticmethod
@@ -138,16 +140,10 @@ class SessionService:
             if not entered_lock:
                 self._flow(session_id, None, "request_failed", "request", {"type": type(exc).__name__, "message": str(exc)}, started_at)
             raise
-        if self.memories and self.extractor and request_id:
-            try:
-                existing = await self.memories.list("local")
-                candidates = await self.extractor.extract(model, self.settings.models[model], content, existing)
-                for category, memory_key, fact in candidates:
-                    await self.memories.upsert("local", category, memory_key, fact, response["turn_id"])
-                await self.store.trace(session_id, request_id, 0, "memory_extraction", {"count": len(candidates)})
-                self._flow(session_id, request_id, "memory_extracted", "memory", {"count": len(candidates)})
-            except Exception as exc:
-                self._flow(session_id, request_id, "memory_extraction_failed", "memory", {"type": type(exc).__name__, "message": str(exc)})
+        if self.memory_worker and response.get("memory_job_id"):
+            self.memory_worker.wake()
+            if "记住" in content or "remember" in content.lower():
+                await self.memory_worker.wait(response["memory_job_id"])
         return response
 
     async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str, started_at: float) -> tuple[dict[str, Any], str | None]:
@@ -198,8 +194,9 @@ class SessionService:
             groups = self.context.groups(selected)
             current = [{"role": "user", "content": content}]
             recalled_memories = await self.memories.search("local", content) if self.memories else []
-            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model], memories=recalled_memories)
-            await tracer.finish(context_step_id, "succeeded", {"selected_turns": [item["seq"] for item in selected_turns], "fitted_groups": len(fitted), "memory_count": len(recalled_memories), "message_count": len(fitted_messages)})
+            memory_diagnostics = {}
+            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model], memories=recalled_memories, memory_diagnostics=memory_diagnostics)
+            await tracer.finish(context_step_id, "succeeded", {"selected_turns": [item["seq"] for item in selected_turns], "fitted_groups": len(fitted), "memory_count": len(recalled_memories), "memory_selection": memory_diagnostics, "memory_scores": [{"id": item["id"], "relevance": item["relevance"]} for item in recalled_memories], "message_count": len(fitted_messages)})
             context_step_id = None
             self._flow(session_id, request_id, "context_fitted", "context", {
                 "selected_group_count": len(groups), "fitted_group_count": len(fitted),
@@ -218,7 +215,7 @@ class SessionService:
                 tracer=tracer,
             )
             self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
-            response = await self.store.complete(session_id, request_id, client_message_id, content, model, result)
+            response = await self.store.complete(session_id, request_id, client_message_id, content, model, result, memory_job=self.memories is not None)
             self._flow(session_id, request_id, "request_completed", "response", {"response": response}, started_at)
             return response, request_id
         except BaseException as exc:

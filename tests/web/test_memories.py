@@ -27,6 +27,12 @@ async def check_memories_api() -> None:
                 assert (await client.delete(f"/api/memories/{memory_id}")).status_code == 200
                 assert (await client.get("/api/memories")).json() == []
                 assert (await client.delete(f"/api/memories/{memory_id}")).status_code == 404
+                pinned = await client.post("/api/memories", json={"category": "preference", "key": "回答长度", "content": "回答简洁", "scope": "global"})
+                assert pinned.status_code == 200 and pinned.json()["manual"] == 1
+                assert pinned.json()["scope"] == "global"
+                assert (await client.post("/api/memories", json={"key": "名字", "content": "小明", "scope": "global"})).status_code == 422
+                assert (await client.get("/api/memories/jobs")).json() == []
+                assert (await client.get("/api/memories/jobs/00000000-0000-0000-0000-000000000001")).status_code == 404
     print("memories/api: ok")
 
 

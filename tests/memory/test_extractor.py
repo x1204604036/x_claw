@@ -19,18 +19,31 @@ async def check_extractor() -> None:
             self.messages = messages
             return {"role": "assistant", "content": self.result}
 
-    user_text = "下周的报告请继续用中文写"
+    user_text = "我的报告请继续用中文写"
     models = Models('{"memories":[{"category":"preference","key":"报告语言","content":"报告使用中文","evidence":"报告请继续用中文写"}]}')
     extractor = MemoryExtractor(models, ContextBuilder(settings), PromptRenderer(), 2)
     found = await extractor.extract("ollama", settings.models["ollama"], user_text, [])
-    assert found == [("preference", "报告语言", "报告使用中文")]
+    assert len(found) == 1 and found[0]["content"] == "报告使用中文"
+    assert found[0]["evidence"] == "报告请继续用中文写"
     assert user_text in models.messages[1]["content"]
     assert "JSON" in models.messages[0]["content"]
+    diagnostics = {}
+    assert await extractor.extract("ollama", settings.models["ollama"], "下周的报告请继续用中文写", [], diagnostics=diagnostics) == []
+    assert diagnostics["skip_reason"] == "temporary_scope"
+    previous = {"id": "known-id", "version": 3, "category": "preference", "memory_key": "报告语言", "content": "报告使用英文"}
+    models.result = '{"memories":[{"category":"fact","key":"新键","content":"报告使用中文","evidence":"报告请继续用中文写","target_memory_id":"known-id","scope":"project"}]}'
+    updated = await extractor.extract("ollama", settings.models["ollama"], user_text, [previous])
+    assert updated[0]["key"] == "报告语言" and updated[0]["category"] == "preference"
+    assert updated[0]["expected_version"] == 3
+    models.result = models.result.replace("known-id", "foreign-id")
+    assert await extractor.extract("ollama", settings.models["ollama"], user_text, [previous]) == []
 
     models.result = '{"memories":[{"category":"fact","key":"职业","content":"用户是医生","evidence":"我是医生"}]}'
     assert await extractor.extract("ollama", settings.models["ollama"], user_text, []) == []
     models.result = '{"memories":[]}'
     assert await extractor.extract("ollama", settings.models["ollama"], "今天星期几？", []) == []
+    models.result = '{"memories":[{"category":"preference","key":"报告语言","content":"报告使用中文","evidence":"报告请继续用中文写","scope":[]}]}'
+    assert await extractor.extract("ollama", settings.models["ollama"], user_text, []) == []
     models.result = "not json"
     try:
         await extractor.extract("ollama", settings.models["ollama"], user_text, [])

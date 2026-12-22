@@ -1,5 +1,5 @@
 [app]
-default_model = "ollama"
+default_model = "qwen"
 max_steps = 8
 agent_timeout_seconds = 120
 
@@ -11,7 +11,7 @@ context_window_tokens = 8192
 max_output_tokens = 1024
 
 [models.qwen]
-model = "qwen4-max"
+model = "qwen4-35b-a3b"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key_env = "QWEN_API_KEY"
 context_window_tokens = 8192

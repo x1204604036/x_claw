@@ -48,10 +48,17 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                 await asyncio.sleep(3600)
                 await store.cleanup(settings.retention_days)
         cleanup_task = asyncio.create_task(cleanup_loop())
+        sessions.memory_worker.start()
+        memory_task = asyncio.create_task(sessions.memory_worker.run())
         logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
         try:
             yield
         finally:
+            sessions.memory_worker.stop()
+            try:
+                await memory_task
+            except asyncio.CancelledError:
+                pass
             cleanup_task.cancel()
             try:
                 await cleanup_task

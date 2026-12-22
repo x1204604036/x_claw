@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+from contextlib import closing
 import tempfile
 from pathlib import Path
 
@@ -27,13 +28,13 @@ async def check_memory() -> None:
         assert await reopened.turns(another["session_id"]) == []
         active = await reopened.create_session()
         running = await reopened.begin_request(active["session_id"], "active-message")
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute("UPDATE sessions SET last_active_at=0 WHERE id=?", (sid,))
             db.execute("UPDATE sessions SET last_active_at=0 WHERE id=?", (active["session_id"],))
         assert await reopened.cleanup(7) == 1
         assert await reopened.get_session(sid) is None
         assert await reopened.get_session(active["session_id"]) is not None
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute("UPDATE chat_requests SET created_at=0 WHERE id=?", (running["id"],))
         assert await reopened.cleanup(7) == 1
         assert await reopened.delete_session(another["session_id"])

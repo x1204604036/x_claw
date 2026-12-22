@@ -62,32 +62,44 @@ class ContextBuilder:
     def input_budget(self, model: ModelConfig) -> int:
         return int(model.context_window_tokens * 0.8) - model.max_output_tokens
 
-    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
         kept = groups[:]
         system = {"role": "system", "content": self.prompts.render("system")}
         memory_lines = []
+        memory_items = []
+        excluded = []
         memory_budget = max(0, int(self.input_budget(model) * 0.15))
         for memory in memories or []:
             line = str(memory["content"])
             candidate = {"role": "user", "content": self.prompts.render("memory_profile", memories_json=json.dumps([*memory_lines, line], ensure_ascii=False))}
             if self.estimate([candidate], []) <= memory_budget:
                 memory_lines.append(line)
+                memory_items.append(memory)
+            else:
+                excluded.append({"id": memory.get("id"), "reason": "memory_budget"})
         query_terms = terms(str(current[0].get("content", ""))) if current else set()
         while True:
             memory_message = [{"role": "user", "content": self.prompts.render("memory_profile", memories_json=json.dumps(memory_lines, ensure_ascii=False))}] if memory_lines else []
             messages = [system, *memory_message, *(message for group in kept for message in group), *current]
             if self.estimate(messages, tools) <= self.input_budget(model):
+                if memory_diagnostics is not None:
+                    memory_diagnostics.update({"recalled_ids": [item.get("id") for item in memories or []],
+                                               "injected_ids": [item.get("id") for item in memory_items],
+                                               "excluded": excluded})
                 return messages, kept
-            if memory_lines:
-                memory_lines.pop()
-                continue
-            if not kept:
-                raise ContextTooLong("Current request and tool messages exceed the model context budget")
             def priority(group: list[dict[str, Any]]) -> float:
                 found = terms(" ".join(str(message.get("content", "")) for message in group))
                 return len(query_terms & found) / len(query_terms) if query_terms else 0.0
-            remove_index = min(range(len(kept)), key=lambda index: (priority(kept[index]), index))
-            kept.pop(remove_index)
+            remove_index = min(range(len(kept)), key=lambda index: (priority(kept[index]), index)) if kept else None
+            weakest_memory = min(range(len(memory_items)), key=lambda index: memory_items[index].get("priority", 0)) if memory_items else None
+            if weakest_memory is not None and (remove_index is None or memory_items[weakest_memory].get("priority", 0) <= priority(kept[remove_index])):
+                removed = memory_items.pop(weakest_memory)
+                memory_lines.pop(weakest_memory)
+                excluded.append({"id": removed.get("id"), "reason": "context_budget"})
+            elif remove_index is not None:
+                kept.pop(remove_index)
+            else:
+                raise ContextTooLong("Current request and tool messages exceed the model context budget")
 
     def clip_tool_result(self, value: str) -> str:
         limit = self.settings.max_tool_result_bytes

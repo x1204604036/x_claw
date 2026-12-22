@@ -21,8 +21,14 @@ async def check_tools(root: Path) -> None:
     assert "error" in json.loads(await tools.execute("read_file", {"path": "../outside"}))
     outside = root.parent / "outside.txt"
     outside.write_text("private", encoding="utf-8")
-    (root / "link").symlink_to(outside)
-    assert "error" in json.loads(await tools.execute("read_file", {"path": "link"}))
+    try:
+        (root / "link").symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        print("tools: symlink case skipped (Windows account lacks symlink privilege)")
+    else:
+        assert "error" in json.loads(await tools.execute("read_file", {"path": "link"}))
     print("tools: ok")
 
 

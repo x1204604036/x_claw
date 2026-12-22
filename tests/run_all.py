@@ -13,6 +13,8 @@ from tests.memory.test_service import check_service
 from tests.memory.test_long_term import check_long_term
 from tests.memory.test_long_term_integration import check_long_term_integration
 from tests.memory.test_extractor import check_extractor
+from tests.memory.test_memory_guards import check_memory_guards
+from tests.memory.test_memory_jobs import check_memory_jobs
 from tests.context.test_context import check_context
 from tests.web.test_sessions import check_sessions
 from tests.web.test_memories import check_memories_api
@@ -26,6 +28,8 @@ async def main() -> None:
     await check_models()
     await check_memory()
     await check_long_term()
+    await check_memory_guards()
+    await check_memory_jobs()
     await check_extractor()
     await check_service()
     await check_long_term_integration()

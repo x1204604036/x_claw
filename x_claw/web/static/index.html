@@ -28,7 +28,7 @@
 <body>
   <main>
     <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><div><select id="model" aria-label="选择模型"></select> <button id="run-toggle" type="button">运行记录</button> <button id="memory-toggle" type="button">长期记忆</button> <button id="new-session" type="button">新建会话</button></div></header>
-    <section id="memory-panel" hidden aria-label="长期记忆管理"><form id="memory-form"><input id="memory-key" aria-label="记忆主题" placeholder="主题，例如：偏好语言" maxlength="100" required><input id="memory-content" aria-label="记忆内容" placeholder="记忆内容" maxlength="2000" required><button type="submit">保存</button></form><ul id="memory-list"></ul></section>
+    <section id="memory-panel" hidden aria-label="长期记忆管理"><form id="memory-form"><input id="memory-key" aria-label="记忆主题" placeholder="主题，例如：偏好语言" maxlength="100" required><input id="memory-content" aria-label="记忆内容" placeholder="记忆内容" maxlength="2000" required><select id="memory-category" aria-label="记忆类别"><option value="fact">事实</option><option value="preference">偏好</option><option value="goal">目标</option></select><select id="memory-scope" aria-label="适用范围"><option value="personal">个人</option><option value="project">项目</option><option value="global">全局回答偏好</option></select><button type="submit">保存</button></form><p>手动保存或修改的记忆受保护，自动提取不会覆盖。项目记忆请在内容中写明项目名称。</p><button id="memory-refresh" type="button">刷新</button><ul id="memory-list"></ul><p id="memory-jobs" aria-live="polite"></p></section>
     <section id="run-panel" hidden aria-label="运行记录"><strong>当前会话的运行记录</strong><ul id="run-list"></ul><pre id="run-detail" hidden></pre></section>
     <section id="messages" aria-live="polite"></section>
     <form id="form"><textarea id="prompt" aria-label="输入消息" placeholder="输入消息，按 Enter 发送" required></textarea><button id="send">发送</button></form>
@@ -84,7 +84,11 @@
       const listNode = document.querySelector('#memory-list'); listNode.replaceChildren();
       for (const item of items) {
         const row = document.createElement('li');
-        const label = document.createElement('span'); label.textContent = `${item.memory_key}：${item.content}`; row.appendChild(label);
+        const categories = {fact: '事实', preference: '偏好', goal: '目标'};
+        const scopes = {personal: '个人', project: '项目', global: '全局'};
+        const label = document.createElement('span'); label.textContent = `${item.memory_key}：${item.content} · ${categories[item.category]} / ${scopes[item.scope]} · ${item.manual ? '手动维护，受保护' : '自动提取'} · ${new Date(item.updated_at * 1000).toLocaleString()}`;
+        if (item.evidence) label.title = `来源原话：${item.evidence}`;
+        row.appendChild(label);
         const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = '修改';
         edit.addEventListener('click', async () => {
           const content = window.prompt('修改记忆内容', item.content);
@@ -100,7 +104,14 @@
           await loadMemories();
         }); row.appendChild(remove); listNode.appendChild(row);
       }
+      const jobsResponse = await fetch('/api/memories/jobs');
+      if (jobsResponse.ok) {
+        const labels = {pending: '等待提取', running: '正在提取', succeeded: '提取完成', failed: '提取失败'};
+        const jobs = await jobsResponse.json();
+        document.querySelector('#memory-jobs').textContent = jobs.slice(0, 5).map(job => `${new Date(job.created_at * 1000).toLocaleTimeString()} ${labels[job.status]}${job.result ? `（新增 ${job.result.created || 0}，更新 ${job.result.updated || 0}）` : ''}`).join('；');
+      }
     }
+    document.querySelector('#memory-refresh').addEventListener('click', () => loadMemories().catch(error => { status.textContent = error.message; }));
     document.querySelector('#memory-toggle').addEventListener('click', async () => {
       memoryPanel.hidden = !memoryPanel.hidden;
       if (!memoryPanel.hidden) { try { await loadMemories(); } catch (error) { status.textContent = error.message; } }
@@ -110,7 +121,10 @@
       const key = document.querySelector('#memory-key').value.trim();
       const content = document.querySelector('#memory-content').value.trim();
       if (!key || !content) return;
-      const response = await fetch('/api/memories', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key, content})});
+      const category = document.querySelector('#memory-category').value;
+      const scope = document.querySelector('#memory-scope').value;
+      if (scope === 'global' && category !== 'preference') { status.textContent = '全局范围仅适用于回答偏好'; return; }
+      const response = await fetch('/api/memories', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key, content, category, scope})});
       if (!response.ok) { status.textContent = '保存记忆失败'; return; }
       event.target.reset(); await loadMemories();
     });

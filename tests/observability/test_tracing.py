@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
 import tempfile
 import uuid
 from dataclasses import replace
@@ -63,7 +64,7 @@ async def check_tracing() -> None:
                     assert f'"run_id": "{run_id}"' in log and '"step_id":' in log
                     assert secret not in log
                     assert secret not in (root / "flow.log").read_text()
-                    with sqlite3.connect(settings.database) as db:
+                    with closing(sqlite3.connect(settings.database)) as db, db:
                         events = db.execute("SELECT payload FROM trace_events WHERE chat_request_id=?", (run_id,)).fetchall()
                         assert events and secret not in "".join(row[0] for row in events)
                     assert (await client.post(f"/api/sessions/{sid}/chat", json={"client_message_id": key, "content": f"save {secret} for user@example.com"})).json() == reply.json()
