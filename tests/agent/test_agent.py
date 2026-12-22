@@ -34,13 +34,17 @@ async def check_agent(root: Path) -> None:
         assert log_text.count('"event": "request"') == 2
         assert log_text.count('"event": "response"') == 2
         assert '"role": "tool"' in log_text and '"content": "Done"' in log_text
+        await registry.aclose()
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "tool_calls": [{"id": "x", "type": "function", "function": {"name": "list_files", "arguments": '{"path":"."}'}}]}}]}))) as client:
+        registry = ModelRegistry(load_test_settings({}), client)
         try:
-            await Agent(ModelRegistry(load_test_settings({}), client), FileTools(root), 1, 2).run("ollama", [{"role": "user", "content": "list"}])
+            await Agent(registry, FileTools(root), 1, 2).run("ollama", [{"role": "user", "content": "list"}])
         except AgentError as exc:
             assert "Maximum" in str(exc)
         else:
             raise AssertionError("step limit did not stop agent")
+        finally:
+            await registry.aclose()
     class SlowModels:
         async def chat(self, model, messages, tools):
             await asyncio.sleep(0.1)

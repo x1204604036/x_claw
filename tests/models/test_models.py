@@ -42,6 +42,8 @@ async def check_models() -> None:
         assert "reasoning_effort" not in json.loads(seen[0].content)
         assert json.loads(seen[-1].content)["response_format"] == {"type": "json_object"}
         assert json.loads(seen[-1].content)["reasoning_effort"] == "none"
+        await registry.aclose()
+        io_log.unlink()  # Windows rejects deletion if the registry still holds the log open.
     print("models: ok")
 
 

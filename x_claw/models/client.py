@@ -7,7 +7,7 @@ import uuid
 import httpx
 
 from x_claw.config.settings import Settings
-from x_claw.logging.setup import setup_model_io_logging
+from x_claw.logging.setup import setup_model_io_logging, close_model_io_logging
 from x_claw.observability.tracing import run_context, safe_data, safe_text
 
 
@@ -79,5 +79,8 @@ class ModelRegistry:
             raise ValueError("Invalid model response: missing assistant message") from exc
 
     async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
+        try:
+            if self._owns_client:
+                await self._client.aclose()
+        finally:
+            close_model_io_logging(self._model_io_log_file)

@@ -60,10 +60,10 @@ async def check_tracing() -> None:
                     assert {event["payload"]["step_id"] for event in detail["events"] if event["event_type"] == "step_finished"} == {step["id"] for step in detail["steps"]}
                     assert (await client.get(f"/api/sessions/{other_sid}/runs/{run_id}")).status_code == 404
                     assert (await client.get(f"/api/sessions/{other_sid}/runs")).json()["runs"] == []
-                    log = (root / "model.log").read_text()
+                    log = (root / "model.log").read_text(encoding="utf-8")
                     assert f'"run_id": "{run_id}"' in log and '"step_id":' in log
                     assert secret not in log
-                    assert secret not in (root / "flow.log").read_text()
+                    assert secret not in (root / "flow.log").read_text(encoding="utf-8")
                     with closing(sqlite3.connect(settings.database)) as db, db:
                         events = db.execute("SELECT payload FROM trace_events WHERE chat_request_id=?", (run_id,)).fetchall()
                         assert events and secret not in "".join(row[0] for row in events)

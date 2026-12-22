@@ -60,6 +60,16 @@ class ModelIOHandler(logging.Handler):
         self._files.clear()
         super().close()
 
+    def close_file(self, path: Path) -> None:
+        """Release one registry's file while preserving other log destinations."""
+        self.acquire()
+        try:
+            handler = self._files.pop(path.resolve(), None)
+            if handler is not None:
+                handler.close()
+        finally:
+            self.release()
+
 
 def setup_model_io_logging() -> None:
     logger = logging.getLogger("x_claw.model_io")
@@ -67,3 +77,9 @@ def setup_model_io_logging() -> None:
     logger.propagate = False
     if not any(isinstance(handler, ModelIOHandler) for handler in logger.handlers):
         logger.addHandler(ModelIOHandler())
+
+
+def close_model_io_logging(path: Path) -> None:
+    for handler in logging.getLogger("x_claw.model_io").handlers:
+        if isinstance(handler, ModelIOHandler):
+            handler.close_file(path)

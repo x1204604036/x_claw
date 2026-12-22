@@ -28,8 +28,9 @@ logger = logging.getLogger(__name__)
 def create_app(settings: Settings | None = None, models: ModelRegistry | None = None) -> FastAPI:
     settings = settings or Settings.load()
     settings.validate()
-    setup_logging(settings.log_file)
-    setup_request_flow_logging(settings.request_flow_log_file)
+    app_logger = setup_logging(settings.log_file)
+    flow_logger = setup_request_flow_logging(settings.request_flow_log_file)
+    log_handlers = [(owner, handler) for owner in (app_logger, flow_logger) for handler in owner.handlers]
     registry = models or ModelRegistry(settings)
     tools = FileTools(settings.tool_root)
     store = SessionStore(settings.database)
@@ -64,8 +65,13 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                 await cleanup_task
             except asyncio.CancelledError:
                 pass
-            await registry.aclose()
-            logger.info("shutdown")
+            try:
+                await registry.aclose()
+                logger.info("shutdown")
+            finally:
+                for owner, handler in log_handlers:
+                    owner.removeHandler(handler)
+                    handler.close()
 
     app = FastAPI(title="x_claw", lifespan=lifespan)
     app.state.settings = settings
