@@ -6,13 +6,20 @@
   <title>长期记忆 · x_claw</title>
   <style>
     :root { color-scheme: light; font-family: system-ui, sans-serif; background: #f5f7fb; color: #172033; }
-    body { margin: 0; } main { max-width: 850px; margin: auto; padding: 0 18px 32px; }
+    body { margin: 0; } main { width: min(1800px, calc(100% - 40px)); margin: auto; padding-bottom: 32px; }
     header { display: flex; align-items: center; justify-content: space-between; padding: 20px 0; border-bottom: 1px solid #dce2eb; }
     h1 { font-size: 1.2rem; margin: 0; } nav { display: flex; gap: 16px; } a { color: #2563eb; text-decoration: none; } a:hover { text-decoration: underline; }
     #status { color: #64748b; } form { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 0; }
     input, select { min-width: 0; border: 1px solid #cbd5e1; border-radius: 9px; background: white; padding: 9px; font: inherit; }
-    input { flex: 1 1 170px; } button { border: 0; border-radius: 9px; padding: 9px 12px; color: white; background: #2563eb; font: inherit; cursor: pointer; }
-    ul { padding-left: 20px; } li { margin: 12px 0; overflow-wrap: anywhere; } li button { margin-left: 8px; }
+    #memory-form input { flex: 1 1 170px; } button { border: 0; border-radius: 9px; padding: 9px 12px; color: white; background: #2563eb; font: inherit; cursor: pointer; white-space: nowrap; }
+    #table-wrap { width: 100%; overflow-x: auto; background: white; border: 1px solid #dce2eb; border-radius: 9px; }
+    table { border-collapse: collapse; min-width: 100%; width: max-content; }
+    th, td { padding: 10px; text-align: left; border-bottom: 1px solid #e5eaf1; white-space: nowrap; }
+    thead { background: #eef3fa; } tbody tr:last-child td { border-bottom: 0; }
+    .filters th { padding: 6px; } .filters input, .filters select { box-sizing: border-box; width: 100%; padding: 7px; font-size: .85rem; }
+    .filter-text { min-width: 150px; } .filter-date { min-width: 145px; } .filter-small { min-width: 85px; }
+    .cell-text { min-width: 150px; max-width: 360px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .actions button + button { margin-left: 6px; }
   </style>
 </head>
 <body>
@@ -22,40 +29,89 @@
     <p>手动保存或修改的记忆受保护，自动提取不会覆盖。项目记忆请在内容中写明项目名称。</p>
     <button id="memory-refresh" type="button">刷新</button>
     <p id="status" aria-live="polite">正在加载长期记忆…</p>
-    <ul id="memory-list"></ul>
+    <div id="table-wrap"><table aria-label="长期记忆列表">
+      <thead>
+        <tr><th>类别</th><th>主题键</th><th>内容</th><th>创建时间</th><th>更新时间</th><th>版本</th><th>手动维护</th><th>证据原话</th><th>已删除</th><th>范围</th><th>操作</th></tr>
+        <tr class="filters">
+          <th class="filter-small"><select id="filter-category" aria-label="筛选类别"><option value="">全部</option><option value="fact">事实</option><option value="preference">偏好</option><option value="goal">目标</option></select></th>
+          <th class="filter-text"><input id="filter-key" aria-label="筛选主题键" placeholder="包含文字"></th>
+          <th class="filter-text"><input id="filter-content" aria-label="筛选内容" placeholder="包含文字"></th>
+          <th class="filter-date"><input id="filter-created" type="date" aria-label="筛选创建日期"></th>
+          <th class="filter-date"><input id="filter-updated" type="date" aria-label="筛选更新日期"></th>
+          <th class="filter-small"><input id="filter-version" type="number" min="1" aria-label="筛选版本" placeholder="版本"></th>
+          <th class="filter-small"><select id="filter-manual" aria-label="筛选是否手动维护"><option value="">全部</option><option value="1">是</option><option value="0">否</option></select></th>
+          <th class="filter-text"><input id="filter-evidence" aria-label="筛选证据原话" placeholder="包含文字"></th>
+          <th class="filter-small"><select id="filter-deleted" aria-label="筛选删除状态"><option value="">全部</option><option value="0">未删除</option><option value="1">已删除</option></select></th>
+          <th class="filter-small"><select id="filter-scope" aria-label="筛选适用范围"><option value="">全部</option><option value="personal">个人</option><option value="project">项目</option><option value="global">全局</option></select></th>
+          <th><button id="clear-filters" type="button">清空筛选</button></th>
+        </tr>
+      </thead>
+      <tbody id="memory-list"></tbody>
+    </table></div>
     <p id="memory-jobs" aria-live="polite"></p>
   </main>
   <script>
     const status = document.querySelector('#status');
     const listNode = document.querySelector('#memory-list');
-    async function loadMemories() {
-      const response = await fetch('/api/memories');
-      if (!response.ok) throw new Error('无法读取长期记忆');
-      const items = await response.json();
+    const categories = {fact: '事实', preference: '偏好', goal: '目标'};
+    const scopes = {personal: '个人', project: '项目', global: '全局'};
+    let records = [];
+    function filterValue(name) { return document.querySelector(`#filter-${name}`).value.trim(); }
+    function localDate(timestamp) {
+      const date = new Date(timestamp * 1000);
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    }
+    function matches(item) {
+      const includes = (field, value) => !filterValue(field) || String(value ?? '').toLocaleLowerCase().includes(filterValue(field).toLocaleLowerCase());
+      return (!filterValue('category') || item.category === filterValue('category'))
+        && includes('key', item.memory_key) && includes('content', item.content)
+        && (!filterValue('created') || localDate(item.created_at) === filterValue('created'))
+        && (!filterValue('updated') || localDate(item.updated_at) === filterValue('updated'))
+        && (!filterValue('version') || String(item.version) === filterValue('version'))
+        && (!filterValue('manual') || String(item.manual) === filterValue('manual'))
+        && includes('evidence', item.evidence)
+        && (!filterValue('deleted') || String(item.deleted) === filterValue('deleted'))
+        && (!filterValue('scope') || item.scope === filterValue('scope'));
+    }
+    function renderMemories() {
       listNode.replaceChildren();
-      for (const item of items) {
-        const row = document.createElement('li');
-        const categories = {fact: '事实', preference: '偏好', goal: '目标'};
-        const scopes = {personal: '个人', project: '项目', global: '全局'};
-        const label = document.createElement('span'); label.textContent = `${item.memory_key}：${item.content} · ${categories[item.category]} / ${scopes[item.scope]} · ${item.manual ? '手动维护，受保护' : '自动提取'} · ${new Date(item.updated_at * 1000).toLocaleString()}`;
-        if (item.evidence) label.title = `来源原话：${item.evidence}`;
-        row.appendChild(label);
-        const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = '修改';
-        edit.addEventListener('click', async () => {
-          const content = window.prompt('修改记忆内容', item.content);
-          if (content === null) return;
-          const response = await fetch(`/api/memories/${item.id}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({content: content.trim()})});
-          if (!response.ok) { status.textContent = '修改记忆失败'; return; }
-          await loadMemories();
-        }); row.appendChild(edit);
-        const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '删除';
-        remove.addEventListener('click', async () => {
-          const response = await fetch(`/api/memories/${item.id}`, {method: 'DELETE'});
-          if (!response.ok) { status.textContent = '删除记忆失败'; return; }
-          await loadMemories();
-        }); row.appendChild(remove); listNode.appendChild(row);
+      const visible = records.filter(matches);
+      for (const item of visible) {
+        const row = document.createElement('tr');
+        const values = [categories[item.category] || item.category, item.memory_key, item.content || '—',
+          new Date(item.created_at * 1000).toLocaleString(), new Date(item.updated_at * 1000).toLocaleString(),
+          item.version, item.manual ? '是' : '否', item.evidence || '—', item.deleted ? '是' : '否', scopes[item.scope] || item.scope];
+        for (const [index, value] of values.entries()) {
+          const cell = document.createElement('td'); cell.textContent = String(value);
+          if (index === 1 || index === 2 || index === 7) { cell.className = 'cell-text'; cell.title = String(value); }
+          row.appendChild(cell);
+        }
+        const actions = document.createElement('td'); actions.className = 'actions';
+        if (!item.deleted) {
+          const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = '修改';
+          edit.addEventListener('click', async () => {
+            const content = window.prompt('修改记忆内容', item.content);
+            if (content === null) return;
+            const response = await fetch(`/api/memories/${item.id}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({content: content.trim()})});
+            if (!response.ok) { status.textContent = '修改记忆失败'; return; }
+            await loadMemories();
+          }); actions.appendChild(edit);
+          const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '删除';
+          remove.addEventListener('click', async () => {
+            const response = await fetch(`/api/memories/${item.id}`, {method: 'DELETE'});
+            if (!response.ok) { status.textContent = '删除记忆失败'; return; }
+            await loadMemories();
+          }); actions.appendChild(remove);
+        } else { actions.textContent = '—'; }
+        row.appendChild(actions); listNode.appendChild(row);
       }
-      status.textContent = items.length ? `共 ${items.length} 条长期记忆` : '暂无长期记忆';
+      status.textContent = records.length ? `显示 ${visible.length} / ${records.length} 条长期记忆` : '暂无长期记忆';
+    }
+    async function loadMemories() {
+      const response = await fetch('/api/memories?include_deleted=true');
+      if (!response.ok) throw new Error('无法读取长期记忆');
+      records = await response.json();
+      renderMemories();
       const jobsResponse = await fetch('/api/memories/jobs');
       if (jobsResponse.ok) {
         const labels = {pending: '等待提取', running: '正在提取', succeeded: '提取完成', failed: '提取失败'};
@@ -63,6 +119,11 @@
         document.querySelector('#memory-jobs').textContent = jobs.slice(0, 5).map(job => `${new Date(job.created_at * 1000).toLocaleTimeString()} ${labels[job.status]}${job.result ? `（新增 ${job.result.created || 0}，更新 ${job.result.updated || 0}）` : ''}`).join('；');
       }
     }
+    document.querySelectorAll('.filters input, .filters select').forEach(control => control.addEventListener('input', renderMemories));
+    document.querySelector('#clear-filters').addEventListener('click', () => {
+      document.querySelectorAll('.filters input, .filters select').forEach(control => { control.value = ''; });
+      renderMemories();
+    });
     document.querySelector('#memory-refresh').addEventListener('click', () => loadMemories().catch(error => { status.textContent = error.message; }));
     document.querySelector('#memory-form').addEventListener('submit', async event => {
       event.preventDefault();

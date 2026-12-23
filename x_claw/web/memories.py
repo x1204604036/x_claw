@@ -21,8 +21,8 @@ class UpdateMemory(BaseModel):
 
 
 @router.get("")
-async def list_memories(request: Request):
-    return await request.app.state.memories.list("local")
+async def list_memories(request: Request, include_deleted: bool = False):
+    return await request.app.state.memories.list("local", include_deleted=include_deleted)
 
 
 @router.get("/jobs")

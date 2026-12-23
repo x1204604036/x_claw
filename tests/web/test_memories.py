@@ -26,6 +26,9 @@ async def check_memories_api() -> None:
                 assert changed.status_code == 200 and changed.json()["content"] == "Prefer Rust"
                 assert (await client.delete(f"/api/memories/{memory_id}")).status_code == 200
                 assert (await client.get("/api/memories")).json() == []
+                deleted_rows = (await client.get("/api/memories?include_deleted=true")).json()
+                assert len(deleted_rows) == 1 and deleted_rows[0]["id"] == memory_id
+                assert deleted_rows[0]["deleted"] == 1 and deleted_rows[0]["content"] == ""
                 assert (await client.delete(f"/api/memories/{memory_id}")).status_code == 404
                 pinned = await client.post("/api/memories", json={"category": "preference", "key": "回答长度", "content": "回答简洁", "scope": "global"})
                 assert pinned.status_code == 200 and pinned.json()["manual"] == 1
