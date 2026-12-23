@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from typing import Any
+from evals.structured import validate_schema
 
 
 DEFAULT_CASES = Path(__file__).with_name("cases")
@@ -19,6 +20,13 @@ def validate_case(case: dict[str, Any], source: Path) -> None:
         raise ValueError(f"{source}: case needs nonempty input")
     if not isinstance(case.get("expect"), dict) or not case["expect"]:
         raise ValueError(f"{source}: case needs expect checks")
+    if "response_json" in case["expect"] and case["expect"]["response_json"] is not True:
+        raise ValueError(f"{source}: response_json must be true when present")
+    if "response_schema" in case["expect"]:
+        try:
+            validate_schema(case["expect"]["response_schema"])
+        except Exception as exc:
+            raise ValueError(f"{source}: invalid response_schema: {exc}") from exc
     for key in ("files", "expect.files"):
         value = case.get("files", {}) if key == "files" else case["expect"].get("files", {})
         if not isinstance(value, dict) or any(not isinstance(path, str) or not _relative_path(path) for path in value):

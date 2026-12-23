@@ -27,7 +27,8 @@ from x_claw.observability.tracing import http_request_id
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None, models: ModelRegistry | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, models: ModelRegistry | None = None,
+               *, prompts: PromptRenderer | None = None) -> FastAPI:
     settings = settings or Settings.load()
     settings.validate()
     app_logger = setup_logging(settings.log_file)
@@ -40,7 +41,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     embedder = EmbeddingClient(settings.embedding) if settings.embedding else None
     semantic = SemanticMemory(memories, embedder, min_similarity=settings.embedding.min_similarity,
                               query_timeout_seconds=settings.embedding.query_timeout_seconds) if embedder else None
-    prompts = PromptRenderer()
+    prompts = prompts or PromptRenderer()
     agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts)
     sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings, memories=memories, semantic=semantic)
 

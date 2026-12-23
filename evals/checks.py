@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from evals.structured import parse_json, schema_matches
+
 
 def evaluate(case: dict[str, Any], http_status: int, body: dict[str, Any], run: dict[str, Any] | None,
              tool_root: Path, model_requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -13,6 +15,17 @@ def evaluate(case: dict[str, Any], http_status: int, body: dict[str, Any], run: 
         checks.append({"name": name, "passed": bool(passed), "detail": "" if passed else detail})
 
     check("http_status", http_status == expected.get("http_status", 200), f"got {http_status}")
+    if expected.get("response_json") or "response_schema" in expected:
+        try:
+            payload = parse_json(body.get("content", ""))
+        except (ValueError, TypeError, RecursionError):
+            check("response_json", False, "final reply is not strict JSON")
+            if "response_schema" in expected:
+                check("response_schema", False, "cannot validate invalid JSON")
+        else:
+            check("response_json", True)
+            if "response_schema" in expected:
+                check("response_schema", schema_matches(payload, expected["response_schema"]), "JSON does not match schema")
     if "response_contains" in expected:
         for text in expected["response_contains"]:
             check(f"response_contains:{text}", text in str(body.get("content", "")), "missing from final reply")
