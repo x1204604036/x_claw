@@ -6,7 +6,7 @@ import time
 from collections.abc import Awaitable, Callable
 
 from x_claw.models.client import ModelRegistry
-from x_claw.tools.files import FileTools
+from x_claw.tools.registry import ToolRegistry
 from x_claw.context.builder import ContextBuilder
 from x_claw.config.settings import ModelConfig
 from x_claw.prompts.renderer import DEFAULT_RENDERER, PromptRenderer
@@ -18,7 +18,7 @@ class AgentError(Exception):
 
 
 class Agent:
-    def __init__(self, models: ModelRegistry, tools: FileTools, max_steps: int, timeout_seconds: float, prompts: PromptRenderer | None = None):
+    def __init__(self, models: ModelRegistry, tools: ToolRegistry, max_steps: int, timeout_seconds: float, prompts: PromptRenderer | None = None):
         self.models = models
         self.tools = tools
         self.max_steps = max_steps

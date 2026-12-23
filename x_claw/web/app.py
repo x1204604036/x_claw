@@ -13,7 +13,8 @@ from x_claw.web.memories import router as memory_router
 from x_claw.config.settings import Settings
 from x_claw.logging.setup import setup_logging, setup_request_flow_logging
 from x_claw.models.client import ModelRegistry
-from x_claw.tools.files import FileTools
+from x_claw.tools.files import register_file_tools
+from x_claw.tools.registry import ToolRegistry
 from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
 from x_claw.memory.long_term import LongTermMemoryStore
@@ -35,7 +36,8 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     flow_logger = setup_request_flow_logging(settings.request_flow_log_file)
     log_handlers = [(owner, handler) for owner in (app_logger, flow_logger) for handler in owner.handlers]
     registry = models or ModelRegistry(settings)
-    tools = FileTools(settings.tool_root)
+    tools = ToolRegistry()
+    register_file_tools(tools, settings.tool_root)
     store = SessionStore(settings.database)
     memories = LongTermMemoryStore(settings.database)
     embedder = EmbeddingClient(settings.embedding) if settings.embedding else None

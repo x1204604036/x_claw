@@ -6,6 +6,7 @@ from pathlib import Path
 from tests.config.test_config import check_config
 from tests.models.test_models import check_models
 from tests.tools.test_tools import check_tools
+from tests.tools.test_registry import check_registry
 from tests.agent.test_agent import check_agent
 from tests.web.test_api import check_api
 from tests.memory.test_memory import check_memory
@@ -25,6 +26,7 @@ from tests.evals.test_evals import check_evals
 from tests.evals.test_phase_one import check_phase_one
 
 async def main() -> None:
+    await check_registry()
     await check_config()
     await check_prompts()
     await check_models()

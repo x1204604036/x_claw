@@ -45,6 +45,30 @@ python3 -m venv .venv
 
 提示词集中在 `x_claw/prompts/templates/` 的 `.jinja2` 文件中，由 `PromptRenderer` 按名称加载并使用 Jinja2 渲染。`system.jinja2` 用于对话系统提示词；`summary_system.jinja2`、`summary_user.jinja2` 用于生成历史摘要；`history_summary.jinja2` 将摘要插入历史上下文；`memory_profile.jinja2` 用于注入已召回的长期记忆；`memory_extract_system.jinja2`、`memory_extract_user.jinja2` 用于长期记忆抽取。变量使用 `{{ history }}` 形式，缺少变量会报错。模板会缓存在应用实例中，修改文件后需重启服务。文件工具的描述也使用中文，但工具名和参数名保持不变。
 
+工具统一通过 `ToolRegistry` 注册和执行；`schemas` 导出模型使用的 function 定义，`execute(name, arguments)` 接受 JSON 字符串或字典，按同一份 JSON Schema 校验后调用异步 handler，并将结果或 `{"error": "..."}` 序列化为 JSON。参数必须是对象，默认拒绝未声明的参数；注册时检查 schema 并拒绝重名工具。文件路径及读写大小等业务约束由文件工具负责。
+
+新增工具时定义参数 schema 和异步函数，在 `create_app` 的工具组装处注册即可，Agent 无需增加分支：
+
+```python
+from x_claw.tools import ToolDefinition
+
+async def greet(name: str):
+    return {"message": f"Hello, {name}"}
+
+tools.register(ToolDefinition(
+    name="greet",
+    description="按名字问候用户",
+    parameters={
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+    },
+    handler=greet,
+))
+```
+
+handler 的关键字参数需与 schema 一致，返回值需可 JSON 序列化；阻塞操作应通过 `asyncio.to_thread` 执行。内置文件工具由 `register_file_tools` 注册；`FileTools(root)` 保留为仅加载文件工具的兼容构造入口。
+
 文件工具提供 `list_files`、`read_file`、`write_file`。路径只允许位于 `TOOL_ROOT` 中；读写上限各为 100 KB。`MAX_STEPS` 与 `AGENT_TIMEOUT_SECONDS` 限制 ReAct 循环。HTTP 请求结束时，方法、路径、状态码和耗时会立即写入 `LOG_FILE`；该日志不记录聊天内容或 API Key。
 
 会话请求的全流程记录单独写入 `REQUEST_FLOW_LOG_FILE`（默认 `./logs/request_flow.log`）。每行以时间、文件名/代码行号和日志等级开头，后接事件名、`session_id`、`request_id`、阶段及相关内容；文本载荷以 JSON 字符串形式呈现，可用于追踪请求进入、历史召回与上下文裁剪、摘要缓存或生成、Agent/模型/工具步骤、结果返回和失败。该日志包含用户消息、摘要、模型上下文以及工具输入和输出；请按敏感数据妥善保管，并限制对日志文件的访问。

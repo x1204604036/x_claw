@@ -19,6 +19,17 @@ async def check_tools(root: Path) -> None:
     assert json.loads(await tools.execute("read_file", {"path": "notes/a.txt"}))["content"] == "测试"
     assert "notes/" in json.loads(await tools.execute("list_files", {"path": "."}))["files"]
     assert "error" in json.loads(await tools.execute("read_file", {"path": "../outside"}))
+    for name, args in (
+        ("write_file", {"path": "invalid.txt"}),
+        ("write_file", {"path": "invalid.txt", "content": 123}),
+        ("write_file", {"path": "invalid.txt", "content": "bad", "extra": True}),
+        ("read_file", {"path": 123}),
+        ("list_files", {}),
+    ):
+        assert "error" in json.loads(await tools.execute(name, args))
+    assert not (root / "invalid.txt").exists()
+    assert "error" in json.loads(await tools.execute("write_file", {"path": "large.txt", "content": "x" * 100_001}))
+    assert not (root / "large.txt").exists()
     outside = root.parent / "outside.txt"
     outside.write_text("private", encoding="utf-8")
     try:
