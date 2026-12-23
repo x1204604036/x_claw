@@ -11,10 +11,13 @@ from typing import Any
 import httpx
 
 from x_claw.config.settings import Settings
-from x_claw.models.client import ModelRegistry
 from x_claw.web.app import create_app
+from x_claw.prompts.renderer import PromptRenderer
+from x_claw.observability.tracing import safe_text
 
 from evals.checks import evaluate
+from evals.observation import ObservedRegistry, evaluating
+from evals.experiment import snapshot_prompts
 
 
 def _scripted_transport(case: dict[str, Any], requests: list[dict[str, Any]]) -> httpx.MockTransport:
@@ -42,7 +45,9 @@ def _scripted_transport(case: dict[str, Any], requests: list[dict[str, Any]]) ->
 
 
 async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Settings | None = None,
-                   model: str | None = None, model_client_override: httpx.AsyncClient | None = None) -> dict[str, Any]:
+                   model: str | None = None, model_client_override: httpx.AsyncClient | None = None,
+                   prompt_dir: Path | None = None) -> dict[str, Any]:
+    case_started = time.perf_counter()
     if mode not in {"scripted", "live"}:
         raise ValueError(f"unknown evaluation mode: {mode}")
     if mode not in case.get("modes", ["scripted", "live"]):
@@ -51,6 +56,12 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
     selected_model = model or base.default_model
     if selected_model not in base.models or not base.models[selected_model].api_key:
         raise ValueError(f"model unavailable: {selected_model}")
+    target = case.get("target", "agent")
+    if target == "memory_extraction":
+        from evals.memory import run_memory_case
+        return await run_memory_case(case, mode, base, selected_model, prompt_dir, model_client_override, _scripted_transport)
+    if target != "agent":
+        raise ValueError(f"unknown evaluation target: {target}")
     with tempfile.TemporaryDirectory(prefix="xclaw-eval-") as directory:
         root = Path(directory)
         tool_root = root / "tools"
@@ -64,9 +75,9 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
                            model_io_log_file=root / "model.log", request_flow_log_file=root / "flow.log")
         requests: list[dict[str, Any]] = []
         model_client = httpx.AsyncClient(transport=_scripted_transport(case, requests)) if mode == "scripted" else model_client_override
-        registry = ModelRegistry(isolated, model_client)
-        app = create_app(isolated, registry)
-        started = time.perf_counter()
+        registry = ObservedRegistry(isolated, model_client)
+        snapshot_prompts(root / "prompts", prompt_dir)
+        app = create_app(isolated, registry, prompts=PromptRenderer(root / "prompts"))
         try:
             async with app.router.lifespan_context(app):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://eval") as client:
@@ -79,39 +90,59 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
                                              {"content": turn["assistant"], "steps": 1, "tool_calls": []})
                     for memory in case.get("memories", []):
                         await app.state.memories.upsert("local", memory["category"], memory["key"], memory["content"])
-                    response = await client.post(f"/api/sessions/{session_id}/chat", json={
-                        "client_message_id": str(uuid.uuid4()), "model": selected_model, "content": case["input"],
-                    })
+                    chat_started = time.perf_counter()
+                    token = evaluating.set(True)
+                    try:
+                        response = await client.post(f"/api/sessions/{session_id}/chat", json={
+                            "client_message_id": str(uuid.uuid4()), "model": selected_model, "content": case["input"],
+                        })
+                    finally:
+                        evaluating.reset(token)
+                    chat_duration = round((time.perf_counter() - chat_started) * 1000, 3)
                     body = response.json()
                     runs = (await client.get(f"/api/sessions/{session_id}/runs")).json()["runs"]
                     run = (await client.get(f"/api/sessions/{session_id}/runs/{runs[0]['id']}")).json() if runs else None
-                    if mode == "live" and run:
-                        requests = [{"messages": step["input"].get("messages", [])} for step in run["steps"]
-                                    if step["kind"] == "model" and isinstance(step.get("input"), dict)]
+                    requests = registry.calls
                     checks = evaluate(case, response.status_code, body, run, tool_root, requests)
                     passed = all(check["passed"] for check in checks)
-                    return {
-                        "id": case["id"], "mode": mode, "model": selected_model,
+                    result = {
+                        "id": case["id"], "mode": mode, "model": selected_model, "target": target,
                         "passed": passed, "checks": checks,
                         "run_id": run["id"] if run else None,
                         "failure_trace": run if not passed else None,
-                        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                        "chat_duration_ms": chat_duration,
+                        "model_duration_ms": round(sum(call["duration_ms"] for call in registry.calls), 3),
+                        "model_call_durations_ms": [call["duration_ms"] for call in registry.calls],
                         "model_steps": len([step for step in run["steps"] if step["kind"] == "model"]) if run else 0,
                         "tool_steps": len([step for step in run["steps"] if step["kind"] == "tool"]) if run else 0,
                     }
         finally:
             if mode == "scripted" and model_client is not None:
                 await model_client.aclose()
+    result["case_duration_ms"] = round((time.perf_counter() - case_started) * 1000, 3)
+    result["duration_ms"] = result["case_duration_ms"]
+    return result
 
 
 async def run_suite(cases: list[dict[str, Any]], *, mode: str = "scripted", settings: Settings | None = None,
-                    model: str | None = None) -> list[dict[str, Any]]:
+                    model: str | None = None, repeat: int = 1, prompt_dir: Path | None = None) -> list[dict[str, Any]]:
+    if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1:
+        raise ValueError("repeat must be a positive integer")
     results = []
-    for case in cases:
-        try:
-            results.append(await run_case(case, mode=mode, settings=settings, model=model))
-        except Exception as exc:
-            results.append({"id": case["id"], "mode": mode, "model": model, "passed": False,
-                            "checks": [{"name": "execution", "passed": False, "detail": f"{type(exc).__name__}: {exc}"}],
-                            "run_id": None, "failure_trace": None, "duration_ms": None, "model_steps": 0, "tool_steps": 0})
+    with tempfile.TemporaryDirectory(prefix="xclaw-prompts-") as directory:
+        snapshot_prompts(Path(directory), prompt_dir)
+        for case in cases:
+            for repetition in range(1, repeat + 1):
+                started = time.perf_counter()
+                try:
+                    result = await run_case(case, mode=mode, settings=settings, model=model, prompt_dir=Path(directory))
+                except Exception as exc:
+                    result = {"id": case["id"], "mode": mode, "model": model, "passed": False,
+                              "checks": [{"name": "execution", "passed": False, "detail": safe_text(f"{type(exc).__name__}: {exc}")}],
+                              "run_id": None, "failure_trace": None, "duration_ms": None,
+                              "case_duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                              "chat_duration_ms": None, "model_duration_ms": None,
+                              "model_call_durations_ms": [], "model_steps": 0, "tool_steps": 0}
+                result["repetition"] = repetition
+                results.append(result)
     return results

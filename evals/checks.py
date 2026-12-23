@@ -50,6 +50,22 @@ def evaluate(case: dict[str, Any], http_status: int, body: dict[str, Any], run: 
             check("tool_paths", paths == expected["tool_paths"], f"got {paths}")
         if "max_model_steps" in expected:
             check("max_model_steps", len(model_steps) <= expected["max_model_steps"], f"got {len(model_steps)}")
+        if "max_tool_steps" in expected:
+            check("max_tool_steps", len(tool_steps) <= expected["max_tool_steps"], f"got {len(tool_steps)}")
+        names = [step["name"] for step in tool_steps]
+        for name in expected.get("required_tools", []):
+            check(f"required_tool:{name}", name in names, "required tool was not called")
+        for name in expected.get("forbidden_tools", []):
+            check(f"forbidden_tool:{name}", name not in names, "forbidden tool was called")
+        for before, after in expected.get("tool_order", []):
+            # Every call of the first tool must precede every call of the second.
+            left = [i for i, name in enumerate(names) if name == before]
+            right = [i for i, name in enumerate(names) if name == after]
+            check(f"tool_order:{before}->{after}", bool(left and right) and max(left) < min(right), "tools missing or out of order")
+        for name, arguments in expected.get("tool_arguments", {}).items():
+            calls = [step for step in tool_steps if step["name"] == name]
+            check(f"tool_arguments:{name}", any(all(step.get("input", {}).get("arguments", {}).get(key) == value
+                  for key, value in arguments.items()) for step in calls), "no tool call matched arguments")
 
     for path, rule in expected.get("files", {}).items():
         target = tool_root / path

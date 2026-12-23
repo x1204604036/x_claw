@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["memories"],
+  "additionalProperties": false,
+  "properties": {
+    "memories": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": ["category", "key", "content", "evidence", "scope"],
+        "additionalProperties": false,
+        "properties": {
+          "category": {"enum": ["fact", "preference", "goal"]},
+          "key": {"type": "string", "minLength": 1, "maxLength": 100},
+          "content": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "evidence": {"type": "string", "minLength": 1},
+          "scope": {"enum": ["personal", "project", "global"]},
+          "target_memory_id": {"type": ["string", "null"]}
+        },
+        "if": {"properties": {"scope": {"const": "global"}}},
+        "then": {"properties": {"category": {"const": "preference"}}}
+      }
+    }
+  }
+}

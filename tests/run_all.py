@@ -22,6 +22,7 @@ from tests.web.test_memories import check_memories_api
 from tests.prompts.test_prompts import check_prompts
 from tests.observability.test_tracing import check_tracing
 from tests.evals.test_evals import check_evals
+from tests.evals.test_phase_one import check_phase_one
 
 async def main() -> None:
     await check_config()
@@ -45,6 +46,7 @@ async def main() -> None:
     await check_memories_api()
     await check_tracing()
     await check_evals()
+    await check_phase_one()
     print("all checks passed")
 
 

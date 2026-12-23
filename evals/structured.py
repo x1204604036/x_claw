@@ -1,12 +1,22 @@
 """Strict JSON and local-only Draft 2020-12 schemas."""
 import json
 from typing import Any
+from pathlib import Path
 
 from jsonschema import Draft202012Validator
 from referencing import Registry
 
 
+def resolve_schema(schema: Any) -> Any:
+    if isinstance(schema, str):
+        if schema != "memory-extraction-v1":
+            raise ValueError(f"unknown evaluation schema: {schema}")
+        return json.loads(Path(__file__).with_name("schemas").joinpath("memory-extraction-v1.json").read_text(encoding="utf-8"))
+    return schema
+
+
 def validate_schema(schema: Any) -> None:
+    schema = resolve_schema(schema)
     Draft202012Validator.check_schema(schema)
 
     def visit(value: Any) -> None:
@@ -38,5 +48,6 @@ def parse_json(text: str) -> Any:
 
 
 def schema_matches(instance: Any, schema: Any) -> bool:
+    schema = resolve_schema(schema)
     validate_schema(schema)
     return Draft202012Validator(schema, registry=Registry()).is_valid(instance)
