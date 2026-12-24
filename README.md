@@ -115,11 +115,30 @@ instructions and `read_skill_resource(name, path)` to read supporting documents 
 The example `workspace/skills/write-current-time/SKILL.md` guides creation of a timestamp file.
 
 `GET /api/skills` lists metadata; `GET /api/skills/{name}` reads instructions. `/skills` is a read-only browser.
-Create, edit and remove files directly. Database CRUD, versions, embeddings and automatic learning of skills
-have been removed. Existing skill tables are left untouched but never read or written; session and long-term
-memory persistence still use SQLite. No skill migration or deletion of existing database contents is performed.
+Create, edit and remove files directly. File skills are the runtime source of truth: there is no database
+CRUD, runtime skill version store or skill embedding index. Existing legacy skill tables are left untouched.
+
+Automatic learning runs in the background after successful session requests with tool calls. At least three
+valid requests using the same tool sequence are required. Earlier requests synthesize a parameterized method;
+the latest request is held out for separate model review. Approved methods are written as ordinary
+`skills/<name>/SKILL.md` files, including YAML `name`/`description` and Markdown inputs, tools, steps,
+success criteria and fallback. The next chat request discovers them without restart, including across sessions.
+Reviews do not execute tools or prove future success. Write-tool methods may be published after review;
+the resulting skill grants no additional execution permissions.
+
+Intermediate redacted execution previews and durable retry jobs use SQLite `skill_learning_*` tables,
+not the legacy skill tables. Exceptions retry up to three times; rejected proposals remain in job diagnostics
+and are not discoverable. Existing directories are never overwritten. Published names are remembered so
+manually deleting a learned skill does not cause automatic recreation. Session deletion cascades intermediate
+evidence and jobs; already published files survive. Experience retention defaults to 30 days.
+`GET /api/skills/jobs` and `GET /api/skills/jobs/{id}` expose learning diagnostics.
 
 `[skills] enabled = true` / `SKILLS_ENABLED` controls chat discovery and skill tools.
+
+`learning_enabled` / `SKILL_LEARNING_ENABLED` independently disables collection and background learning
+while preserving file skill loading. `min_experiences` / `SKILL_MIN_EXPERIENCES` defaults to 3 (minimum 3),
+`timeout_seconds` / `SKILL_TIMEOUT_SECONDS` to 30, and `experience_retention_days` /
+`SKILL_EXPERIENCE_RETENTION_DAYS` to 30. Generated skill files are limited to 12 KB.
 `budget_ratio = 0.25` / `SKILL_BUDGET_RATIO` controls the catalog's input budget (maximum 0.3).
 Scripts may be included as files; this application does not provide a script execution tool.
 

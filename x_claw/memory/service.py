@@ -38,6 +38,7 @@ class SessionService:
         self.memories = memories
         self.semantic = semantic
         self.skill_retriever = skill_retriever
+        self.skill_worker = None
         self.extractor = MemoryExtractor(models, context, context.prompts, settings.memory_extract_timeout_seconds) if memories else None
         self.memory_worker = MemoryWorker(memories, self.extractor, settings) if memories else None
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -147,6 +148,8 @@ class SessionService:
             self.memory_worker.wake()
             if "记住" in content or "remember" in content.lower():
                 await self.memory_worker.wait(response["memory_job_id"])
+        if self.skill_worker and response.get('skill_job_id'):
+            self.skill_worker.wake()
         return response
 
     async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str, started_at: float) -> tuple[dict[str, Any], str | None]:
@@ -220,7 +223,9 @@ class SessionService:
                 tracer=tracer,
             )
             self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
-            response = await self.store.complete(session_id, request_id, client_message_id, content, model, result, memory_job=self.memories is not None)
+            response = await self.store.complete(session_id, request_id, client_message_id, content, model, result,
+                                                 memory_job=self.memories is not None,
+                                                 skill_job=self.skill_worker is not None and self.settings.skill_learning_enabled)
             if self.semantic:
                 self.semantic.wake()
             self._flow(session_id, request_id, "request_completed", "response", {"response": response}, started_at)

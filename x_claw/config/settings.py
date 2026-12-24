@@ -51,6 +51,10 @@ class Settings:
     default_embedding: str | None = None
     skills_enabled: bool = True
     skill_budget_ratio: float = 0.25
+    skill_learning_enabled: bool = True
+    skill_min_experiences: int = 3
+    skill_timeout_seconds: float = 30
+    skill_experience_retention_days: int = 30
 
     @property
     def embedding(self) -> EmbeddingConfig | None:
@@ -118,11 +122,17 @@ class Settings:
             default_embedding=selected_embedding if selected_embedding and selected_embedding.lower() != "none" else None,
             skills_enabled=enabled("SKILLS_ENABLED", "enabled"),
             skill_budget_ratio=float(env.get("SKILL_BUDGET_RATIO", skill_config.get("budget_ratio", 0.25))),
+            skill_learning_enabled=enabled("SKILL_LEARNING_ENABLED", "learning_enabled"),
+            skill_min_experiences=int(env.get("SKILL_MIN_EXPERIENCES", skill_config.get("min_experiences", 3))),
+            skill_timeout_seconds=float(env.get("SKILL_TIMEOUT_SECONDS", skill_config.get("timeout_seconds", 30))),
+            skill_experience_retention_days=int(env.get("SKILL_EXPERIENCE_RETENTION_DAYS", skill_config.get("experience_retention_days", 30))),
         )
         settings.validate()
         return settings
 
     def validate(self) -> None:
+        if self.skill_min_experiences < 3 or self.skill_timeout_seconds <= 0 or self.skill_experience_retention_days < 1:
+            raise ValueError("Invalid skill learning settings: minimum experiences >= 3, timeout and retention > 0")
         if not 0 < self.skill_budget_ratio <= 0.3:
             raise ValueError("Skill catalog budget ratio must be in (0, 0.3]")
         if self.max_steps < 1 or self.agent_timeout_seconds <= 0:

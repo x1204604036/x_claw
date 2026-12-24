@@ -12,6 +12,10 @@ from x_claw.web.sessions import router as session_router
 from x_claw.web.memories import router as memory_router
 from x_claw.web.file_skills import router as skill_router
 from x_claw.skills.filesystem import FileSkills, register_clock
+from x_claw.skills.learning_store import LearningStore
+from x_claw.skills.learner import SkillLearner
+from x_claw.skills.worker import SkillWorker
+from x_claw.skills.jobs import SkillJobStore
 from x_claw.config.settings import Settings
 from x_claw.logging.setup import setup_logging, setup_request_flow_logging
 from x_claw.models.client import ModelRegistry
@@ -54,6 +58,12 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings,
                               memories=memories, semantic=semantic,
                               skill_retriever=skills if settings.skills_enabled else None)
+    learning_store = LearningStore(store, skills)
+    skill_worker = None
+    if settings.skills_enabled and settings.skill_learning_enabled:
+        skill_worker = SkillWorker(learning_store,
+                                   SkillLearner(learning_store, tools, registry, settings, prompts), settings)
+    sessions.skill_worker = skill_worker
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -67,11 +77,19 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
         cleanup_task = asyncio.create_task(cleanup_loop())
         sessions.memory_worker.start()
         memory_task = asyncio.create_task(sessions.memory_worker.run())
+        skill_task = asyncio.create_task(skill_worker.run()) if skill_worker else None
         semantic_task = asyncio.create_task(semantic.run()) if semantic else None
         logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
         try:
             yield
         finally:
+            if skill_worker:
+                skill_worker.stop()
+                skill_task.cancel()
+                try:
+                    await skill_task
+                except asyncio.CancelledError:
+                    pass
             sessions.memory_worker.stop()
             if semantic:
                 semantic.stop()
@@ -103,6 +121,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     app.state.sessions = sessions
     app.state.memories = memories
     app.state.skills = skills
+    app.state.skill_jobs = SkillJobStore(learning_store)
 
     @app.middleware("http")
     async def log_interaction(request: Request, call_next):

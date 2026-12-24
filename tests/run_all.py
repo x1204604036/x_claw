@@ -26,9 +26,13 @@ from tests.evals.test_evals import check_evals
 from tests.evals.test_phase_one import check_phase_one
 
 from tests.skills.test_filesystem import check_file_skills
+from tests.skills.test_learning import check_learning
+from tests.skills.test_learning_integration import check_learning_integration
 
 async def main() -> None:
     await check_file_skills()
+    await check_learning()
+    await check_learning_integration()
     await check_registry()
     await check_config()
     await check_prompts()

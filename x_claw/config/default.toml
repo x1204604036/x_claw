@@ -45,6 +45,10 @@ extract_timeout_seconds = 15
 [skills]
 enabled = true
 budget_ratio = 0.25
+learning_enabled = true
+min_experiences = 3
+timeout_seconds = 30
+experience_retention_days = 30
 
 [embeddings.ollama]
 model = "qwen3-embedding:0.6b"

@@ -1,8 +1,10 @@
 """File-backed Agent Skills rooted at TOOL_ROOT/skills; no database state."""
 import asyncio
 import hashlib
+import json
 import logging
 import re
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -11,6 +13,46 @@ import yaml
 from x_claw.tools.registry import ToolDefinition
 
 logger = logging.getLogger(__name__)
+
+
+def render_skill(definition):
+    """Serialize a reviewed definition as a portable Agent Skill."""
+    metadata = yaml.safe_dump({'name': definition['name'], 'description': definition['description']},
+                              allow_unicode=True, sort_keys=False).strip()
+    body = [f"# {definition['description']}", '## 适用请求',
+            *[f'- {value}' for value in definition['triggers']], '## 输入参数',
+            '从当前请求、明确记忆或追问取得参数，不使用历史请求中的具体值。',
+            '```json', json.dumps(definition['inputs'], ensure_ascii=False, indent=2), '```',
+            '## 所需工具', ', '.join(definition['required_tools']), '## 执行步骤',
+            *[f'{index}. {value}' for index, value in enumerate(definition['instructions'], 1)],
+            '## 成功条件', *[f'- {value}' for value in definition['success_criteria']],
+            '## 失败处理', definition['fallback'],
+            '技能不授予额外权限；工具调用仍须遵守当前用户请求和工具限制。']
+    return '---\n' + metadata + '\n---\n\n' + '\n\n'.join(body) + '\n'
+
+
+def publish_skill(root, name, raw):
+    """Expose a complete directory in one rename; never replace existing skills."""
+    if not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', name) or len(name) > 64:
+        raise ValueError('Invalid skill name')
+    if len(raw.encode('utf-8')) > 12_000:
+        raise ValueError('Learned skill exceeds 12000 bytes')
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / name
+    if target.exists() or target.is_symlink():
+        return None
+    staging = Path(tempfile.mkdtemp(prefix='.learning-', dir=root))
+    try:
+        (staging / 'SKILL.md').write_text(raw, encoding='utf-8')
+        try:
+            staging.rename(target)
+        except FileExistsError:
+            return None
+    finally:
+        if staging.exists():
+            (staging / 'SKILL.md').unlink(missing_ok=True)
+            staging.rmdir()
+    return f'skills/{name}/SKILL.md'
 
 
 class FileSkills:

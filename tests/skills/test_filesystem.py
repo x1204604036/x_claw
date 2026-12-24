@@ -24,7 +24,7 @@ async def check_file_skills():
         root = Path(directory)
         target = root / 'skills' / 'write-current-time' / 'SKILL.md'
         target.parent.mkdir(parents=True)
-        target.write_text(Path('workspace/skills/write-current-time/SKILL.md').read_text(encoding='utf-8'), encoding='utf-8')
+        target.write_text(Path(__file__).with_name('fixtures').joinpath('write-current-time', 'SKILL.md').read_text(encoding='utf-8'), encoding='utf-8')
         (target.parent / 'reference.md').write_text('resource contents', encoding='utf-8')
         skills = FileSkills(root)
         items = await skills.list()
@@ -82,7 +82,7 @@ async def check_file_skills():
         store = SessionStore(root / 'sessions.db')
         await store.initialize()
         with closing(sqlite3.connect(store.path)) as db:
-            assert not db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'skill%'").fetchall()
+            assert not db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('skills','skill_versions','skill_embeddings')").fetchall()
         isolated = replace(settings, tool_root=root, database=store.path,
                            log_file=root/'app.log', model_io_log_file=root/'model.log', request_flow_log_file=root/'flow.log')
         app = create_app(isolated)
