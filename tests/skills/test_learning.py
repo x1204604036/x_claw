@@ -38,6 +38,7 @@ async def check_learning():
             fail = False
             name = 'list-directory'
             before_review = None
+            large = False
             async def chat(self, model, messages, **kwargs):
                 if self.fail:
                     raise RuntimeError('model offline')
@@ -51,6 +52,8 @@ async def check_learning():
                 else:
                     result = {'skill': {**definition(), 'name': self.name}, 'evidence_ids':
                               ['forged'] if self.forged else [x['id'] for x in data['training_experiences']]}
+                    if self.large:
+                        result['skill']['instructions'] = [f'step {i}: ' + 'x' * 700 for i in range(8)]
                 return {'content': json.dumps(result, ensure_ascii=False)}
 
         models = Models()
@@ -142,6 +145,22 @@ async def check_learning():
             state = await worker.jobs.get(identity)
             assert state['attempts'] == attempt + 1
             assert state['status'] == ('failed' if attempt == 2 else 'pending'), state
+        assert not (files.root / models.name).exists()
+
+        models.fail = False
+        models.large = True
+        models.name = 'oversized-directory'
+        identity, _ = await record(11)
+        await worker.process_once(identity)
+        assert (await worker.jobs.get(identity))['result']['outcome'] == 'output_budget'
+        assert not (files.root / models.name).exists()
+        models.large = False
+        models.name = 'clipped-directory'
+        identity, _ = await record(12)
+        small_settings = replace(settings, max_tool_result_bytes=64)
+        small_worker = SkillWorker(store, SkillLearner(store, tools, models, small_settings), small_settings)
+        await small_worker.process_once(identity)
+        assert (await worker.jobs.get(identity))['result']['outcome'] == 'output_budget'
         assert not (files.root / models.name).exists()
         print('skills/learning: ok')
 

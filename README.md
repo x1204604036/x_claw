@@ -138,7 +138,9 @@ evidence and jobs; already published files survive. Experience retention default
 `learning_enabled` / `SKILL_LEARNING_ENABLED` independently disables collection and background learning
 while preserving file skill loading. `min_experiences` / `SKILL_MIN_EXPERIENCES` defaults to 3 (minimum 3),
 `timeout_seconds` / `SKILL_TIMEOUT_SECONDS` to 30, and `experience_retention_days` /
-`SKILL_EXPERIENCE_RETENTION_DAYS` to 30. Generated skill files are limited to 12 KB.
+`SKILL_EXPERIENCE_RETENTION_DAYS` to 30. Generated skill files are limited to 12 KB, with a stricter
+pre-publication check that a complete load fits the originating model's input and tool-result budgets.
+Oversized proposals return `output_budget` instead of creating an unusable skill.
 `budget_ratio = 0.25` / `SKILL_BUDGET_RATIO` controls the catalog's input budget (maximum 0.3).
 Scripts may be included as files; this application does not provide a script execution tool.
 

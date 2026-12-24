@@ -4,11 +4,12 @@ import json
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
-from x_claw.context.builder import ContextBuilder, terms
+from x_claw.context.builder import ContextBuilder, ContextTooLong, terms
 from x_claw.observability.tracing import safe_text
 from x_claw.prompts.renderer import DEFAULT_RENDERER
 from x_claw.skills.schema import SkillDefinition
 from x_claw.skills.validator import validate_definition
+from x_claw.skills.filesystem import render_skill
 
 
 class SkillLearner:
@@ -110,6 +111,23 @@ class SkillLearner:
             checks = validate_definition(definition, self.tools)
             if set(definition["required_tools"]) != set(signature):
                 return {"outcome": "unsupported_tool_dependency"}
+            # A discoverable skill must be loadable in full. Use the whole rendered
+            # file as a conservative upper bound (load_skill omits frontmatter).
+            raw = render_skill(definition)
+            metadata = {key: definition[key] for key in ('name', 'description')}
+            metadata.update(id=definition['name'], path=f"skills/{definition['name']}/SKILL.md", version='0' * 12)
+            loaded_json = json.dumps({**metadata, 'instructions': raw}, ensure_ascii=False)
+            if len(raw.encode('utf-8')) > 12_000 or len(loaded_json.encode('utf-8')) > self.settings.max_tool_result_bytes:
+                return {'outcome': 'output_budget'}
+            try:
+                self.context.fit([], [
+                    {'role': 'user', 'content': current['user_text']},
+                    {'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'load', 'type': 'function',
+                     'function': {'name': 'load_skill', 'arguments': json.dumps({'name': definition['name']})}}]},
+                    {'role': 'tool', 'tool_call_id': 'load', 'content': loaded_json},
+                ], self.tools.schemas, self.settings.models[current['model']], skills=[metadata, *known])
+            except ContextTooLong:
+                return {'outcome': 'output_budget'}
             review = await self.ask(current["model"], "skill_validate_system", {
                 "skill": definition, "training_ids": sorted(allowed), "training_experiences": training,
                 "holdout": current,
