@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>用户与助手 · x_claw</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#172033;background:#f5f7fb;color-scheme:light}body{margin:0}main{max-width:1400px;margin:auto;padding:24px}header,nav,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:1.3rem}h2{font-size:1.15rem;margin:0 0 8px}a{color:#2563eb}.hint,.meta{color:#64748b;line-height:1.6;font-size:.9rem}.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.card{background:#fff;border:1px solid #dce2eb;border-radius:12px;padding:20px;margin:16px 0;min-width:0}button{background:#2563eb;color:white;border:0;border-radius:8px;padding:9px 12px;font:inherit;cursor:pointer}button.secondary{background:#e7edf7;color:#172033}button:disabled{opacity:.5;cursor:wait}textarea{box-sizing:border-box;width:100%;min-height:310px;resize:vertical;font:14px/1.6 ui-monospace,monospace;border:1px solid #cbd5e1;border-radius:8px;padding:12px}label{display:block;margin:12px 0 6px}.actions{margin:12px 0}.fields{background:#f5f7fb;border-radius:8px;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}.history{margin-top:16px}.history details{border-top:1px solid #e5eaf1;padding:10px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.error{color:#a11932}.badge{font-size:.85rem;color:#64748b;margin-left:10px}#status{white-space:pre-wrap}#jobs li{margin:10px 0}.protected{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:.85rem;margin:8px 0}.protected button{font-size:.8rem;padding:5px 8px}@media(max-width:850px){.grid{grid-template-columns:1fr}main{padding:16px}}
+</style>
+</head>
+<body><main>
+<header><h1>用户与助手</h1><nav aria-label="页面导航"><a href="/">返回聊天</a><a href="/memories">长期记忆</a><a href="/skills">技能</a><a href="/runs">运行记录</a></nav></header>
+<p class="hint">用户资料与助手设定会在新请求开始时加载，同一轮工具执行使用同一份快照。临时要求不保存，助手设定只根据明确要求更新。</p>
+<p id="config" class="meta"></p><p id="status" role="status" aria-live="polite">正在加载…</p><button id="refresh" type="button">刷新</button>
+<div class="grid" id="documents"></div>
+<section class="card"><h2>最近资料提取任务</h2><p class="hint">在聊天中说“我叫小林，以后你叫小爪”可以尝试自动提取。是否保存以任务结果为准；手动编辑的字段受保护，可逐项允许后续对话更新。</p><ul id="jobs"></ul></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const editors={};let latest=null;
+const names={user:'用户资料 · USER.md',soul:'助手设定 · SOUL.md'};
+const fieldLabels={preferred_name:'称呼',timezone:'时区',language:'回答语言',response_style:'通用回答偏好',occupation:'职业',location:'常住地',name:'助手名称',role:'助手角色',tone:'助手语气'};
+const statuses={pending:'等待提取',running:'正在处理',succeeded:'已处理',failed:'处理失败'};
+const outcomes={applied:'资料已保存',no_changes:'无资料变更或字段受保护',stale:'文件发生变化，已放弃旧变更'};
+const examples={user:'---\npreferred_name: 小林\nlanguage: zh-CN\ntimezone: Asia/Shanghai\nresponse_style: 简洁，先说结论\n---\n\n主要使用 Python 开发个人项目。\n',soul:'---\nname: 小爪\nrole: 编程与日常事务助手\ntone: 直接、友好、清楚\n---\n\n不确定时说明不确定。区分建议、已执行操作和验证结果。\n'};
+function text(tag,value,className=''){const n=document.createElement(tag);n.textContent=value;n.className=className;return n;}
+async function api(path='',options={}){const response=await fetch('/api/persona'+path,{...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});const data=await response.json();if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}
+function action(label,fn,secondary=true){const b=text('button',label,secondary?'secondary':'');b.type='button';b.addEventListener('click',async()=>{b.disabled=true;try{await fn();}catch(error){$('status').textContent=error.message;$('status').className='error';}finally{b.disabled=false;}});return b;}
+function makeEditor(name){
+ const card=text('section','','card');const header=text('div');header.append(text('h2',names[name]));const badge=text('span','','badge');header.append(badge);card.append(header);
+ card.append(text('p',name==='user'?'保存你的稳定背景和回答偏好。':'保存助手名称、角色、语气；不会增加工具权限。','hint'));
+ const fields=text('div','','fields');card.append(fields);const protection=text('div');card.append(protection);
+ const label=text('label','编辑 Markdown（顶部 --- 内填写结构化字段）');label.htmlFor=name+'-raw';card.append(label);const input=document.createElement('textarea');input.id=name+'-raw';input.spellcheck=false;card.append(input);
+ const controls=text('div','','actions');const history=text('div','','history');
+ const editor={card,input,badge,fields,protection,history,dirty:false,revision:null};editors[name]=editor;
+ input.addEventListener('input',()=>{editor.dirty=true;badge.textContent='有未保存的草稿';});
+ controls.append(action('保存',async()=>{await api('/'+name,{method:'PUT',body:JSON.stringify({raw:input.value,expected_revision:editor.revision})});editor.dirty=false;await load();$('status').textContent='已保存，下一个请求开始使用。';$('status').className='';},false));
+ controls.append(action('放弃草稿',async()=>{editor.dirty=false;await load();}));
+ controls.append(action('填入示例',async()=>{input.value=examples[name];editor.dirty=true;badge.textContent='示例仅填入编辑器，保存后生效';}));
+ controls.append(action('历史版本',async()=>{const versions=await api('/'+name+'/history');history.replaceChildren();for(const row of versions){const detail=document.createElement('details');detail.append(text('summary',`${new Date(row.created_at*1000).toLocaleString()} · ${row.source} · ${row.revision.slice(0,10)}`),text('pre',row.raw));detail.append(action('恢复这个版本',async()=>{await api('/'+name+'/restore',{method:'POST',body:JSON.stringify({history_id:row.id,expected_revision:editor.revision})});editor.dirty=false;history.replaceChildren();await load();$('status').textContent='历史版本已恢复。';}));history.append(detail);}}));
+ card.append(controls,text('p','正文由你手动维护；自动提取仅更新顶部允许的字段。','hint'),history);$('documents').append(card);
+}
+async function loadJobs(){const jobs=await api('/jobs');$('jobs').replaceChildren();for(const job of jobs){const li=text('li',`${new Date(job.created_at*1000).toLocaleString()} · ${statuses[job.status]} · ${outcomes[job.result?.outcome]||job.error||''}`);if(job.result?.updated){const changed=Object.entries(job.result.updated).flatMap(([name,fields])=>fields.map(field=>`${name==='user'?'用户':'助手'}：${fieldLabels[field]||field}`));if(changed.length)li.append(text('p',changed.join('；'),'meta'));}if(job.result?.skipped?.length)li.append(text('p','部分字段受保护或文件版本已变化，可检查资料后手动编辑。','meta'));$('jobs').append(li);}if(!jobs.length)$('jobs').append(text('li','暂无提取任务。'));}
+async function load(){
+ latest=await api();$('config').textContent=`文件目录：${latest.root} · 自动提取：${latest.learning_enabled?'开启':'关闭'}`;
+ $('status').textContent=latest.errors.length?latest.errors.map(e=>`${e.document}：${e.error}（继续使用上一份有效资料）`).join('\n'):'资料已加载。';$('status').className=latest.errors.length?'error':'';
+ for(const name of ['user','soul']){const editor=editors[name],document=latest[name];if(!editor.dirty){editor.input.value=document.raw;editor.revision=document.revision;editor.badge.textContent=document.revision?'版本 '+document.revision.slice(0,10):'文件缺失或过大，可保存修复';}else if(editor.revision!==document.revision){editor.badge.textContent='服务器已有新版本；本地草稿保留，保存会检查冲突';}
+ editor.fields.textContent='当前有效字段\n'+(Object.entries(document.fields).map(([key,value])=>`${fieldLabels[key]||key}：${value}`).join('\n')||'尚未填写');
+ editor.protection.replaceChildren();for(const field of document.protected_fields){const row=text('div','','protected');row.append(text('span',`${fieldLabels[field]||field}：手动维护或已删除，受保护`));const unlock=action('允许对话更新',async()=>{if(editor.dirty)throw new Error('请先保存或放弃该文档草稿。');await api('/'+name+'/unlock',{method:'POST',body:JSON.stringify({fields:[field],expected_revision:document.revision})});await load();});row.append(unlock);editor.protection.append(row);}
+ }
+ await loadJobs();
+}
+for(const name of ['user','soul'])makeEditor(name);
+$('refresh').addEventListener('click',()=>load().catch(error=>{$('status').textContent=error.message;$('status').className='error';}));
+load().catch(error=>{$('status').textContent=error.message;$('status').className='error';});
+</script></body></html>

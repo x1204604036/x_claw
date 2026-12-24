@@ -16,6 +16,11 @@ from x_claw.skills.learning_store import LearningStore
 from x_claw.skills.learner import SkillLearner
 from x_claw.skills.worker import SkillWorker
 from x_claw.skills.jobs import SkillJobStore
+from x_claw.persona.store import PersonaStore
+from x_claw.persona.extractor import PersonaExtractor
+from x_claw.persona.worker import PersonaWorker
+from x_claw.persona.jobs import PersonaJobs
+from x_claw.web.persona import router as persona_router
 from x_claw.config.settings import Settings
 from x_claw.logging.setup import setup_logging, setup_request_flow_logging
 from x_claw.models.client import ModelRegistry
@@ -44,7 +49,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     log_handlers = [(owner, handler) for owner in (app_logger, flow_logger) for handler in owner.handlers]
     registry = models or ModelRegistry(settings)
     tools = ToolRegistry()
-    register_file_tools(tools, settings.tool_root)
+    register_file_tools(tools, settings.tool_root, protected_paths=[settings.persona_root])
     search = TavilyTools(settings.search, settings.max_tool_result_bytes) if settings.search.enabled else None
     if search:
         register_search_tools(tools, search)
@@ -54,14 +59,20 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     semantic = SemanticMemory(memories, embedder, min_similarity=settings.embedding.min_similarity,
                               query_timeout_seconds=settings.embedding.query_timeout_seconds) if embedder else None
     prompts = prompts or PromptRenderer()
+    context = ContextBuilder(settings, prompts)
+    profile_budget = int(min(context.input_budget(config) for config in settings.models.values()) * settings.persona_budget_ratio)
+    persona = PersonaStore(settings.persona_root, store, max_prompt_bytes=profile_budget, prompts=prompts)
     agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts)
     skills = FileSkills(settings.tool_root)
     register_clock(tools)
     if settings.skills_enabled:
         skills.register_tools(tools)
-    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings,
+    sessions = SessionService(store, context, agent, registry, settings,
                               memories=memories, semantic=semantic,
-                              skill_retriever=skills if settings.skills_enabled else None)
+                              skill_retriever=skills if settings.skills_enabled else None,
+                              persona=persona if settings.persona_enabled else None)
+    persona_worker = PersonaWorker(persona, PersonaExtractor(registry, settings, prompts), settings) if settings.persona_enabled and settings.persona_learning_enabled else None
+    sessions.persona_worker = persona_worker
     learning_store = LearningStore(store, skills)
     skill_worker = None
     if settings.skills_enabled and settings.skill_learning_enabled:
@@ -73,6 +84,8 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     async def lifespan(app: FastAPI):
         await store.initialize()
         await memories.initialize()
+        if settings.persona_enabled:
+            await persona.initialize()
         await store.cleanup(settings.retention_days)
         async def cleanup_loop():
             while True:
@@ -82,11 +95,19 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
         sessions.memory_worker.start()
         memory_task = asyncio.create_task(sessions.memory_worker.run())
         skill_task = asyncio.create_task(skill_worker.run()) if skill_worker else None
+        persona_task = asyncio.create_task(persona_worker.run()) if persona_worker else None
         semantic_task = asyncio.create_task(semantic.run()) if semantic else None
         logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
         try:
             yield
         finally:
+            if persona_worker:
+                persona_worker.stop()
+                persona_task.cancel()
+                try:
+                    await persona_task
+                except asyncio.CancelledError:
+                    pass
             if skill_worker:
                 skill_worker.stop()
                 skill_task.cancel()
@@ -128,6 +149,8 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     app.state.memories = memories
     app.state.skills = skills
     app.state.skill_jobs = SkillJobStore(learning_store)
+    app.state.persona = persona
+    app.state.persona_jobs = PersonaJobs(persona)
 
     @app.middleware("http")
     async def log_interaction(request: Request, call_next):
@@ -146,6 +169,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
         return response
 
     app.include_router(router)
+    app.include_router(persona_router)
     app.include_router(session_router)
     app.include_router(memory_router)
     app.include_router(skill_router)

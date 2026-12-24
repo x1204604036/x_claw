@@ -44,6 +44,11 @@ async def skills_page():
     return FileResponse(STATIC_DIR / "skills.html")
 
 
+@router.get('/persona')
+async def persona_page():
+    return FileResponse(STATIC_DIR / 'persona.html')
+
+
 @router.get("/api/models")
 async def models(request: Request):
     return {"models": request.app.state.models.available(), "default": request.app.state.settings.default_model}
@@ -59,8 +64,11 @@ async def chat(body: ChatRequest, request: Request):
     try:
         sessions = request.app.state.sessions
         skills = await sessions.skill_retriever.search(body.messages[-1].content) if sessions.skill_retriever else []
-        options = {"context": sessions.context, "model_config": request.app.state.settings.models[model], "skills": skills} if skills else {}
+        persona = await sessions.persona.snapshot() if sessions.persona else None
+        options = {"context": sessions.context, "model_config": request.app.state.settings.models[model], "skills": skills, 'persona': persona} if skills or persona is not None else {}
         result = await request.app.state.agent.run(model, [message.model_dump() for message in body.messages], **options)
+        if persona is not None:
+            result['persona'] = {'revisions': {name: persona[name]['revision'] for name in ('user', 'soul')}, 'warnings': persona['errors']}
         return {"model": model, **result}
     except AgentError as exc:
         raise HTTPException(504, str(exc)) from exc

@@ -23,7 +23,7 @@
 </head>
 <body>
   <main>
-    <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><nav aria-label="页面导航"><select id="model" aria-label="选择模型"></select><a href="/runs">运行记录</a><a href="/memories">长期记忆</a><a href="/skills">技能</a><button id="new-session" type="button">新建会话</button></nav></header>
+    <header><div><h1>x_claw</h1><span id="status">正在加载会话…</span></div><nav aria-label="页面导航"><select id="model" aria-label="选择模型"></select><a href="/persona">用户与助手</a><a href="/runs">运行记录</a><a href="/memories">长期记忆</a><a href="/skills">技能</a><button id="new-session" type="button">新建会话</button></nav></header>
     <section id="messages" aria-live="polite"></section>
     <form id="form"><textarea id="prompt" aria-label="输入消息" placeholder="输入消息，按 Enter 发送" required></textarea><button id="send">发送</button></form>
   </main>
@@ -36,6 +36,24 @@
     const button = document.querySelector('#send');
     const newSession = document.querySelector('#new-session');
     let learningWatch = 0;
+    async function watchPersona(jobId, watch) {
+      for (let attempt = 0; attempt < 20 && watch === learningWatch; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (watch !== learningWatch) return;
+        try {
+          const response = await fetch(`/api/persona/jobs/${jobId}`);
+          if (!response.ok) return;
+          const job = await response.json();
+          if (watch !== learningWatch) return;
+          if (job.status === 'succeeded') {
+            if (job.result?.outcome === 'applied') append('assistant', '用户资料或助手设定已保存，下一个请求生效。可在“用户与助手”页面查看。');
+            else if (job.result?.skipped?.length) append('assistant', '部分资料字段受保护或已被修改，未自动覆盖。可在“用户与助手”页面调整。');
+            return;
+          }
+          if (job.status === 'failed') { append('assistant', '资料更新未完成，可在“用户与助手”页面查看任务状态或手动编辑。'); return; }
+        } catch { return; }
+      }
+    }
     async function watchLearning(jobId, watch) {
       for (let attempt = 0; attempt < 20 && watch === learningWatch; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 1500));
@@ -113,6 +131,8 @@
         const recalled = (data.recalled_skills || []).map(item => `${item.name} v${item.version}`).join('、');
         status.textContent = `完成 · ${data.steps} 步${recalled ? ` · 已加载技能：${recalled}` : ''}`;
         if (data.skill_job_id) watchLearning(data.skill_job_id, watch);
+        if (data.persona_job_id) watchPersona(data.persona_job_id, watch);
+        if (data.persona?.warnings?.length) status.textContent += ' · 资料文件存在问题，已使用有效备份，请查看“用户与助手”';
       } catch (error) { append('assistant', `请求失败：${error.message}`); status.textContent = '请求失败'; }
       finally { button.disabled = false; newSession.disabled = false; prompt.focus(); }
     });

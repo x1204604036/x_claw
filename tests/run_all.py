@@ -29,8 +29,20 @@ from tests.evals.test_phase_one import check_phase_one
 from tests.skills.test_filesystem import check_file_skills
 from tests.skills.test_learning import check_learning
 from tests.skills.test_learning_integration import check_learning_integration
+from tests.persona.test_store import check_persona_store
+from tests.persona.test_learning import check_persona_learning
+from tests.persona.test_runtime import check_persona_runtime
+from tests.persona.test_api import check_persona_api
+from tests.persona.test_guards import check_persona_guards
+from tests.persona.test_recovery import check_persona_recovery
 
 async def main() -> None:
+    await check_persona_store()
+    await check_persona_learning()
+    await check_persona_runtime()
+    await check_persona_api()
+    await check_persona_guards()
+    await check_persona_recovery()
     await check_file_skills()
     await check_learning()
     await check_learning_integration()

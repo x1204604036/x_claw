@@ -29,7 +29,7 @@ class SessionConflict(Exception):
 
 
 class SessionService:
-    def __init__(self, store: SessionStore, context: ContextBuilder, agent: Agent, models: ModelRegistry, settings: Settings, *, memories: LongTermMemoryStore | None = None, semantic: SemanticMemory | None = None, skill_retriever=None):
+    def __init__(self, store: SessionStore, context: ContextBuilder, agent: Agent, models: ModelRegistry, settings: Settings, *, memories: LongTermMemoryStore | None = None, semantic: SemanticMemory | None = None, skill_retriever=None, persona=None):
         self.store = store
         self.context = context
         self.agent = agent
@@ -39,6 +39,7 @@ class SessionService:
         self.semantic = semantic
         self.skill_retriever = skill_retriever
         self.skill_worker = None
+        self.persona, self.persona_worker = persona, None
         self.extractor = MemoryExtractor(models, context, context.prompts, settings.memory_extract_timeout_seconds) if memories else None
         self.memory_worker = MemoryWorker(memories, self.extractor, settings) if memories else None
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -150,6 +151,8 @@ class SessionService:
                 await self.memory_worker.wait(response["memory_job_id"])
         if self.skill_worker and response.get('skill_job_id'):
             self.skill_worker.wake()
+        if self.persona_worker and response.get('persona_job_id'):
+            self.persona_worker.wake()
         return response
 
     async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str, started_at: float) -> tuple[dict[str, Any], str | None]:
@@ -199,10 +202,16 @@ class SessionService:
             self._flow(session_id, request_id, "context_recalled", "context", recall_payload)
             groups = self.context.groups(selected)
             current = [{"role": "user", "content": content}]
+            persona_snapshot = await self.persona.snapshot() if self.persona else None
+            if persona_snapshot is not None:
+                await self.store.trace(session_id, request_id, 0, 'persona_loaded', {
+                    'revisions': {name: persona_snapshot[name]['revision'] for name in ('user', 'soul')},
+                    'warnings': persona_snapshot['errors'],
+                })
             recalled_memories = await self.semantic.search("local", content) if self.semantic else await self.memories.search("local", content) if self.memories else []
             recalled_skills = await self.skill_retriever.search(content) if self.skill_retriever else []
             memory_diagnostics = {}
-            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model], memories=recalled_memories, memory_diagnostics=memory_diagnostics, skills=recalled_skills)
+            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model], memories=recalled_memories, memory_diagnostics=memory_diagnostics, skills=recalled_skills, persona=persona_snapshot)
             await tracer.finish(context_step_id, "succeeded", {"selected_turns": [item["seq"] for item in selected_turns], "fitted_groups": len(fitted), "memory_count": len(recalled_memories), "memory_selection": memory_diagnostics, "memory_scores": [{"id": item["id"], "relevance": item["relevance"], "semantic_similarity": item.get("semantic_similarity"), "priority": item["priority"]} for item in recalled_memories], "message_count": len(fitted_messages)})
             context_step_id = None
             self._flow(session_id, request_id, "context_fitted", "context", {
@@ -218,14 +227,18 @@ class SessionService:
             result = await self.agent.run(
                 model, current, context=self.context, model_config=self.settings.models[model], history_groups=fitted, memories=recalled_memories,
                 skills=recalled_skills,
+                persona=persona_snapshot,
                 trace=lambda step, event, payload: self._record_trace(session_id, request_id, step, event, payload),
                 before_tool=lambda: self.store.mark_side_effect(request_id),
                 tracer=tracer,
             )
             self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
+            if persona_snapshot is not None:
+                result['persona'] = {'revisions': {name: persona_snapshot[name]['revision'] for name in ('user', 'soul')}, 'warnings': persona_snapshot['errors']}
             response = await self.store.complete(session_id, request_id, client_message_id, content, model, result,
                                                  memory_job=self.memories is not None,
-                                                 skill_job=self.skill_worker is not None and self.settings.skill_learning_enabled)
+                                                 skill_job=self.skill_worker is not None and self.settings.skill_learning_enabled,
+                                                 persona_job=self.persona_worker is not None)
             if self.semantic:
                 self.semantic.wake()
             self._flow(session_id, request_id, "request_completed", "response", {"response": response}, started_at)

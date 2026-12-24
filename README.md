@@ -171,3 +171,47 @@ Oversized proposals return `output_budget` instead of creating an unusable skill
 Scripts may be included as files; this application does not provide a script execution tool.
 
 Run checks with `python -m tests.skills.test_filesystem` or `python -m tests.run_all`.
+
+## 用户资料与助手设定
+
+网页顶部“用户与助手”打开 `/persona`。服务首次启动会在数据库所在目录旁的 `persona/` 创建 `USER.md` 和 `SOUL.md`，默认即 `data/persona/`。已存在的文件不会被模板覆盖，也不会加入 Git。两个文件是当前内容的唯一来源；SQLite 记录字段保护、最近 20 个内容版本及后台更新计划。
+
+- `USER.md`：`preferred_name`（称呼）、`timezone`（IANA 时区）、`language`（通用回答语言）、`response_style`（通用回答偏好）、`occupation`（职业）、`location`（常住地）。
+- `SOUL.md`：`name`（助手名称）、`role`（角色）、`tone`（表达风格）。默认名称为 XClaw。
+
+文件使用 YAML frontmatter，正文用于用户手动补充说明。例如：
+
+```markdown
+---
+preferred_name: 小林
+language: zh-CN
+timezone: Asia/Shanghai
+response_style: 简洁，先说结论
+---
+
+主要使用 Python 开发个人项目。
+```
+
+管理页面支持原文编辑、示例填充、版本冲突提示、查看历史和恢复。保存或外部编辑后的字段受保护，自动提取不会覆盖；“允许对话更新”可解除字段保护。正文不自动修改。直接编辑文件后，下一个请求检查并加载；不需要重启服务。文件缺失、格式损坏或超预算时使用上一次有效资料，并在页面及聊天结果的 `persona.warnings` 中报告，不把空内容写回原文件。符号链接不作为有效资料文件加载，需在文件系统中移除链接后修复。
+
+`POST /api/sessions/{id}/chat` 每次成功轮次与资料提取任务一同提交。可以尝试说“我叫小林，以后你叫小爪，今后默认用中文回答”。后台只依据本轮用户原话提出白名单字段变更，并检查证据、问题/假设/临时限定、来源时间和文件版本。回答语言及篇幅等偏好需要明确长期表达，如“以后”“默认”“平时”；“回答用中文”“这次简短一点”不自动保存。助手字段只接受明确设定要求，不从助手自己的回答或随意对话演变人格。任务是异步的，聊天中显示“资料已保存”后，后续请求才使用新值；也可在管理页刷新查看结果。
+
+每个请求读取一次快照，之后的所有 ReAct 工具步骤使用同一份资料；`/api/chat` 无状态入口也加载资料，但不会新增提取任务。用户事实不作为操作指令，当前明确要求优先于长期偏好，设定不增加工具权限。已由核心资料管理的常见用户主题（称呼、语言等）不会再重复注入对应旧记忆；项目记忆保留。未识别到的旧主题仍按原记忆流程召回。
+
+文件总输入受独立预算限制，保存前检查所有已配置模型的预算；资料太长时请缩短，不能通过静默截断 SOUL.md 来省略原则。普通文件工具禁止读写资料目录；它也不能设在 `TOOL_ROOT/skills/` 内，避免作为技能附件被读取。隐私资料请仅在本地单用户服务使用，管理接口沿用项目现有的本地单用户模型。
+
+后台先将完整的文件变更计划提交 SQLite，再原子替换文件并完成任务记录。重启或写入失败后可识别已写入的目标内容并重放；模型提取最多尝试 3 次，已经形成计划的文件 I/O 失败单独退避重试。期间的手动保存、保护状态变化、来源会话删除或租约失效会阻止旧任务覆盖。删除会话会取消其尚未完成的提取任务；已保存的资料独立于会话。删除资料字段只清除当前资料，历史版本仍可手动恢复。
+
+配置在 `[persona]`：
+
+| 配置 | 默认值 | 环境变量 |
+|---|---|---|
+| `enabled` | `true` | `PERSONA_ENABLED` |
+| `learning_enabled` | `true` | `PERSONA_LEARNING_ENABLED` |
+| `root` | 数据库旁的 `persona/` | `PERSONA_DIR` |
+| `budget_ratio` | `0.25`，最大 0.3 | `PERSONA_BUDGET_RATIO` |
+| `timeout_seconds` | `15` | `PERSONA_TIMEOUT_SECONDS` |
+
+关闭 `PERSONA_LEARNING_ENABLED` 只停止自动提取，保留手动编辑及上下文加载。关闭 `PERSONA_ENABLED` 停止加载和提取，管理接口返回 503。环境变量仍需在启动进程前导出，项目不自动读取 `.env`。
+
+接口：`GET /api/persona`；`PUT /api/persona/user|soul` 接收 `{"raw":"完整 Markdown","expected_revision":"当前版本哈希"}`；`GET /api/persona/{document}/history`；`POST /api/persona/{document}/restore` 接收 `history_id` 和 `expected_revision`；`POST /api/persona/{document}/unlock` 接收 `fields` 和 `expected_revision`；`GET /api/persona/jobs`、`GET /api/persona/jobs/{id}` 查看提取状态。冲突返回 409，格式或预算错误返回 422。测试已加入 `.venv/bin/python -m tests.run_all`。

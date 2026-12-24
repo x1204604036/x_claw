@@ -12,6 +12,7 @@ from x_claw.observability.tracing import safe_data, safe_text
 from x_claw.memory.jobs import JOB_SCHEMA
 from x_claw.skills.evidence import execution_previews
 from x_claw.skills.learning_store import SCHEMA as LEARNING_SCHEMA
+from x_claw.persona.schema import SCHEMA as PERSONA_SCHEMA
 
 
 class SessionStore:
@@ -90,6 +91,7 @@ class SessionStore:
             """)
             db.execute(JOB_SCHEMA)
             db.executescript(LEARNING_SCHEMA)
+            db.executescript(PERSONA_SCHEMA)
         await self._call(init)
         self.path.chmod(0o600)
 
@@ -127,7 +129,7 @@ class SessionStore:
     async def mark_side_effect(self, request_id: str) -> None:
         await self._call(lambda db: db.execute("UPDATE chat_requests SET side_effect_started=1 WHERE id=?", (request_id,)))
 
-    async def complete(self, session_id: str, request_id: str, client_message_id: str, user_text: str, model: str, result: dict[str, Any], *, memory_job: bool = False, skill_job: bool = False) -> dict[str, Any]:
+    async def complete(self, session_id: str, request_id: str, client_message_id: str, user_text: str, model: str, result: dict[str, Any], *, memory_job: bool = False, skill_job: bool = False, persona_job: bool = False) -> dict[str, Any]:
         now = time.time()
         turn_id = str(uuid.uuid4())
         def commit(db):
@@ -137,6 +139,11 @@ class SessionStore:
             db.execute("INSERT INTO turns VALUES (?,?,?,?,?,?,?,?)", (turn_id, session_id, row["next_seq"], client_message_id, user_text, result["content"], model, now))
             db.execute("UPDATE sessions SET next_seq=next_seq+1,last_active_at=? WHERE id=?", (now, session_id))
             response = {"session_id": session_id, "turn_id": turn_id, "run_id": request_id, "model": model, **result}
+            if persona_job:
+                source_at = db.execute('SELECT created_at FROM chat_requests WHERE id=?', (request_id,)).fetchone()[0]
+                db.execute('INSERT INTO persona_jobs(id,session_id,model,user_text,source_at,available_at,created_at) VALUES (?,?,?,?,?,?,?)',
+                           (request_id, session_id, model, user_text, source_at, now, now))
+                response['persona_job_id'] = request_id
             if memory_job:
                 source_at = db.execute("SELECT created_at FROM chat_requests WHERE id=?", (request_id,)).fetchone()[0]
                 db.execute("INSERT INTO memory_jobs (id,session_id,turn_id,model,user_text,source_at,available_at,created_at) VALUES (?,?,?,?,?,?,?,?)",

@@ -49,6 +49,13 @@ max_tool_result_bytes = 16000
 [memory]
 extract_timeout_seconds = 15
 
+[persona]
+enabled = true
+learning_enabled = true
+budget_ratio = 0.25
+timeout_seconds = 15
+# root defaults to the persona/ directory beside SESSION_DATABASE
+
 [skills]
 enabled = true
 budget_ratio = 0.25

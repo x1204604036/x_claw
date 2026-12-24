@@ -29,6 +29,7 @@ class Agent:
                   model_config: ModelConfig | None = None, history_groups: list[list[dict[str, Any]]] | None = None,
                   memories: list[dict[str, Any]] | None = None,
                   skills: list[dict[str, Any]] | None = None,
+                  persona: dict[str, Any] | None = None,
                   trace: Callable[[int, str, Any], Awaitable[None]] | None = None,
                   before_tool: Callable[[], Awaitable[None]] | None = None,
                   tracer: RunTracer | None = None) -> dict[str, Any]:
@@ -42,7 +43,7 @@ class Agent:
                     if context and model_config:
                         memory_diagnostics = {}
                         skill_diagnostics = {}
-                        model_messages, groups = context.fit(groups, conversation, self.tools.schemas, model_config, memories=memories, memory_diagnostics=memory_diagnostics, skills=skills, skill_diagnostics=skill_diagnostics)
+                        model_messages, groups = context.fit(groups, conversation, self.tools.schemas, model_config, memories=memories, memory_diagnostics=memory_diagnostics, skills=skills, skill_diagnostics=skill_diagnostics, persona=persona)
                         if trace:
                             await trace(step, "memory_selection", memory_diagnostics)
                             await trace(step, "skill_selection", skill_diagnostics)

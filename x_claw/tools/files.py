@@ -10,8 +10,9 @@ class FileOperations:
     MAX_READ_BYTES = 100_000
     MAX_WRITE_BYTES = 100_000
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, protected_paths=()):
         self.root = root.resolve()
+        self.protected_paths = tuple(Path(path).resolve() for path in protected_paths)
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _path(self, value: str) -> Path:
@@ -20,6 +21,8 @@ class FileOperations:
         candidate = (self.root / value).resolve()
         if not candidate.is_relative_to(self.root):
             raise ValueError("path is outside TOOL_ROOT")
+        if any(candidate.is_relative_to(path) for path in self.protected_paths):
+            raise ValueError('path is protected; use the profile management interface')
         return candidate
 
     async def list_files(self, path: str) -> dict[str, Any]:
@@ -48,8 +51,8 @@ class FileOperations:
         return {"path": str(target.relative_to(self.root)), "bytes": len(content.encode("utf-8"))}
 
 
-def register_file_tools(registry: ToolRegistry, root: Path) -> None:
-    files = FileOperations(root)
+def register_file_tools(registry: ToolRegistry, root: Path, *, protected_paths=()) -> None:
+    files = FileOperations(root, protected_paths=protected_paths)
     definitions = [
         ToolDefinition("list_files", "列出相对目录下的文件", {
             "type": "object", "properties": {"path": {"type": "string", "description": "相对目录；使用 . 表示根目录"}},
@@ -70,6 +73,6 @@ def register_file_tools(registry: ToolRegistry, root: Path) -> None:
 class FileTools(ToolRegistry):
     """Compatibility constructor for callers that only need file tools."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, protected_paths=()):
         super().__init__()
-        register_file_tools(self, root)
+        register_file_tools(self, root, protected_paths=protected_paths)

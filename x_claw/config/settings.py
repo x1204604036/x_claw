@@ -66,6 +66,15 @@ class Settings:
     skill_timeout_seconds: float = 30
     skill_experience_retention_days: int = 30
     search: SearchConfig = field(default_factory=SearchConfig)
+    persona_dir: Path | None = None
+    persona_enabled: bool = True
+    persona_learning_enabled: bool = True
+    persona_budget_ratio: float = 0.25
+    persona_timeout_seconds: float = 15
+
+    @property
+    def persona_root(self) -> Path:
+        return (self.persona_dir or self.database.parent / 'persona').resolve()
 
     @property
     def embedding(self) -> EmbeddingConfig | None:
@@ -106,15 +115,21 @@ class Settings:
         selected_embedding = env.get("DEFAULT_EMBEDDING", app.get("default_embedding", "default" if legacy_embedding else "none"))
         skill_config = data.get("skills", {})
         search_config = data.get("search", {})
+        persona_config = data.get('persona', {})
         search_enabled = str(env.get("SEARCH_ENABLED", search_config.get("enabled", False))).lower()
         if search_enabled not in {"true", "false", "1", "0"}:
             raise ValueError("SEARCH_ENABLED must be true or false")
-        def enabled(key, config_key, default=True):
-            value = str(env.get(key, skill_config.get(config_key, default))).lower()
+        def enabled(key, config_key, default=True, section=None):
+            value = str(env.get(key, (skill_config if section is None else section).get(config_key, default))).lower()
             if value not in {"true", "false", "1", "0"}:
                 raise ValueError(f"{key} must be true or false")
             return value in {"true", "1"}
         settings = cls(
+            persona_dir=Path(env.get('PERSONA_DIR', persona_config.get('root'))).expanduser() if env.get('PERSONA_DIR', persona_config.get('root')) else None,
+            persona_enabled=enabled('PERSONA_ENABLED', 'enabled', section=persona_config),
+            persona_learning_enabled=enabled('PERSONA_LEARNING_ENABLED', 'learning_enabled', section=persona_config),
+            persona_budget_ratio=float(env.get('PERSONA_BUDGET_RATIO', persona_config.get('budget_ratio', 0.25))),
+            persona_timeout_seconds=float(env.get('PERSONA_TIMEOUT_SECONDS', persona_config.get('timeout_seconds', 15))),
             search=SearchConfig(
                 enabled=search_enabled in {"true", "1"},
                 api_key=env.get(search_config.get("api_key_env", "TAVILY_API_KEY"), ""),
@@ -153,6 +168,10 @@ class Settings:
         return settings
 
     def validate(self) -> None:
+        if not math.isfinite(self.persona_budget_ratio) or not 0 < self.persona_budget_ratio <= 0.3 or not math.isfinite(self.persona_timeout_seconds) or self.persona_timeout_seconds <= 0:
+            raise ValueError('Invalid persona budget or timeout')
+        if self.persona_enabled and (self.tool_root.resolve().is_relative_to(self.persona_root) or self.persona_root.is_relative_to((self.tool_root / 'skills').resolve())):
+            raise ValueError('Persona directory must not contain TOOL_ROOT or be inside its skills directory')
         if self.search.enabled and not self.search.api_key.strip():
             raise ValueError("Search is enabled but Tavily API key missing")
         if (not math.isfinite(self.search.timeout_seconds) or self.search.timeout_seconds <= 0

@@ -6,6 +6,7 @@ from typing import Any
 
 from x_claw.config.settings import Settings, ModelConfig
 from x_claw.prompts.renderer import DEFAULT_RENDERER, PromptRenderer
+from x_claw.persona.schema import prompt_text, covered_by_profile
 
 
 class ContextTooLong(Exception):
@@ -62,10 +63,15 @@ class ContextBuilder:
     def input_budget(self, model: ModelConfig) -> int:
         return int(model.context_window_tokens * 0.8) - model.max_output_tokens
 
-    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None, skills: list[dict[str, Any]] | None = None, skill_diagnostics: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None, skills: list[dict[str, Any]] | None = None, skill_diagnostics: dict[str, Any] | None = None, persona: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
         kept = groups[:]
         system = {"role": "system", "content": self.prompts.render("system", search_enabled=any(t.get("function", {}).get("name") == "web_search" for t in tools))}
         base_system = system["content"]
+        if persona is not None:
+            profile = prompt_text(persona, self.prompts)
+            if len(profile.encode('utf-8')) + 64 > int(self.input_budget(model) * self.settings.persona_budget_ratio):
+                raise ContextTooLong('Persona exceeds its model input budget')
+            base_system += '\n\n' + profile
         skill_items, skill_excluded = [], []
         skill_budget = max(0, int(self.input_budget(model) * self.settings.skill_budget_ratio))
         def skill_message(items):
@@ -80,6 +86,9 @@ class ContextBuilder:
         excluded = []
         memory_budget = max(0, int(self.input_budget(model) * 0.15))
         for memory in memories or []:
+            if persona is not None and covered_by_profile(memory, persona):
+                excluded.append({'id': memory.get('id'), 'reason': 'covered_by_profile'})
+                continue
             line = str(memory["content"])
             candidate = {"role": "user", "content": self.prompts.render("memory_profile", memories_json=json.dumps([*memory_lines, line], ensure_ascii=False))}
             if self.estimate([candidate], []) <= memory_budget:
