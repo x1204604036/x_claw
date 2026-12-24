@@ -69,9 +69,7 @@ class ContextBuilder:
         skill_items, skill_excluded = [], []
         skill_budget = max(0, int(self.input_budget(model) * self.settings.skill_budget_ratio))
         def skill_message(items):
-            return self.prompts.render("skill_context", skills_json=json.dumps([
-                {"id": item["id"], "version": item["version"], **item["definition"]} for item in items
-            ], ensure_ascii=False)) if items else ""
+            return self.prompts.render("skill_context", skills=items) if items else ""
         for skill in skills or []:
             if self.estimate([{"role": "system", "content": skill_message([*skill_items, skill])}], []) <= skill_budget:
                 skill_items.append(skill)

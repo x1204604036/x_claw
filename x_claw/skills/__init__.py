@@ -1,1 +1,1 @@
-"""Persistent procedural skills learned from tool execution experience."""
+"""Agent Skills loaded from workspace/skills/*/SKILL.md."""
