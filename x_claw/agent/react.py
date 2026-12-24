@@ -28,20 +28,27 @@ class Agent:
     async def run(self, model: str, messages: list[dict[str, Any]], *, context: ContextBuilder | None = None,
                   model_config: ModelConfig | None = None, history_groups: list[list[dict[str, Any]]] | None = None,
                   memories: list[dict[str, Any]] | None = None,
+                  skills: list[dict[str, Any]] | None = None,
                   trace: Callable[[int, str, Any], Awaitable[None]] | None = None,
                   before_tool: Callable[[], Awaitable[None]] | None = None,
                   tracer: RunTracer | None = None) -> dict[str, Any]:
         conversation = messages[:]
         groups = history_groups or []
-        tool_events: list[dict[str, str]] = []
+        tool_events: list[dict[str, Any]] = []
+        recalled_skills = {}
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 for step in range(1, self.max_steps + 1):
                     if context and model_config:
                         memory_diagnostics = {}
-                        model_messages, groups = context.fit(groups, conversation, self.tools.schemas, model_config, memories=memories, memory_diagnostics=memory_diagnostics)
+                        skill_diagnostics = {}
+                        model_messages, groups = context.fit(groups, conversation, self.tools.schemas, model_config, memories=memories, memory_diagnostics=memory_diagnostics, skills=skills, skill_diagnostics=skill_diagnostics)
+                        for skill in skills or []:
+                            if skill["id"] in skill_diagnostics["injected_ids"]:
+                                recalled_skills[skill["id"]] = {"id": skill["id"], "name": skill["name"], "version": skill["version"]}
                         if trace:
                             await trace(step, "memory_selection", memory_diagnostics)
+                            await trace(step, "skill_selection", skill_diagnostics)
                     else:
                         model_messages = [{"role": "system", "content": self.prompts.render("system")}, *conversation]
                     if trace:
@@ -64,7 +71,8 @@ class Agent:
                         await trace(step, "model_response", {"message": answer, "elapsed_ms": round((time.monotonic() - model_started) * 1000, 1)})
                     calls = answer.get("tool_calls") or []
                     if not calls:
-                        return {"content": answer.get("content") or "", "steps": step, "tool_calls": tool_events}
+                        return {"content": answer.get("content") or "", "steps": step, "tool_calls": tool_events,
+                                "recalled_skills": list(recalled_skills.values())}
                     conversation.append({"role": "assistant", "content": answer.get("content"), "tool_calls": calls})
                     for call in calls:
                         function = call.get("function") or {}
@@ -90,7 +98,8 @@ class Agent:
                         if trace:
                             await trace(step, "tool_result", {"name": name, "arguments": safe_arguments(arguments), "result": result, "elapsed_ms": round((time.monotonic() - tool_started) * 1000, 1)})
                         conversation.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": context.clip_tool_result(result) if context else result})
-                        tool_events.append({"name": name, "result": result})
+                        tool_events.append({"name": name, "arguments": safe_arguments(arguments), "result": result,
+                                            "status": "failed" if tool_failed else "succeeded"})
                 raise AgentError(f"Maximum model steps reached ({self.max_steps})")
         except TimeoutError as exc:
             raise AgentError(f"Agent timed out after {self.timeout_seconds:g} seconds") from exc

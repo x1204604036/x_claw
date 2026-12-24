@@ -62,9 +62,21 @@ class ContextBuilder:
     def input_budget(self, model: ModelConfig) -> int:
         return int(model.context_window_tokens * 0.8) - model.max_output_tokens
 
-    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None, skills: list[dict[str, Any]] | None = None, skill_diagnostics: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
         kept = groups[:]
         system = {"role": "system", "content": self.prompts.render("system")}
+        base_system = system["content"]
+        skill_items, skill_excluded = [], []
+        skill_budget = max(0, int(self.input_budget(model) * self.settings.skill_budget_ratio))
+        def skill_message(items):
+            return self.prompts.render("skill_context", skills_json=json.dumps([
+                {"id": item["id"], "version": item["version"], **item["definition"]} for item in items
+            ], ensure_ascii=False)) if items else ""
+        for skill in skills or []:
+            if self.estimate([{"role": "system", "content": skill_message([*skill_items, skill])}], []) <= skill_budget:
+                skill_items.append(skill)
+            else:
+                skill_excluded.append({"id": skill["id"], "reason": "skill_budget"})
         memory_lines = []
         memory_items = []
         excluded = []
@@ -79,9 +91,13 @@ class ContextBuilder:
                 excluded.append({"id": memory.get("id"), "reason": "memory_budget"})
         query_terms = terms(str(current[0].get("content", ""))) if current else set()
         while True:
+            system["content"] = base_system + ("\n\n" + skill_message(skill_items) if skill_items else "")
             memory_message = [{"role": "user", "content": self.prompts.render("memory_profile", memories_json=json.dumps(memory_lines, ensure_ascii=False))}] if memory_lines else []
             messages = [system, *memory_message, *(message for group in kept for message in group), *current]
             if self.estimate(messages, tools) <= self.input_budget(model):
+                if skill_diagnostics is not None:
+                    skill_diagnostics.update({"recalled_ids": [item["id"] for item in skills or []],
+                                              "injected_ids": [item["id"] for item in skill_items], "excluded": skill_excluded})
                 if memory_diagnostics is not None:
                     memory_diagnostics.update({"recalled_ids": [item.get("id") for item in memories or []],
                                                "injected_ids": [item.get("id") for item in memory_items],
@@ -98,6 +114,9 @@ class ContextBuilder:
                 excluded.append({"id": removed.get("id"), "reason": "context_budget"})
             elif remove_index is not None:
                 kept.pop(remove_index)
+            elif skill_items:
+                removed = skill_items.pop()
+                skill_excluded.append({"id": removed["id"], "reason": "context_budget"})
             else:
                 raise ContextTooLong("Current request and tool messages exceed the model context budget")
 

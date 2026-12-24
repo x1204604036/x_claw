@@ -39,6 +39,11 @@ async def memories_page():
     return FileResponse(STATIC_DIR / "memories.html")
 
 
+@router.get("/skills")
+async def skills_page():
+    return FileResponse(STATIC_DIR / "skills.html")
+
+
 @router.get("/api/models")
 async def models(request: Request):
     return {"models": request.app.state.models.available(), "default": request.app.state.settings.default_model}
@@ -52,7 +57,10 @@ async def chat(body: ChatRequest, request: Request):
     if model not in {item["name"] for item in request.app.state.models.available()}:
         raise HTTPException(400, f"Model unavailable: {model}")
     try:
-        result = await request.app.state.agent.run(model, [message.model_dump() for message in body.messages])
+        sessions = request.app.state.sessions
+        skills = await sessions.skill_retriever.search(body.messages[-1].content, limit=request.app.state.settings.skill_max_recalled) if sessions.skill_retriever else []
+        options = {"context": sessions.context, "model_config": request.app.state.settings.models[model], "skills": skills} if skills else {}
+        result = await request.app.state.agent.run(model, [message.model_dump() for message in body.messages], **options)
         return {"model": model, **result}
     except AgentError as exc:
         raise HTTPException(504, str(exc)) from exc

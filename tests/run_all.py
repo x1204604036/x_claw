@@ -24,6 +24,15 @@ from tests.prompts.test_prompts import check_prompts
 from tests.observability.test_tracing import check_tracing
 from tests.evals.test_evals import check_evals
 from tests.evals.test_phase_one import check_phase_one
+from tests.skills.test_skills import check_skills
+from tests.skills.test_integration import check_skill_integration
+from tests.skills.test_learning import check_skill_learning
+from tests.skills.test_end_to_end import check_skill_end_to_end
+from tests.skills.test_guards import check_skill_guards
+from tests.skills.test_selection import check_skill_selection
+from tests.skills.test_review_regressions import check_skill_review_regressions
+from tests.skills.test_switches import check_skill_switches
+from tests.web.test_skills import check_skills_api
 
 async def main() -> None:
     await check_registry()
@@ -39,6 +48,15 @@ async def main() -> None:
     await check_service()
     await check_long_term_integration()
     await check_context()
+    await check_skills()
+    await check_skill_integration()
+    await check_skill_learning()
+    await check_skill_end_to_end()
+    await check_skill_guards()
+    await check_skill_selection()
+    await check_skill_review_regressions()
+    await check_skill_switches()
+    await check_skills_api()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         await check_tools(root / "tools")

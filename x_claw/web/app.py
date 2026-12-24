@@ -10,6 +10,12 @@ from x_claw.agent.react import Agent
 from x_claw.web.routes import router
 from x_claw.web.sessions import router as session_router
 from x_claw.web.memories import router as memory_router
+from x_claw.web.skills import router as skill_router
+from x_claw.skills.store import SkillStore
+from x_claw.skills.retriever import SkillRetriever
+from x_claw.skills.learner import SkillLearner
+from x_claw.skills.worker import SkillWorker
+from x_claw.skills.jobs import SkillJobStore
 from x_claw.config.settings import Settings
 from x_claw.logging.setup import setup_logging, setup_request_flow_logging
 from x_claw.models.client import ModelRegistry
@@ -45,7 +51,13 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                               query_timeout_seconds=settings.embedding.query_timeout_seconds) if embedder else None
     prompts = prompts or PromptRenderer()
     agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts)
-    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings, memories=memories, semantic=semantic)
+    skills = SkillStore(store)
+    skill_retriever = SkillRetriever(skills, tools, embedder,
+                                    query_timeout_seconds=settings.embedding.query_timeout_seconds if settings.embedding else 3) if settings.skills_enabled else None
+    skill_worker = SkillWorker(skills, SkillLearner(skills, tools, registry, settings, prompts), settings, skill_retriever) if settings.skills_enabled else None
+    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings, memories=memories, semantic=semantic,
+                              skills=skills if settings.skills_enabled else None, skill_retriever=skill_retriever)
+    sessions.skill_worker = skill_worker
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -60,10 +72,18 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
         sessions.memory_worker.start()
         memory_task = asyncio.create_task(sessions.memory_worker.run())
         semantic_task = asyncio.create_task(semantic.run()) if semantic else None
+        skill_task = asyncio.create_task(skill_worker.run()) if skill_worker else None
         logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
         try:
             yield
         finally:
+            if skill_worker:
+                skill_worker.stop()
+                skill_task.cancel()
+                try:
+                    await skill_task
+                except asyncio.CancelledError:
+                    pass
             sessions.memory_worker.stop()
             if semantic:
                 semantic.stop()
@@ -94,6 +114,9 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     app.state.agent = agent
     app.state.sessions = sessions
     app.state.memories = memories
+    app.state.skills = skills
+    app.state.skill_worker = skill_worker
+    app.state.skill_jobs = SkillJobStore(skills)
 
     @app.middleware("http")
     async def log_interaction(request: Request, call_next):
@@ -114,4 +137,5 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     app.include_router(router)
     app.include_router(session_router)
     app.include_router(memory_router)
+    app.include_router(skill_router)
     return app

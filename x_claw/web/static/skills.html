@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>技能 · x_claw</title>
+  <style>
+    :root {font-family:system-ui,sans-serif;color:#172033;background:#f5f7fb;color-scheme:light}
+    body{margin:0}main{max-width:1440px;margin:auto;padding:24px}header,nav,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:1.3rem}a{color:#2563eb}button{cursor:pointer;border:0;border-radius:8px;background:#2563eb;color:white;padding:9px 12px;font:inherit}button.secondary{background:#e7edf7;color:#172033}button.danger{background:#b42335}button:disabled{opacity:.5;cursor:wait}
+    .layout{display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:24px;margin-top:20px}.panel,.card{background:white;border:1px solid #dce2eb;border-radius:12px;padding:20px;margin-bottom:16px}.panel{align-self:start}label{display:block;font-size:.9rem;margin:12px 0 5px}input,textarea,select{box-sizing:border-box;width:100%;font:inherit;padding:8px;border:1px solid #cbd5e1;border-radius:7px}textarea{resize:vertical;min-height:72px}.hint,.meta{color:#64748b;font-size:.9rem;line-height:1.6}.badge{font-size:.85rem;padding:4px 8px;border-radius:6px;background:#edf2fa}.card h3{margin:0}.card-head{display:flex;justify-content:space-between;gap:12px}.card pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem;background:#f5f7fb;padding:12px;border-radius:8px}details{margin:12px 0}.actions{margin-top:14px}#message{white-space:pre-wrap}#jobs{padding-left:20px}#jobs li{margin:10px 0}.toolbar{display:flex;align-items:center;gap:12px}.toolbar label{display:flex;gap:6px;margin:0}.toolbar input{width:auto}@media(max-width:850px){.layout{grid-template-columns:1fr}main{padding:16px}}
+  </style>
+</head>
+<body><main>
+  <header><h1>技能</h1><nav><a href="/">返回聊天</a><a href="/memories">长期记忆</a><a href="/runs">运行记录</a></nav></header>
+  <p class="hint" id="config">正在加载技能设置…</p>
+  <p id="message" role="status" aria-live="polite"></p>
+  <div class="layout">
+    <form class="panel" id="editor">
+      <h2 id="editor-title">创建技能</h2>
+      <p class="hint">手动维护的技能受保护。技能指导已有工具的使用；不会增加工具权限。</p>
+      <label for="name">名称（英文、数字、下划线）</label><input id="name" required pattern="[A-Za-z0-9_-]{1,64}" maxlength="64" placeholder="list_directory">
+      <label for="description">用途</label><input id="description" required maxlength="500" placeholder="查看目录里的文件列表">
+      <label for="triggers">适用问题（每行一条）</label><textarea id="triggers" required placeholder="列出文件&#10;查看目录"></textarea>
+      <label for="required-tools">依赖工具（逗号分隔）</label><input id="required-tools" required list="tool-names" placeholder="list_files"><datalist id="tool-names"></datalist>
+      <label for="instructions">处理步骤（每行一步）</label><textarea id="instructions" required placeholder="确定本轮请求的相对目录，缺少时询问用户。&#10;调用 list_files，按实际结果回答。"></textarea>
+      <label for="success-criteria">成功条件（每行一条）</label><textarea id="success-criteria" required placeholder="工具成功返回指定目录的文件列表"></textarea>
+      <label for="fallback">失败处理</label><textarea id="fallback" required maxlength="1000" placeholder="说明错误并询问正确目录，不编造结果。"></textarea>
+      <details><summary>参数结构（JSON Schema）</summary><label for="inputs">描述技能所需参数</label><textarea id="inputs" spellcheck="false">{"type":"object","properties":{}}</textarea></details>
+      <label for="state">保存状态</label><select id="state"><option value="candidate">候选</option><option value="active">启用</option><option value="disabled">停用</option></select>
+      <div class="actions"><button type="submit">保存</button><button type="button" class="secondary" id="reset">新建 / 取消编辑</button></div>
+    </form>
+    <section>
+      <div class="toolbar"><button id="refresh">刷新</button><label><input type="checkbox" id="show-deleted">显示删除标记</label></div>
+      <p id="count" class="meta"></p><div id="skills"></div>
+      <section class="panel"><h2>最近学习任务</h2><p class="hint">工具调用成功是执行证据，不代表用户已认可结果。学习在后台完成，可刷新查看。</p><ul id="jobs"></ul></section>
+      <details class="panel"><summary>可用工具</summary><pre id="catalog"></pre></details>
+    </section>
+  </div>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const labels = {candidate:'候选',active:'已启用',disabled:'已停用',pending:'等待学习',running:'正在学习',succeeded:'已处理',failed:'学习失败'};
+  const outcomes = {activated:'验证通过并启用',unchanged:'已有技能无需更新',candidate:'保留候选，尚未启用',protected_or_stale:'受保护或版本已变化',insufficient_evidence:'继续积累执行经验',no_valid_tool_evidence:'缺少有效执行证据',no_reusable_pattern:'未发现可复用模式',invalid_evidence:'来源证据不匹配',unsupported_tool_dependency:'依赖缺少执行依据',update_rejected:'保留已启用的旧版本',source_deleted:'来源已删除',input_budget:'学习材料超过模型输入预算'};
+  let editing = null;
+  async function api(path, options={}) {
+    const response = await fetch('/api/skills' + path, {...options, headers:{'Content-Type':'application/json',...(options.headers || {})}});
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail));
+    return data;
+  }
+  function run(action) { return async event => {const button=event.currentTarget;button.disabled=true;try{await action();}catch(error){$('message').textContent=error.message;}finally{button.disabled=false;}}; }
+  function button(label, action, className='secondary') {const node=document.createElement('button');node.type='button';node.textContent=label;node.className=className;node.addEventListener('click',run(action));return node;}
+  function text(tag, value, className='') {const node=document.createElement(tag);node.textContent=value;node.className=className;return node;}
+  function reset() {editing=null;$('editor').reset();$('name').disabled=false;$('editor-title').textContent='创建技能';}
+  function edit(item) {
+    editing=item;$('editor-title').textContent=`编辑 ${item.name} · v${item.version}`;$('name').disabled=true;
+    const d=item.definition;
+    for(const key of ['name','description','fallback']) $(key).value=d[key];
+    for(const [id,key] of [['triggers','triggers'],['instructions','instructions'],['success-criteria','success_criteria']]) $(id).value=d[key].join('\n');
+    $('required-tools').value=d.required_tools.join(', ');$('inputs').value=JSON.stringify(d.inputs,null,2);$('state').value=item.status;
+    $('editor').scrollIntoView({behavior:'smooth',block:'start'});
+  }
+  async function load() {
+    const [items,jobs,config] = await Promise.all([api('?include_deleted='+$('show-deleted').checked),api('/jobs'),api('/catalog')]);
+    $('config').textContent=`技能召回：${config.enabled?'已开启':'已关闭'} · 自动学习：${config.learning_enabled?'已开启':'已关闭'} · 至少 ${config.min_experiences} 次独立有效执行后提炼；只读技能验证通过可自动启用。`;
+    $('catalog').textContent=Object.entries(config.tools).map(([name,t])=>`${name} · ${t.read_only?'只读':'可产生修改'}\n${t.description}\n${JSON.stringify(t.parameters,null,2)}`).join('\n\n');
+    $('tool-names').replaceChildren(...Object.keys(config.tools).map(name=>{const n=document.createElement('option');n.value=name;return n;}));
+    $('count').textContent=`${items.length} 项技能`;$('skills').replaceChildren();
+    for(const item of items) {
+      const card=text('article','','card');const head=text('div','','card-head');head.append(text('h3',item.name),text('span',item.deleted?'已删除':labels[item.status],'badge'));card.append(head);
+      card.append(text('p',`v${item.version} · ${item.manual?'手动维护，受保护':'自动学习'} · ${new Date(item.updated_at*1000).toLocaleString()}`,'meta'));
+      if(item.deleted){card.append(text('p','已清空内容和历史版本，保留标记以阻止自动重建。','hint'));$('skills').append(card);continue;}
+      card.append(text('p',item.definition.description));
+      const details=document.createElement('details');details.append(text('summary','查看步骤、验证及来源'));
+      const steps=document.createElement('ol');for(const line of item.definition.instructions)steps.append(text('li',line));details.append(steps);
+      details.append(text('p','依赖：'+item.definition.required_tools.join(', ')),text('p','失败处理：'+item.definition.fallback));
+      details.append(text('pre',JSON.stringify({validation:item.validation,source_ids:item.source_ids,definition:item.definition},null,2)));card.append(details);
+      const actions=text('div','','actions');actions.append(button('编辑',async()=>edit(item)));
+      actions.append(button(item.status==='active'?'停用':'启用',async()=>{await api('/'+item.id,{method:'PATCH',body:JSON.stringify({expected_version:item.version,status:item.status==='active'?'disabled':'active'})});await load();}));
+      actions.append(button('历史版本',async()=>{
+        const versions=await api('/'+item.id+'/versions');const box=text('div');
+        for(const version of versions){const row=text('details');row.append(text('summary',`v${version.version} · ${new Date(version.created_at*1000).toLocaleString()}`),text('pre',JSON.stringify(version.definition,null,2)));
+          row.append(button('恢复为候选',async()=>{await api('/'+item.id+'/restore',{method:'POST',body:JSON.stringify({version:version.version,expected_version:item.version})});reset();await load();$('message').textContent='已恢复为新候选版本，可检查后启用。';}));box.append(row);}
+        actions.after(box);
+      }));
+      actions.append(button('删除',async()=>{await api('/'+item.id,{method:'DELETE'});if(editing?.id===item.id)reset();await load();},'danger'));
+      card.append(actions);$('skills').append(card);
+    }
+    $('jobs').replaceChildren();
+    for(const job of jobs){const entry=text('li',`${new Date(job.created_at*1000).toLocaleString()} · ${labels[job.status]} · ${outcomes[job.result?.outcome] || job.error || ''}`);const detail=document.createElement('details');detail.append(text('summary','详情'),text('pre',JSON.stringify(job,null,2)));entry.append(detail);$('jobs').append(entry);}
+    if(!jobs.length)$('jobs').append(text('li','暂无学习任务。完成工具任务后，后台会积累经验。'));
+  }
+  $('editor').addEventListener('submit',async event=>{
+    event.preventDefault();const save=event.submitter;save.disabled=true;
+    try {
+      const lines=id=>$(id).value.split('\n').map(x=>x.trim()).filter(Boolean);
+      const definition={name:$('name').value.trim(),description:$('description').value.trim(),triggers:lines('triggers'),inputs:JSON.parse($('inputs').value),required_tools:$('required-tools').value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),instructions:lines('instructions'),success_criteria:lines('success-criteria'),fallback:$('fallback').value.trim()};
+      await api(editing?'/'+editing.id:'',{method:editing?'PATCH':'POST',body:JSON.stringify({definition,status:$('state').value,...(editing?{expected_version:editing.version}:{})})});
+      reset();await load();$('message').textContent='已保存。';
+    }catch(error){$('message').textContent=error.message;}finally{save.disabled=false;}
+  });
+  $('reset').addEventListener('click',reset);$('refresh').addEventListener('click',run(load));$('show-deleted').addEventListener('change',()=>load().catch(e=>{$('message').textContent=e.message;}));
+  load().catch(error=>{$('message').textContent=error.message;});
+</script>
+</body></html>

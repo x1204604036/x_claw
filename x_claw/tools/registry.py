@@ -18,6 +18,7 @@ class ToolDefinition:
     description: str
     parameters: dict[str, Any]
     handler: ToolHandler
+    read_only: bool = False
 
 
 class ToolRegistry:
@@ -38,8 +39,13 @@ class ToolRegistry:
             raise ValueError("tool parameters must be an object schema")
         parameters.setdefault("additionalProperties", False)
         Draft202012Validator.check_schema(parameters)
-        self._tools[tool.name] = ToolDefinition(tool.name, tool.description, parameters, tool.handler)
+        self._tools[tool.name] = ToolDefinition(tool.name, tool.description, parameters, tool.handler, tool.read_only)
         self._validators[tool.name] = Draft202012Validator(parameters)
+
+    @property
+    def catalog(self) -> dict[str, dict[str, Any]]:
+        return {name: {"parameters": deepcopy(tool.parameters), "description": tool.description,
+                       "read_only": tool.read_only} for name, tool in self._tools.items()}
 
     @property
     def schemas(self) -> list[dict[str, Any]]:

@@ -101,3 +101,33 @@ cp tests/config/test.toml.example tests/config/test.toml  # 可选，按本机�
 ```
 
 各模块测试也可分别以 `python -m tests.config.test_config`、`python -m tests.prompts.test_prompts`、`python -m tests.models.test_models`、`python -m tests.memory.test_memory`、`python -m tests.memory.test_service`、`python -m tests.context.test_context`、`python -m tests.tools.test_tools`、`python -m tests.agent.test_agent`、`python -m tests.web.test_api`、`python -m tests.web.test_sessions` 运行。模型响应使用模拟数据，因此不需要真实模型服务。实际模型连通性可在网页中测试。
+
+## 技能与自动学习
+
+技能保存“某类任务如何处理”，与保存用户事实/偏好的长期记忆独立。网页顶部的“技能”进入 `/skills`，可以创建、编辑、启停、查看来源与验证报告、浏览版本和恢复旧版本。手动维护的技能受保护；恢复旧版本会生成新的候选版本，需要检查后启用。删除会清空定义、历史版本及向量，保留名称和触发词标记以阻止自动重建；手动创建同名技能可恢复。
+
+会话聊天先检索启用且依赖工具可用的技能，再将少量相关技能放入每轮模型上下文。采用词项匹配；配置 embedding 时后台另建技能向量索引，支持同义问题检索，服务不可用时退回词项匹配。技能内容占独立输入预算，预算不足时记录排除原因。`skill_selection` trace 记录每轮实际注入的 ID；聊天结果 `recalled_skills` 给出曾注入的技能 ID、名称和版本，表示“召回给模型参考”，不声称模型严格执行了全部步骤。执行仍由 ReAct 完成。
+
+每次完成有工具调用的会话轮次，会在同一 SQLite 事务中保存脱敏、限长的参数/结果预览和学习任务。重试已成功请求会返回原响应，不再次入队。后台查询当前任务之前、具有相同有效工具调用序列的最近最多 100 条经验，并按任务词项相似度排序，由模型挑选真正相同目标的训练证据。默认需要至少 3 次不同请求的有效执行，其中当前请求作为未提供给提炼模型的保留案例，再由独立模型调用验证任务适用性、参数化和权限约束。调用失败、参数不符合 schema、伪造来源不作为成功依据；工具相同不会直接触发技能启用。
+
+通过验证的只读技能可自动启用；涉及写操作或未通过模型审查的技能保留为候选，供管理页检查。内置 `list_files`、`read_file` 标记为只读，`write_file` 为可写；自定义 `ToolDefinition` 默认可写，只有明确设置 `read_only=True` 才能参与自动启用。验证只审查历史记录，不重放读写工具。工具执行成功并不代表用户认可；验证依赖模型判断，仍应通过运行记录检查实际效果。
+
+学习任务保存在 `skill_jobs`，带租约、最多 3 次尝试、退避重试和版本检查，重启可恢复。后台异常不阻塞已完成的回答。自动提炼不会覆盖手动维护、停用或删除的技能；模型等待期间发生编辑、删除、来源会话删除或任务被重新领取时，陈旧提交会被拒绝。普通会话过期清理不会删除已学技能；原始学习经验默认保留 30 天，完成任务随经验清理，技能定义和验证摘要独立保留。显式删除会话会删除相关经验和任务，并移除技能及其版本中的来源列表和验证摘要引用。经验过期后会保留不含原文的来源映射，以便将来显式删除会话时仍能清理引用；删除完成后移除对应映射。
+
+默认配置及环境变量覆盖：
+
+| `[skills]` 配置 | 默认值 | 环境变量 |
+|---|---|---|
+| `enabled` | `true` | `SKILLS_ENABLED` |
+| `learning_enabled` | `true` | `SKILL_LEARNING_ENABLED` |
+| `min_experiences` | `3`，最少 3 | `SKILL_MIN_EXPERIENCES` |
+| `timeout_seconds` | `30` | `SKILL_TIMEOUT_SECONDS` |
+| `max_recalled` | `2` | `SKILL_MAX_RECALLED` |
+| `budget_ratio` | `0.25`，最大 0.3 | `SKILL_BUDGET_RATIO` |
+| `experience_retention_days` | `30` | `SKILL_EXPERIENCE_RETENTION_DAYS` |
+
+关闭 `learning_enabled` 可保留技能召回而停止新增经验及后台学习；关闭 `enabled` 停止会话中的召回及学习，管理接口仍可使用。自动学习通过有持久化会话的 `POST /api/sessions/{id}/chat` 提供；兼容的无状态 `/api/chat` 可以召回已有技能，但不积累学习经验。本次实现不自动生成/执行代码工具，也未新增天气外部接口；天气等任务需先注册对应查询工具，才能积累真实执行经验。技能会重新获取实时结果，不缓存过去的天气或文件列表。
+
+接口：`GET/POST /api/skills`；`GET/PATCH/DELETE /api/skills/{id}`；`GET /api/skills/{id}/versions`；`POST /api/skills/{id}/restore`；`GET /api/skills/catalog` 查看工具及开关；`GET /api/skills/jobs`、`GET /api/skills/jobs/{id}` 查看学习状态；`GET /api/skills/experiences` 查看最近脱敏执行记录。创建使用 `{"definition": {...}, "status": "candidate"}`，定义字段为 `name`、`description`、`triggers`、`inputs`（对象 JSON Schema）、`required_tools`、`instructions`、`success_criteria` 和 `fallback`。更新必须携带 `expected_version`，版本冲突返回 409；恢复使用 `{"version":1,"expected_version":2}`。本地单用户权限模型与现有长期记忆接口一致。
+
+技能模块测试已加入 `.venv/bin/python -m tests.run_all`；端到端测试模拟外部模型服务，覆盖三次真实文件工具执行、后台提炼、服务重启及新会话读取新目录。

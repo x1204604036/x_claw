@@ -10,6 +10,8 @@ from typing import Any, Callable
 
 from x_claw.observability.tracing import safe_data, safe_text
 from x_claw.memory.jobs import JOB_SCHEMA
+from x_claw.skills.schema import SCHEMA as SKILL_SCHEMA
+from x_claw.skills.evidence import execution_previews
 
 
 class SessionStore:
@@ -87,6 +89,7 @@ class SessionStore:
                 CREATE INDEX IF NOT EXISTS idx_steps_run ON run_steps(run_id, started_at);
             """)
             db.execute(JOB_SCHEMA)
+            db.executescript(SKILL_SCHEMA)
         await self._call(init)
         self.path.chmod(0o600)
 
@@ -124,7 +127,7 @@ class SessionStore:
     async def mark_side_effect(self, request_id: str) -> None:
         await self._call(lambda db: db.execute("UPDATE chat_requests SET side_effect_started=1 WHERE id=?", (request_id,)))
 
-    async def complete(self, session_id: str, request_id: str, client_message_id: str, user_text: str, model: str, result: dict[str, Any], *, memory_job: bool = False) -> dict[str, Any]:
+    async def complete(self, session_id: str, request_id: str, client_message_id: str, user_text: str, model: str, result: dict[str, Any], *, memory_job: bool = False, skill_job: bool = False) -> dict[str, Any]:
         now = time.time()
         turn_id = str(uuid.uuid4())
         def commit(db):
@@ -139,6 +142,13 @@ class SessionStore:
                 db.execute("INSERT INTO memory_jobs (id,session_id,turn_id,model,user_text,source_at,available_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
                            (request_id, session_id, turn_id, model, user_text, source_at, now, now))
                 response["memory_job_id"] = request_id
+            if skill_job and result.get("tool_calls"):
+                calls = execution_previews(result["tool_calls"])
+                db.execute("INSERT INTO skill_experiences VALUES (?,?,?,?,?,?,?)", (
+                    request_id, session_id, model, safe_text(user_text, 2000),
+                    json.dumps(calls, ensure_ascii=False), json.dumps(result.get("recalled_skills", [])), now))
+                db.execute("INSERT INTO skill_jobs (id,available_at,created_at) VALUES (?,?,?)", (request_id, now, now))
+                response["skill_job_id"] = request_id
             db.execute("UPDATE chat_requests SET status='succeeded',response_json=? WHERE id=?", (json.dumps(response, ensure_ascii=False), request_id))
             db.execute("UPDATE runs SET finished_at=? WHERE id=?", (now, request_id))
             return response
@@ -215,7 +225,21 @@ class SessionStore:
         await self._call(lambda db: db.execute("INSERT OR IGNORE INTO summaries VALUES (?,?,?,?,?,?,?)", (str(uuid.uuid4()), session_id, start, end, source_hash, content, time.time())))
 
     async def delete_session(self, session_id: str) -> bool:
-        return await self._call(lambda db: db.execute("DELETE FROM sessions WHERE id=?", (session_id,)).rowcount > 0)
+        def delete(db):
+            ids = {row[0] for row in db.execute("SELECT id FROM skill_experiences WHERE session_id=?", (session_id,))}
+            ids.update(row[0] for row in db.execute("SELECT experience_id FROM skill_sources WHERE session_id=?", (session_id,)))
+            db.execute("DELETE FROM skill_experiences WHERE session_id=?", (session_id,))
+            if ids:
+                for table in ("skills", "skill_versions"):
+                    for row in db.execute(f"SELECT rowid,source_ids_json,validation_json FROM {table}").fetchall():
+                        kept = [identity for identity in json.loads(row["source_ids_json"]) if identity not in ids]
+                        report = json.loads(row["validation_json"])
+                        if report.get("holdout_id") in ids:
+                            report.pop("holdout_id")
+                        db.execute(f"UPDATE {table} SET source_ids_json=?,validation_json=? WHERE rowid=?", (json.dumps(kept), json.dumps(report, ensure_ascii=False), row["rowid"]))
+                db.execute("DELETE FROM skill_sources WHERE session_id=?", (session_id,))
+            return db.execute("DELETE FROM sessions WHERE id=?", (session_id,)).rowcount > 0
+        return await self._call(delete)
 
     async def cleanup(self, retention_days: int) -> int:
         cutoff = time.time() - retention_days * 86400

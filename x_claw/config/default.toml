@@ -42,6 +42,15 @@ max_tool_result_bytes = 16000
 [memory]
 extract_timeout_seconds = 15
 
+[skills]
+enabled = true
+learning_enabled = true
+min_experiences = 3
+timeout_seconds = 30
+max_recalled = 2
+budget_ratio = 0.25
+experience_retention_days = 30
+
 [embeddings.ollama]
 model = "qwen3-embedding:0.6b"
 base_url = "http://127.0.0.1:11434/v1"

@@ -29,7 +29,7 @@ class SessionConflict(Exception):
 
 
 class SessionService:
-    def __init__(self, store: SessionStore, context: ContextBuilder, agent: Agent, models: ModelRegistry, settings: Settings, *, memories: LongTermMemoryStore | None = None, semantic: SemanticMemory | None = None):
+    def __init__(self, store: SessionStore, context: ContextBuilder, agent: Agent, models: ModelRegistry, settings: Settings, *, memories: LongTermMemoryStore | None = None, semantic: SemanticMemory | None = None, skills=None, skill_retriever=None):
         self.store = store
         self.context = context
         self.agent = agent
@@ -37,6 +37,8 @@ class SessionService:
         self.settings = settings
         self.memories = memories
         self.semantic = semantic
+        self.skills, self.skill_retriever = skills, skill_retriever
+        self.skill_worker = None
         self.extractor = MemoryExtractor(models, context, context.prompts, settings.memory_extract_timeout_seconds) if memories else None
         self.memory_worker = MemoryWorker(memories, self.extractor, settings) if memories else None
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -146,6 +148,8 @@ class SessionService:
             self.memory_worker.wake()
             if "记住" in content or "remember" in content.lower():
                 await self.memory_worker.wait(response["memory_job_id"])
+        if self.skill_worker and response.get("skill_job_id"):
+            self.skill_worker.wake()
         return response
 
     async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str, started_at: float) -> tuple[dict[str, Any], str | None]:
@@ -196,8 +200,9 @@ class SessionService:
             groups = self.context.groups(selected)
             current = [{"role": "user", "content": content}]
             recalled_memories = await self.semantic.search("local", content) if self.semantic else await self.memories.search("local", content) if self.memories else []
+            recalled_skills = await self.skill_retriever.search(content, limit=self.settings.skill_max_recalled) if self.skill_retriever else []
             memory_diagnostics = {}
-            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model], memories=recalled_memories, memory_diagnostics=memory_diagnostics)
+            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model], memories=recalled_memories, memory_diagnostics=memory_diagnostics, skills=recalled_skills)
             await tracer.finish(context_step_id, "succeeded", {"selected_turns": [item["seq"] for item in selected_turns], "fitted_groups": len(fitted), "memory_count": len(recalled_memories), "memory_selection": memory_diagnostics, "memory_scores": [{"id": item["id"], "relevance": item["relevance"], "semantic_similarity": item.get("semantic_similarity"), "priority": item["priority"]} for item in recalled_memories], "message_count": len(fitted_messages)})
             context_step_id = None
             self._flow(session_id, request_id, "context_fitted", "context", {
@@ -212,12 +217,14 @@ class SessionService:
                     fitted = [[{"role": "assistant", "content": self.context.prompts.render("history_summary", summary=summary, source_range=f"{dropped[0]['seq']}-{dropped[-1]['seq']}")}], *fitted]
             result = await self.agent.run(
                 model, current, context=self.context, model_config=self.settings.models[model], history_groups=fitted, memories=recalled_memories,
+                skills=recalled_skills,
                 trace=lambda step, event, payload: self._record_trace(session_id, request_id, step, event, payload),
                 before_tool=lambda: self.store.mark_side_effect(request_id),
                 tracer=tracer,
             )
             self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
-            response = await self.store.complete(session_id, request_id, client_message_id, content, model, result, memory_job=self.memories is not None)
+            response = await self.store.complete(session_id, request_id, client_message_id, content, model, result, memory_job=self.memories is not None,
+                                                 skill_job=self.skills is not None and self.settings.skill_learning_enabled)
             if self.semantic:
                 self.semantic.wake()
             self._flow(session_id, request_id, "request_completed", "response", {"response": response}, started_at)

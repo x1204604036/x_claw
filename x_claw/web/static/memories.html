@@ -24,7 +24,7 @@
 </head>
 <body>
   <main>
-    <header><h1>长期记忆</h1><nav aria-label="页面导航"><a href="/">返回聊天</a><a href="/runs">运行记录</a></nav></header>
+    <header><h1>长期记忆</h1><nav aria-label="页面导航"><a href="/">返回聊天</a><a href="/skills">技能</a><a href="/runs">运行记录</a></nav></header>
     <form id="memory-form"><input id="memory-key" aria-label="记忆主题" placeholder="主题，例如：偏好语言" maxlength="100" required><input id="memory-content" aria-label="记忆内容" placeholder="记忆内容" maxlength="2000" required><select id="memory-category" aria-label="记忆类别"><option value="fact">事实</option><option value="preference">偏好</option><option value="goal">目标</option></select><select id="memory-scope" aria-label="适用范围"><option value="personal">个人</option><option value="project">项目</option><option value="global">全局回答偏好</option></select><button type="submit">保存</button></form>
     <p>手动保存或修改的记忆受保护，自动提取不会覆盖。项目记忆请在内容中写明项目名称。</p>
     <button id="memory-refresh" type="button">刷新</button>

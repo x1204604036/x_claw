@@ -49,6 +49,13 @@ class Settings:
     memory_extract_timeout_seconds: float = 15
     embeddings: dict[str, EmbeddingConfig] = field(default_factory=dict)
     default_embedding: str | None = None
+    skills_enabled: bool = True
+    skill_learning_enabled: bool = True
+    skill_min_experiences: int = 3
+    skill_timeout_seconds: float = 30
+    skill_max_recalled: int = 2
+    skill_budget_ratio: float = 0.25
+    skill_experience_retention_days: int = 30
 
     @property
     def embedding(self) -> EmbeddingConfig | None:
@@ -87,6 +94,12 @@ class Settings:
                 min_similarity=float(env.get(f"{prefix}_MIN_SIMILARITY", definition.get("min_similarity", 0.45))),
             )
         selected_embedding = env.get("DEFAULT_EMBEDDING", app.get("default_embedding", "default" if legacy_embedding else "none"))
+        skill_config = data.get("skills", {})
+        def enabled(key, config_key, default=True):
+            value = str(env.get(key, skill_config.get(config_key, default))).lower()
+            if value not in {"true", "false", "1", "0"}:
+                raise ValueError(f"{key} must be true or false")
+            return value in {"true", "1"}
         settings = cls(
             models=models,
             default_model=env.get("DEFAULT_MODEL", app["default_model"]),
@@ -108,11 +121,20 @@ class Settings:
             memory_extract_timeout_seconds=float(env.get("MEMORY_EXTRACT_TIMEOUT_SECONDS", data.get("memory", {}).get("extract_timeout_seconds", 15))),
             embeddings=embeddings,
             default_embedding=selected_embedding if selected_embedding and selected_embedding.lower() != "none" else None,
+            skills_enabled=enabled("SKILLS_ENABLED", "enabled"),
+            skill_learning_enabled=enabled("SKILL_LEARNING_ENABLED", "learning_enabled"),
+            skill_min_experiences=int(env.get("SKILL_MIN_EXPERIENCES", skill_config.get("min_experiences", 3))),
+            skill_timeout_seconds=float(env.get("SKILL_TIMEOUT_SECONDS", skill_config.get("timeout_seconds", 30))),
+            skill_max_recalled=int(env.get("SKILL_MAX_RECALLED", skill_config.get("max_recalled", 2))),
+            skill_budget_ratio=float(env.get("SKILL_BUDGET_RATIO", skill_config.get("budget_ratio", 0.25))),
+            skill_experience_retention_days=int(env.get("SKILL_EXPERIENCE_RETENTION_DAYS", skill_config.get("experience_retention_days", 30))),
         )
         settings.validate()
         return settings
 
     def validate(self) -> None:
+        if self.skill_min_experiences < 3 or self.skill_timeout_seconds <= 0 or self.skill_max_recalled < 1 or not 0 < self.skill_budget_ratio <= 0.3 or self.skill_experience_retention_days < 1:
+            raise ValueError("Invalid skill settings (minimum experiences >= 3, budget ratio in (0, 0.3])")
         if self.max_steps < 1 or self.agent_timeout_seconds <= 0:
             raise ValueError("MAX_STEPS and AGENT_TIMEOUT_SECONDS must be positive")
         if not self.models or self.default_model not in self.models:

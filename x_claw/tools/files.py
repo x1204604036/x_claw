@@ -54,10 +54,10 @@ def register_file_tools(registry: ToolRegistry, root: Path) -> None:
         ToolDefinition("list_files", "列出相对目录下的文件", {
             "type": "object", "properties": {"path": {"type": "string", "description": "相对目录；使用 . 表示根目录"}},
             "required": ["path"],
-        }, files.list_files),
+        }, files.list_files, read_only=True),
         ToolDefinition("read_file", "读取 UTF-8 文本文件", {
             "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
-        }, files.read_file),
+        }, files.read_file, read_only=True),
         ToolDefinition("write_file", "写入 UTF-8 文本文件，并覆盖已有内容", {
             "type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
             "required": ["path", "content"],
