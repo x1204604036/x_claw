@@ -4,11 +4,12 @@ import json
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
-from x_claw.context.builder import ContextBuilder, terms
+from x_claw.context.builder import ContextBuilder, ContextTooLong, terms
 from x_claw.observability.tracing import safe_text
 from x_claw.prompts.renderer import DEFAULT_RENDERER
 from x_claw.skills.schema import SkillDefinition
 from x_claw.skills.validator import validate_definition
+from x_claw.skills.filesystem import render_skill
 
 
 class SkillLearner:
@@ -82,12 +83,11 @@ class SkillLearner:
         query_terms = task_terms(current)
         previous.sort(key=lambda item: len(query_terms & task_terms(item)) / max(1, len(query_terms)), reverse=True)
         training = previous[:max(needed, 6)]
-        known = await self.store.list(include_deleted=True)
-        snapshot = {item["name"]: item for item in known}
+        known = await self.store.files.list()
         async with asyncio.timeout(self.settings.skill_timeout_seconds):
             payload = {
                 "training_experiences": training,
-                "known_skills": [{key: row[key] for key in ("name", "version", "status", "manual", "deleted", "triggers")} for row in known[:8]],
+                "known_skills": known[:8],
                 "tool_catalog": {name: self.tools.catalog[name] for name in set(signature)},
             }
             budget = self.context.input_budget(self.settings.models[current["model"]])
@@ -111,6 +111,23 @@ class SkillLearner:
             checks = validate_definition(definition, self.tools)
             if set(definition["required_tools"]) != set(signature):
                 return {"outcome": "unsupported_tool_dependency"}
+            # A discoverable skill must be loadable in full. Use the whole rendered
+            # file as a conservative upper bound (load_skill omits frontmatter).
+            raw = render_skill(definition)
+            metadata = {key: definition[key] for key in ('name', 'description')}
+            metadata.update(id=definition['name'], path=f"skills/{definition['name']}/SKILL.md", version='0' * 12)
+            loaded_json = json.dumps({**metadata, 'instructions': raw}, ensure_ascii=False)
+            if len(raw.encode('utf-8')) > 12_000 or len(loaded_json.encode('utf-8')) > self.settings.max_tool_result_bytes:
+                return {'outcome': 'output_budget'}
+            try:
+                self.context.fit([], [
+                    {'role': 'user', 'content': current['user_text']},
+                    {'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'load', 'type': 'function',
+                     'function': {'name': 'load_skill', 'arguments': json.dumps({'name': definition['name']})}}]},
+                    {'role': 'tool', 'tool_call_id': 'load', 'content': loaded_json},
+                ], self.tools.schemas, self.settings.models[current['model']], skills=[metadata, *known])
+            except ContextTooLong:
+                return {'outcome': 'output_budget'}
             review = await self.ask(current["model"], "skill_validate_system", {
                 "skill": definition, "training_ids": sorted(allowed), "training_experiences": training,
                 "holdout": current,
@@ -119,16 +136,7 @@ class SkillLearner:
         report = {**checks, "approved": approved, "holdout_id": current["id"],
                   "evidence_count": len(allowed) + 1, "reason": safe_text(review.get("reason", ""), 1000),
                   "method": "historical_holdout_review", "user_confirmed": False}
-        old = snapshot.get(definition["name"])
-        if old and old["status"] == "active" and not approved:
-            return {"outcome": "update_rejected", "skill_id": old["id"], "validation": report}
-        status = "active" if approved and checks["read_only"] else "candidate"
-        item = await self.store.save(definition, manual=False, status=status,
-                                     skill_id=old["id"] if old else None,
-                                     expected_version=old["version"] if old else 0,
-                                     validation=report, source_ids=[*sorted(allowed), current["id"]], job=job)
-        if item is None:
-            return {"outcome": "protected_or_stale"}
-        if old and item["version"] == old["version"]:
-            return {"outcome": "unchanged", "skill_id": item["id"], "version": item["version"]}
-        return {"outcome": "activated" if status == "active" else "candidate", "skill_id": item["id"], "version": item["version"], "validation": report}
+        if not approved:
+            return {"outcome": "candidate", "skill": definition, "validation": report}
+        result = await self.store.publish(definition, source_ids=[*sorted(allowed), current['id']], job=job)
+        return {**(result or {"outcome": "protected_or_stale"}), "validation": report}

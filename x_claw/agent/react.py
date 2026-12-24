@@ -43,14 +43,11 @@ class Agent:
                         memory_diagnostics = {}
                         skill_diagnostics = {}
                         model_messages, groups = context.fit(groups, conversation, self.tools.schemas, model_config, memories=memories, memory_diagnostics=memory_diagnostics, skills=skills, skill_diagnostics=skill_diagnostics)
-                        for skill in skills or []:
-                            if skill["id"] in skill_diagnostics["injected_ids"]:
-                                recalled_skills[skill["id"]] = {"id": skill["id"], "name": skill["name"], "version": skill["version"]}
                         if trace:
                             await trace(step, "memory_selection", memory_diagnostics)
                             await trace(step, "skill_selection", skill_diagnostics)
                     else:
-                        model_messages = [{"role": "system", "content": self.prompts.render("system")}, *conversation]
+                        model_messages = [{"role": "system", "content": self.prompts.render("system", search_enabled="web_search" in self.tools.catalog)}, *conversation]
                     if trace:
                         await trace(step, "model_request", model_messages)
                     model_started = time.monotonic()
@@ -93,6 +90,8 @@ class Agent:
                             tool_failed = isinstance(parsed_result, dict) and "error" in parsed_result
                         except (ValueError, TypeError):
                             tool_failed = False
+                        if name == "load_skill" and not tool_failed and isinstance(parsed_result, dict):
+                            recalled_skills[parsed_result["id"]] = {key: parsed_result[key] for key in ("id", "name", "version")}
                         if tracer and tool_step_id:
                             await tracer.finish(tool_step_id, "failed" if tool_failed else "succeeded", {"result": result})
                         if trace:

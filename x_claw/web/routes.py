@@ -58,7 +58,7 @@ async def chat(body: ChatRequest, request: Request):
         raise HTTPException(400, f"Model unavailable: {model}")
     try:
         sessions = request.app.state.sessions
-        skills = await sessions.skill_retriever.search(body.messages[-1].content, limit=request.app.state.settings.skill_max_recalled) if sessions.skill_retriever else []
+        skills = await sessions.skill_retriever.search(body.messages[-1].content) if sessions.skill_retriever else []
         options = {"context": sessions.context, "model_config": request.app.state.settings.models[model], "skills": skills} if skills else {}
         result = await request.app.state.agent.run(model, [message.model_dump() for message in body.messages], **options)
         return {"model": model, **result}

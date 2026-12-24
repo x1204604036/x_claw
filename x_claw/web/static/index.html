@@ -50,7 +50,7 @@
               const skillResponse = await fetch(`/api/skills/${job.result.skill_id}`);
               if (skillResponse.ok && watch === learningWatch) {
                 const skill = await skillResponse.json();
-                append('assistant', `已学会技能「${skill.definition.description}」，后续相关问题可复用这个流程。`);
+                append('assistant', `已学会技能「${skill.description}」，后续相关问题可复用这个流程。`);
               }
             }
             return;
@@ -111,7 +111,7 @@
         const data = await response.json(); if (!response.ok) throw new Error(data.detail || '请求失败');
         append('assistant', data.content);
         const recalled = (data.recalled_skills || []).map(item => `${item.name} v${item.version}`).join('、');
-        status.textContent = `完成 · ${data.steps} 步${recalled ? ` · 已召回技能：${recalled}` : ''}`;
+        status.textContent = `完成 · ${data.steps} 步${recalled ? ` · 已加载技能：${recalled}` : ''}`;
         if (data.skill_job_id) watchLearning(data.skill_job_id, watch);
       } catch (error) { append('assistant', `请求失败：${error.message}`); status.textContent = '请求失败'; }
       finally { button.disabled = false; newSession.disabled = false; prompt.focus(); }

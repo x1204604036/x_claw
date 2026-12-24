@@ -10,9 +10,9 @@ from x_claw.agent.react import Agent
 from x_claw.web.routes import router
 from x_claw.web.sessions import router as session_router
 from x_claw.web.memories import router as memory_router
-from x_claw.web.skills import router as skill_router
-from x_claw.skills.store import SkillStore
-from x_claw.skills.retriever import SkillRetriever
+from x_claw.web.file_skills import router as skill_router
+from x_claw.skills.filesystem import FileSkills, register_clock
+from x_claw.skills.learning_store import LearningStore
 from x_claw.skills.learner import SkillLearner
 from x_claw.skills.worker import SkillWorker
 from x_claw.skills.jobs import SkillJobStore
@@ -21,6 +21,7 @@ from x_claw.logging.setup import setup_logging, setup_request_flow_logging
 from x_claw.models.client import ModelRegistry
 from x_claw.tools.files import register_file_tools
 from x_claw.tools.registry import ToolRegistry
+from x_claw.tools.search import TavilyTools, register_search_tools
 from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
 from x_claw.memory.long_term import LongTermMemoryStore
@@ -44,6 +45,9 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     registry = models or ModelRegistry(settings)
     tools = ToolRegistry()
     register_file_tools(tools, settings.tool_root)
+    search = TavilyTools(settings.search, settings.max_tool_result_bytes) if settings.search.enabled else None
+    if search:
+        register_search_tools(tools, search)
     store = SessionStore(settings.database)
     memories = LongTermMemoryStore(settings.database)
     embedder = EmbeddingClient(settings.embedding) if settings.embedding else None
@@ -51,12 +55,18 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                               query_timeout_seconds=settings.embedding.query_timeout_seconds) if embedder else None
     prompts = prompts or PromptRenderer()
     agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts)
-    skills = SkillStore(store)
-    skill_retriever = SkillRetriever(skills, tools, embedder,
-                                    query_timeout_seconds=settings.embedding.query_timeout_seconds if settings.embedding else 3) if settings.skills_enabled else None
-    skill_worker = SkillWorker(skills, SkillLearner(skills, tools, registry, settings, prompts), settings, skill_retriever) if settings.skills_enabled else None
-    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings, memories=memories, semantic=semantic,
-                              skills=skills if settings.skills_enabled else None, skill_retriever=skill_retriever)
+    skills = FileSkills(settings.tool_root)
+    register_clock(tools)
+    if settings.skills_enabled:
+        skills.register_tools(tools)
+    sessions = SessionService(store, ContextBuilder(settings, prompts), agent, registry, settings,
+                              memories=memories, semantic=semantic,
+                              skill_retriever=skills if settings.skills_enabled else None)
+    learning_store = LearningStore(store, skills)
+    skill_worker = None
+    if settings.skills_enabled and settings.skill_learning_enabled:
+        skill_worker = SkillWorker(learning_store,
+                                   SkillLearner(learning_store, tools, registry, settings, prompts), settings)
     sessions.skill_worker = skill_worker
 
     @asynccontextmanager
@@ -71,8 +81,8 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
         cleanup_task = asyncio.create_task(cleanup_loop())
         sessions.memory_worker.start()
         memory_task = asyncio.create_task(sessions.memory_worker.run())
-        semantic_task = asyncio.create_task(semantic.run()) if semantic else None
         skill_task = asyncio.create_task(skill_worker.run()) if skill_worker else None
+        semantic_task = asyncio.create_task(semantic.run()) if semantic else None
         logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
         try:
             yield
@@ -99,6 +109,8 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
             except asyncio.CancelledError:
                 pass
             try:
+                if search:
+                    await search.aclose()
                 await registry.aclose()
                 if embedder:
                     await embedder.aclose()
@@ -115,8 +127,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     app.state.sessions = sessions
     app.state.memories = memories
     app.state.skills = skills
-    app.state.skill_worker = skill_worker
-    app.state.skill_jobs = SkillJobStore(skills)
+    app.state.skill_jobs = SkillJobStore(learning_store)
 
     @app.middleware("http")
     async def log_interaction(request: Request, call_next):

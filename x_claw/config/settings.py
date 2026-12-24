@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 import os
+import math
 import tomllib
 
 
@@ -28,6 +29,15 @@ class EmbeddingConfig:
 
 
 @dataclass(frozen=True)
+class SearchConfig:
+    enabled: bool = False
+    api_key: str = field(default="", repr=False)
+    timeout_seconds: float = 15
+    max_results: int = 5
+    search_depth: str = "basic"
+
+
+@dataclass(frozen=True)
 class Settings:
     models: dict[str, ModelConfig]
     default_model: str
@@ -50,12 +60,12 @@ class Settings:
     embeddings: dict[str, EmbeddingConfig] = field(default_factory=dict)
     default_embedding: str | None = None
     skills_enabled: bool = True
+    skill_budget_ratio: float = 0.25
     skill_learning_enabled: bool = True
     skill_min_experiences: int = 3
     skill_timeout_seconds: float = 30
-    skill_max_recalled: int = 2
-    skill_budget_ratio: float = 0.25
     skill_experience_retention_days: int = 30
+    search: SearchConfig = field(default_factory=SearchConfig)
 
     @property
     def embedding(self) -> EmbeddingConfig | None:
@@ -95,12 +105,23 @@ class Settings:
             )
         selected_embedding = env.get("DEFAULT_EMBEDDING", app.get("default_embedding", "default" if legacy_embedding else "none"))
         skill_config = data.get("skills", {})
+        search_config = data.get("search", {})
+        search_enabled = str(env.get("SEARCH_ENABLED", search_config.get("enabled", False))).lower()
+        if search_enabled not in {"true", "false", "1", "0"}:
+            raise ValueError("SEARCH_ENABLED must be true or false")
         def enabled(key, config_key, default=True):
             value = str(env.get(key, skill_config.get(config_key, default))).lower()
             if value not in {"true", "false", "1", "0"}:
                 raise ValueError(f"{key} must be true or false")
             return value in {"true", "1"}
         settings = cls(
+            search=SearchConfig(
+                enabled=search_enabled in {"true", "1"},
+                api_key=env.get(search_config.get("api_key_env", "TAVILY_API_KEY"), ""),
+                timeout_seconds=float(env.get("SEARCH_TIMEOUT_SECONDS", search_config.get("timeout_seconds", 15))),
+                max_results=int(env.get("SEARCH_MAX_RESULTS", search_config.get("max_results", 5))),
+                search_depth=env.get("SEARCH_DEPTH", search_config.get("search_depth", "basic")),
+            ),
             models=models,
             default_model=env.get("DEFAULT_MODEL", app["default_model"]),
             tool_root=Path(env.get("TOOL_ROOT", data["tools"]["root"])).expanduser(),
@@ -122,19 +143,28 @@ class Settings:
             embeddings=embeddings,
             default_embedding=selected_embedding if selected_embedding and selected_embedding.lower() != "none" else None,
             skills_enabled=enabled("SKILLS_ENABLED", "enabled"),
+            skill_budget_ratio=float(env.get("SKILL_BUDGET_RATIO", skill_config.get("budget_ratio", 0.25))),
             skill_learning_enabled=enabled("SKILL_LEARNING_ENABLED", "learning_enabled"),
             skill_min_experiences=int(env.get("SKILL_MIN_EXPERIENCES", skill_config.get("min_experiences", 3))),
             skill_timeout_seconds=float(env.get("SKILL_TIMEOUT_SECONDS", skill_config.get("timeout_seconds", 30))),
-            skill_max_recalled=int(env.get("SKILL_MAX_RECALLED", skill_config.get("max_recalled", 2))),
-            skill_budget_ratio=float(env.get("SKILL_BUDGET_RATIO", skill_config.get("budget_ratio", 0.25))),
             skill_experience_retention_days=int(env.get("SKILL_EXPERIENCE_RETENTION_DAYS", skill_config.get("experience_retention_days", 30))),
         )
         settings.validate()
         return settings
 
     def validate(self) -> None:
-        if self.skill_min_experiences < 3 or self.skill_timeout_seconds <= 0 or self.skill_max_recalled < 1 or not 0 < self.skill_budget_ratio <= 0.3 or self.skill_experience_retention_days < 1:
-            raise ValueError("Invalid skill settings (minimum experiences >= 3, budget ratio in (0, 0.3])")
+        if self.search.enabled and not self.search.api_key.strip():
+            raise ValueError("Search is enabled but Tavily API key missing")
+        if (not math.isfinite(self.search.timeout_seconds) or self.search.timeout_seconds <= 0
+                or not 1 <= self.search.max_results <= 20
+                or self.search.search_depth not in {"basic", "advanced"}):
+            raise ValueError("Invalid search settings: positive finite timeout, max_results 1..20, depth basic|advanced")
+        if self.search.enabled and self.max_tool_result_bytes < 1024:
+            raise ValueError("Search requires MAX_TOOL_RESULT_BYTES >= 1024")
+        if self.skill_min_experiences < 3 or self.skill_timeout_seconds <= 0 or self.skill_experience_retention_days < 1:
+            raise ValueError("Invalid skill learning settings: minimum experiences >= 3, timeout and retention > 0")
+        if not 0 < self.skill_budget_ratio <= 0.3:
+            raise ValueError("Skill catalog budget ratio must be in (0, 0.3]")
         if self.max_steps < 1 or self.agent_timeout_seconds <= 0:
             raise ValueError("MAX_STEPS and AGENT_TIMEOUT_SECONDS must be positive")
         if not self.models or self.default_model not in self.models:

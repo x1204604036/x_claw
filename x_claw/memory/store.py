@@ -10,8 +10,8 @@ from typing import Any, Callable
 
 from x_claw.observability.tracing import safe_data, safe_text
 from x_claw.memory.jobs import JOB_SCHEMA
-from x_claw.skills.schema import SCHEMA as SKILL_SCHEMA
 from x_claw.skills.evidence import execution_previews
+from x_claw.skills.learning_store import SCHEMA as LEARNING_SCHEMA
 
 
 class SessionStore:
@@ -89,7 +89,7 @@ class SessionStore:
                 CREATE INDEX IF NOT EXISTS idx_steps_run ON run_steps(run_id, started_at);
             """)
             db.execute(JOB_SCHEMA)
-            db.executescript(SKILL_SCHEMA)
+            db.executescript(LEARNING_SCHEMA)
         await self._call(init)
         self.path.chmod(0o600)
 
@@ -142,13 +142,14 @@ class SessionStore:
                 db.execute("INSERT INTO memory_jobs (id,session_id,turn_id,model,user_text,source_at,available_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
                            (request_id, session_id, turn_id, model, user_text, source_at, now, now))
                 response["memory_job_id"] = request_id
-            if skill_job and result.get("tool_calls"):
-                calls = execution_previews(result["tool_calls"])
-                db.execute("INSERT INTO skill_experiences VALUES (?,?,?,?,?,?,?)", (
-                    request_id, session_id, model, safe_text(user_text, 2000),
-                    json.dumps(calls, ensure_ascii=False), json.dumps(result.get("recalled_skills", [])), now))
-                db.execute("INSERT INTO skill_jobs (id,available_at,created_at) VALUES (?,?,?)", (request_id, now, now))
-                response["skill_job_id"] = request_id
+            if skill_job and result.get('tool_calls'):
+                db.execute('INSERT INTO skill_learning_experiences VALUES (?,?,?,?,?,?,?)',
+                           (request_id, session_id, model, safe_text(user_text, 2000),
+                            json.dumps(execution_previews(result['tool_calls']), ensure_ascii=False),
+                            json.dumps(result.get('recalled_skills', [])), now))
+                db.execute('INSERT INTO skill_learning_jobs (id,available_at,created_at) VALUES (?,?,?)',
+                           (request_id, now, now))
+                response['skill_job_id'] = request_id
             db.execute("UPDATE chat_requests SET status='succeeded',response_json=? WHERE id=?", (json.dumps(response, ensure_ascii=False), request_id))
             db.execute("UPDATE runs SET finished_at=? WHERE id=?", (now, request_id))
             return response
@@ -226,18 +227,6 @@ class SessionStore:
 
     async def delete_session(self, session_id: str) -> bool:
         def delete(db):
-            ids = {row[0] for row in db.execute("SELECT id FROM skill_experiences WHERE session_id=?", (session_id,))}
-            ids.update(row[0] for row in db.execute("SELECT experience_id FROM skill_sources WHERE session_id=?", (session_id,)))
-            db.execute("DELETE FROM skill_experiences WHERE session_id=?", (session_id,))
-            if ids:
-                for table in ("skills", "skill_versions"):
-                    for row in db.execute(f"SELECT rowid,source_ids_json,validation_json FROM {table}").fetchall():
-                        kept = [identity for identity in json.loads(row["source_ids_json"]) if identity not in ids]
-                        report = json.loads(row["validation_json"])
-                        if report.get("holdout_id") in ids:
-                            report.pop("holdout_id")
-                        db.execute(f"UPDATE {table} SET source_ids_json=?,validation_json=? WHERE rowid=?", (json.dumps(kept), json.dumps(report, ensure_ascii=False), row["rowid"]))
-                db.execute("DELETE FROM skill_sources WHERE session_id=?", (session_id,))
             return db.execute("DELETE FROM sessions WHERE id=?", (session_id,)).rowcount > 0
         return await self._call(delete)
 

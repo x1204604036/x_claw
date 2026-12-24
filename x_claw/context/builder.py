@@ -64,14 +64,12 @@ class ContextBuilder:
 
     def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None, skills: list[dict[str, Any]] | None = None, skill_diagnostics: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
         kept = groups[:]
-        system = {"role": "system", "content": self.prompts.render("system")}
+        system = {"role": "system", "content": self.prompts.render("system", search_enabled=any(t.get("function", {}).get("name") == "web_search" for t in tools))}
         base_system = system["content"]
         skill_items, skill_excluded = [], []
         skill_budget = max(0, int(self.input_budget(model) * self.settings.skill_budget_ratio))
         def skill_message(items):
-            return self.prompts.render("skill_context", skills_json=json.dumps([
-                {"id": item["id"], "version": item["version"], **item["definition"]} for item in items
-            ], ensure_ascii=False)) if items else ""
+            return self.prompts.render("skill_context", skills=items) if items else ""
         for skill in skills or []:
             if self.estimate([{"role": "system", "content": skill_message([*skill_items, skill])}], []) <= skill_budget:
                 skill_items.append(skill)

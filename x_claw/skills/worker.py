@@ -1,4 +1,4 @@
-"""Background skill learning and optional embedding indexing."""
+"""Background learning with durable retry jobs and bounded evidence retention."""
 import asyncio
 import logging
 import time
@@ -10,8 +10,8 @@ logger = logging.getLogger(__name__)
 
 
 class SkillWorker:
-    def __init__(self, store, learner, settings, retriever=None):
-        self.store, self.learner, self.settings, self.retriever = store, learner, settings, retriever
+    def __init__(self, store, learner, settings):
+        self.store, self.learner, self.settings = store, learner, settings
         self.jobs = SkillJobStore(store)
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
@@ -42,7 +42,6 @@ class SkillWorker:
     async def run(self):
         self._stopping = False
         maintenance_at = 0
-        index_after = 0
         while not self._stopping:
             self._wake.clear()
             try:
@@ -51,13 +50,6 @@ class SkillWorker:
                     maintenance_at = time.monotonic() + 3600
                 if self.settings.skill_learning_enabled and await self.process_once():
                     continue
-                if self.retriever and time.monotonic() >= index_after:
-                    try:
-                        if await self.retriever.index_once():
-                            continue
-                    except Exception as exc:
-                        index_after = time.monotonic() + 30
-                        logger.warning("skill indexing failed (%s)", type(exc).__name__)
             except asyncio.CancelledError:
                 raise
             except Exception:

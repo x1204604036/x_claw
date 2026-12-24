@@ -21,6 +21,13 @@ max_output_tokens = 1024
 [tools]
 root = "./workspace"
 
+[search]
+enabled = false
+api_key_env = "TAVILY_API_KEY"
+timeout_seconds = 15
+max_results = 5
+search_depth = "basic"
+
 [logging]
 file = "./logs/app.log"
 model_io_file = "./logs/model_io.log"
@@ -44,11 +51,10 @@ extract_timeout_seconds = 15
 
 [skills]
 enabled = true
+budget_ratio = 0.25
 learning_enabled = true
 min_experiences = 3
 timeout_seconds = 30
-max_recalled = 2
-budget_ratio = 0.25
 experience_retention_days = 30
 
 [embeddings.ollama]
