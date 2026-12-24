@@ -41,6 +41,32 @@ python3 -m venv .venv
 
 接口：`GET /api/memories` 列表；`POST /api/memories` 接收 `{"category":"preference","key":"回答长度","content":"回答尽量简洁","scope":"global"}`；`PATCH /api/memories/{id}` 修改 `content`；`DELETE /api/memories/{id}` 删除。分类可用 `fact`、`preference`、`goal`，仅 preference 可使用 global。手动新增或修改的条目受保护，不会被自动提取覆盖；删除会清空内容与证据，并保留主题删除标记以拦截旧任务重建。显式通过 POST 保存同一类别和主题键可恢复该条目。`GET /api/memories/jobs` 查看最近 20 个任务，`GET /api/memories/jobs/{id}` 查看状态、重试次数和写入统计；会话聊天结果带 `memory_job_id`。旧库在启动时自动增加字段，原记录保留。提取调用默认超时 15 秒，可通过 `MEMORY_EXTRACT_TIMEOUT_SECONDS` 配置。本地版没有身份认证，所有访问者共用这一组记忆，因此服务应只绑定可信的本机地址。
 
+## 联网搜索与网页读取
+
+内置 `web_search(query, topic="general", time_range=...)` 和 `read_webpage(url)`，分别调用
+[Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search) 与
+[Tavily Extract](https://docs.tavily.com/documentation/api-reference/endpoint/extract)。复用项目的异步
+`httpx`，无需安装 Tavily SDK。搜索返回标题、来源 URL、内容片段及可用的发布时间；网页读取返回
+清洗后的 Markdown。已知 URL 可以直接读取，无需先搜索。这两个工具不操作浏览器，也不继承本机登录状态。
+
+默认关闭。在启动服务的 PowerShell 中配置后重启：
+
+```powershell
+$env:SEARCH_ENABLED = "true"
+$env:TAVILY_API_KEY = "你的 Tavily API Key"
+```
+
+也可在自定义 TOML 的 `[search]` 中配置 `enabled`、`api_key_env`（默认 `TAVILY_API_KEY`）、
+`timeout_seconds`（15）、`max_results`（5，范围 1–20）、`search_depth`（`basic` 或 `advanced`）。
+环境变量 `SEARCH_ENABLED`、`SEARCH_TIMEOUT_SECONDS`、`SEARCH_MAX_RESULTS`、`SEARCH_DEPTH` 覆盖对应配置。
+密钥仅从环境变量读取；项目不会自动加载 `.env`。启用但缺少密钥会在启动时报错，关闭时不注册这两个工具。
+
+搜索支持 `topic=general|news` 和可选 `time_range=day|week|month|year`。只将必要搜索词或 URL
+发送给 Tavily，调用会消耗该服务用量。返回内容按 `MAX_TOOL_RESULT_BYTES`（启用时至少 1024 字节）
+裁剪为有效 JSON，保留来源 URL，并通过 `truncated` 标记；正文可能不完整，联网结果也不保证实时更新。
+请求超时、限流、鉴权失败及页面提取失败会返回工具错误；不自动重试，避免重复计费。
+网页内容只作为参考数据，回答应引用来源。离线接口及 Agent 调用测试：`python -m tests.tools.test_search`。
+
 ## Prompt 模板
 
 提示词集中在 `x_claw/prompts/templates/` 的 `.jinja2` 文件中，由 `PromptRenderer` 按名称加载并使用 Jinja2 渲染。`system.jinja2` 用于对话系统提示词；`summary_system.jinja2`、`summary_user.jinja2` 用于生成历史摘要；`history_summary.jinja2` 将摘要插入历史上下文；`memory_profile.jinja2` 用于注入已召回的长期记忆；`memory_extract_system.jinja2`、`memory_extract_user.jinja2` 用于长期记忆抽取。变量使用 `{{ history }}` 形式，缺少变量会报错。模板会缓存在应用实例中，修改文件后需重启服务。文件工具的描述也使用中文，但工具名和参数名保持不变。

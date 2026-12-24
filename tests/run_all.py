@@ -7,6 +7,7 @@ from tests.config.test_config import check_config
 from tests.models.test_models import check_models
 from tests.tools.test_tools import check_tools
 from tests.tools.test_registry import check_registry
+from tests.tools.test_search import check_search
 from tests.agent.test_agent import check_agent
 from tests.web.test_api import check_api
 from tests.memory.test_memory import check_memory
@@ -34,6 +35,7 @@ async def main() -> None:
     await check_learning()
     await check_learning_integration()
     await check_registry()
+    await check_search()
     await check_config()
     await check_prompts()
     await check_models()

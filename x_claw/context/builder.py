@@ -64,7 +64,7 @@ class ContextBuilder:
 
     def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None, skills: list[dict[str, Any]] | None = None, skill_diagnostics: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
         kept = groups[:]
-        system = {"role": "system", "content": self.prompts.render("system")}
+        system = {"role": "system", "content": self.prompts.render("system", search_enabled=any(t.get("function", {}).get("name") == "web_search" for t in tools))}
         base_system = system["content"]
         skill_items, skill_excluded = [], []
         skill_budget = max(0, int(self.input_budget(model) * self.settings.skill_budget_ratio))

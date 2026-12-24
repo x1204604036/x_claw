@@ -21,6 +21,7 @@ from x_claw.logging.setup import setup_logging, setup_request_flow_logging
 from x_claw.models.client import ModelRegistry
 from x_claw.tools.files import register_file_tools
 from x_claw.tools.registry import ToolRegistry
+from x_claw.tools.search import TavilyTools, register_search_tools
 from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
 from x_claw.memory.long_term import LongTermMemoryStore
@@ -44,6 +45,9 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     registry = models or ModelRegistry(settings)
     tools = ToolRegistry()
     register_file_tools(tools, settings.tool_root)
+    search = TavilyTools(settings.search, settings.max_tool_result_bytes) if settings.search.enabled else None
+    if search:
+        register_search_tools(tools, search)
     store = SessionStore(settings.database)
     memories = LongTermMemoryStore(settings.database)
     embedder = EmbeddingClient(settings.embedding) if settings.embedding else None
@@ -105,6 +109,8 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
             except asyncio.CancelledError:
                 pass
             try:
+                if search:
+                    await search.aclose()
                 await registry.aclose()
                 if embedder:
                     await embedder.aclose()
