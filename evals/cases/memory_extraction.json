@@ -1,0 +1,12 @@
+{
+  "id": "memory-extraction",
+  "target": "memory_extraction",
+  "input": "以后回答都尽量简洁",
+  "model_responses": [{"content": "{\"memories\":[{\"category\":\"preference\",\"key\":\"回答长度\",\"content\":\"回答尽量简洁\",\"evidence\":\"回答都尽量简洁\",\"scope\":\"global\"}]}"}],
+  "expect": {
+    "response_json": true,
+    "response_schema": "memory-extraction-v1",
+    "accepted_memories": {"count": 1, "items": [{"category": "preference", "scope": "global"}], "evidence_from_input": true},
+    "rejected_candidates": 0
+  }
+}

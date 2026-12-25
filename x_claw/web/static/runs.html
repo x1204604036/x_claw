@@ -19,6 +19,7 @@
     <header><h1>运行记录</h1><nav aria-label="页面导航"><a href="/">返回聊天</a><a href="/memories">长期记忆</a></nav></header>
     <p id="status" aria-live="polite">正在加载当前会话的运行记录…</p>
     <ul id="run-list"></ul>
+    <div id="run-controls"></div>
     <pre id="run-detail" hidden></pre>
   </main>
   <script>
@@ -26,12 +27,54 @@
     const runList = document.querySelector('#run-list');
     const runDetail = document.querySelector('#run-detail');
     const sessionId = localStorage.getItem('x_claw_session_id');
+    const controls = document.querySelector('#run-controls');
+    let selectedRun = null;
+    function button(label, action) {
+      const item = document.createElement('button'); item.type = 'button'; item.textContent = label;
+      item.addEventListener('click', async () => {
+        item.disabled = true;
+        try { await action(); } catch (error) { status.textContent = error.message; }
+        finally { item.disabled = false; }
+      });
+      controls.appendChild(item);
+    }
+    async function control(runId, action, body) {
+      status.textContent = '正在处理…';
+      const response = await fetch(`/api/sessions/${sessionId}/runs/${runId}/${action}`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        ...(body ? {body: JSON.stringify(body)} : {})
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || '操作失败');
+      await loadRuns(); await showRun(runId);
+    }
     async function showRun(runId) {
+      selectedRun = runId;
       const response = await fetch(`/api/sessions/${sessionId}/runs/${runId}`);
       if (!response.ok) { status.textContent = '无法读取运行详情'; return; }
       const run = await response.json();
       const lines = [`Run ${run.id} · ${run.status} · ${run.model}`];
       if (run.error) lines.push(`错误：${run.error}`);
+      controls.replaceChildren();
+      button('刷新进度', () => showRun(runId));
+      if (run.status !== 'succeeded' && run.status !== 'cancelled') button('取消', () => control(runId, 'cancel'));
+      if (run.resumable && run.status !== 'running') button('继续执行', () => control(runId, 'resume'));
+      for (const execution of run.executions || []) {
+        lines.push(`\n工具 ${execution.execution_id} · ${execution.name} · ${execution.status}`);
+        lines.push(JSON.stringify(execution.arguments, null, 2));
+        if (run.status === 'waiting_approval' && execution.status === 'pending' && !execution.approved) {
+          button(`批准 ${execution.name} (${execution.execution_id})`, () => control(runId, 'approve', {execution_id: execution.execution_id}));
+        }
+        if (execution.status === 'unknown') {
+          button(`核对 ${execution.name} (${execution.execution_id})`, async () => {
+            const result = prompt('核对实际副作用后，输入工具结果 JSON；确认完全未执行则输入 NOT_EXECUTED。取消可关闭。');
+            if (result === null) return;
+            if (result !== 'NOT_EXECUTED') JSON.parse(result);
+            await control(runId, 'reconcile', {execution_id: execution.execution_id,
+              ...(result === 'NOT_EXECUTED' ? {not_executed: true} : {result})});
+          });
+        }
+      }
       for (const step of run.steps) {
         lines.push(`\n${step.kind} · ${step.name} · ${step.status} · ${step.duration_ms ?? '—'} ms`);
         if (step.error) lines.push(`错误：${step.error}`);
@@ -57,6 +100,11 @@
       status.textContent = runs.length ? `当前会话共 ${runs.length} 条运行记录` : '当前会话暂无运行记录';
     }
     loadRuns().catch(() => { status.textContent = '无法读取运行记录'; });
+    setInterval(async () => {
+      if (document.hidden) return;
+      try { await loadRuns(); if (selectedRun) await showRun(selectedRun); }
+      catch (_) { status.textContent = '刷新失败，请稍后重试'; }
+    }, 3000);
   </script>
 </body>
 </html>

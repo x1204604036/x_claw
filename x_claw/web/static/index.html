@@ -127,6 +127,12 @@
       try {
         const response = await fetch(`/api/sessions/${sessionId}/chat`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: select.value, content, client_message_id: crypto.randomUUID()})});
         const data = await response.json(); if (!response.ok) throw new Error(data.detail || '请求失败');
+        if (response.status === 202) {
+          const labels = {waiting_approval: '等待工具审批', needs_reconciliation: '等待核对工具执行结果', cancelled: '已取消'};
+          append('assistant', `运行${labels[data.status] || data.status}。请打开“运行记录”查看进度或继续执行。`);
+          status.textContent = `运行 ${data.run_id} · ${labels[data.status] || data.status}`;
+          return;
+        }
         append('assistant', data.content);
         const recalled = (data.recalled_skills || []).map(item => `${item.name} v${item.version}`).join('、');
         status.textContent = `完成 · ${data.steps} 步${recalled ? ` · 已加载技能：${recalled}` : ''}`;

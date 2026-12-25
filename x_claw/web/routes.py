@@ -56,6 +56,8 @@ async def models(request: Request):
 
 @router.post("/api/chat")
 async def chat(body: ChatRequest, request: Request):
+    if request.app.state.settings.tool_policy:
+        raise HTTPException(409, 'Tool policy requires the session chat API for durable approvals and recovery')
     if body.messages[-1].role != "user":
         raise HTTPException(422, "last message must be from user")
     model = body.model or request.app.state.settings.default_model

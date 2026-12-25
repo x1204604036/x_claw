@@ -12,12 +12,13 @@ from evals.runner import run_case, run_suite
 
 async def check_evals() -> None:
     cases = load_cases()
-    assert len(cases) == 9
+    assert len(cases) == 10
     results = await run_suite(cases)
     report = make_report(results, "scripted")
-    assert report["passed"] == report["total"] == 9, results
+    assert report["passed"] == report["total"] == 10, results
     assert all(item["failure_trace"] is None for item in results)
-    assert all(item["run_id"] and item["duration_ms"] >= 0 for item in results)
+    assert all(item["duration_ms"] >= 0 for item in results)
+    assert all(item['run_id'] for item, case in zip(results, cases) if case.get('target', 'agent') == 'agent')
 
     mismatch = {"id": "wrong-file", "input": "写文件", "model_responses": [
         {"tool_calls": [{"name": "write_file", "arguments": {"path": "out.txt", "content": "actual"}}]},

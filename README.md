@@ -1,5 +1,50 @@
 # x_claw
 
+## Durable runs and tool policies
+
+Session chat persists exact execution checkpoints in SQLite, separately from redacted Run traces.
+Pending tool calls retain stable execution IDs. Successful results are reused on resume; an interrupted
+tool becomes `unknown` and requires explicit reconciliation before it can run again. Checkpoints and
+the private execution ledger can contain conversation and file contents; protect and back up the database.
+Deleting a session removes these records. This runtime supports **one application process / worker**.
+
+`/runs` shows progress and controls for cancellation, approval, reconciliation and continuation.
+Session chat and resume return HTTP 202 with `run_id` and `status` when execution is suspended.
+Controls are `POST /api/sessions/{session_id}/runs/{run_id}/cancel|resume|approve|reconcile`.
+Approval accepts `{"execution_id":"1:0"}` and applies only to that recorded tool and arguments.
+Reconciliation accepts that execution ID plus either `{"result":"{\"saved\":true}"}` for a
+verified completed tool, or `{"not_executed":true}` after confirming no effect occurred.
+Approval/reconciliation do not start execution; use resume afterwards. Cancellation cannot undo completed
+effects; threaded file writes settle before cancellation returns to the original chat request.
+Unknown effects are never automatically replayed. After restart, running requests become `interrupted`.
+
+Tools default to allow for compatibility. Configure ordered rules in TOML (last match wins):
+
+```toml
+[[tools.policy]]
+tool = "*"
+action = "allow"
+
+[[tools.policy]]
+tool = "write_file"
+action = "approve"
+
+[[tools.policy]]
+tool = "*"
+path = "private/*"
+action = "deny"
+```
+
+Path rules use normalized workspace-relative paths, including resolved symlinks and Windows casing.
+Existing filesystem root and protected-directory restrictions still apply. These are local operator
+controls, not multi-user authorization; continue to bind to a trusted local address. When policies are
+configured, use the session API; stateless `/api/chat` returns 409 so it cannot bypass approvals.
+Resolve or cancel an unfinished run before starting another message in its session.
+
+Offline CI runs the complete test entry point and `python -m evals run --gate evals/policies/offline.json`,
+on Linux and Windows with Python 3.11/3.13 and UTF-8 mode. Experiment reports are uploaded as artifacts.
+Live model evaluations remain explicitly invoked and require provider configuration.
+
 一个异步的聊天与 ReAct Agent 原型。后端基于 FastAPI，支持 Ollama 中的 `qwen3.5:4b` 和通过 OpenAI 兼容接口调用的远程 Qwen（当前配置为 `qwen4-max`）。远程模型只有在设置 `QWEN_API_KEY` 后才会出现在可选列表中。
 
 代码按 `config/`、`models/`、`tools/`、`agent/`、`web/`、`logging/`、`memory/`、`context/`、`prompts/` 分模块；测试在 `tests/` 下使用对应目录。

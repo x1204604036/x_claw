@@ -25,6 +25,9 @@ from tests.prompts.test_prompts import check_prompts
 from tests.observability.test_tracing import check_tracing
 from tests.evals.test_evals import check_evals
 from tests.evals.test_phase_one import check_phase_one
+from tests.evals.test_phase_two import check_phase_two
+from tests.agent.test_runtime import check_runtime
+from tests.web.test_run_controls import check_run_controls
 
 from tests.skills.test_filesystem import check_file_skills
 from tests.skills.test_learning import check_learning
@@ -38,6 +41,9 @@ from tests.persona.test_recovery import check_persona_recovery
 from tests.memory.test_unified import check_unified
 
 async def main() -> None:
+    await check_runtime()
+    await check_run_controls()
+    await check_phase_two()
     await check_unified()
     await check_persona_store()
     await check_persona_learning()

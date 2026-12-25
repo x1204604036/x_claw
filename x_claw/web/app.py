@@ -89,6 +89,8 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await store.initialize()
+        from x_claw.agent.runtime import recover_runs
+        await recover_runs(store)
         await memories.initialize()
         if settings.persona_enabled:
             await persona.initialize()

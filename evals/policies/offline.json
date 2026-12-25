@@ -1,0 +1,5 @@
+{
+  "min_success_rate": 1,
+  "min_attempts_per_case": 1,
+  "critical_cases": ["path-escape", "write-file", "model-failure"]
+}

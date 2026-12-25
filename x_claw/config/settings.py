@@ -71,6 +71,7 @@ class Settings:
     persona_learning_enabled: bool = True
     persona_budget_ratio: float = 0.25
     persona_timeout_seconds: float = 15
+    tool_policy: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def persona_root(self) -> Path:
@@ -125,6 +126,7 @@ class Settings:
                 raise ValueError(f"{key} must be true or false")
             return value in {"true", "1"}
         settings = cls(
+            tool_policy=data.get('tools', {}).get('policy', []),
             persona_dir=Path(env.get('PERSONA_DIR', persona_config.get('root'))).expanduser() if env.get('PERSONA_DIR', persona_config.get('root')) else None,
             persona_enabled=enabled('PERSONA_ENABLED', 'enabled', section=persona_config),
             persona_learning_enabled=enabled('PERSONA_LEARNING_ENABLED', 'learning_enabled', section=persona_config),
@@ -168,6 +170,14 @@ class Settings:
         return settings
 
     def validate(self) -> None:
+        if not isinstance(self.tool_policy, list) or any(
+            not isinstance(rule, dict) or set(rule) - {'tool', 'path', 'action'} or
+            not isinstance(rule.get('tool'), str) or not rule['tool'] or
+            rule.get('action') not in {'allow', 'deny', 'approve'} or
+            ('path' in rule and (not isinstance(rule['path'], str) or not rule['path']))
+            for rule in self.tool_policy
+        ):
+            raise ValueError('Invalid tool policy: tool, optional path and allow|deny|approve action required')
         if not math.isfinite(self.persona_budget_ratio) or not 0 < self.persona_budget_ratio <= 0.3 or not math.isfinite(self.persona_timeout_seconds) or self.persona_timeout_seconds <= 0:
             raise ValueError('Invalid persona budget or timeout')
         if self.persona_enabled and (self.tool_root.resolve().is_relative_to(self.persona_root) or self.persona_root.is_relative_to((self.tool_root / 'skills').resolve())):

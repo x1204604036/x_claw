@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from x_claw.agent.react import Agent
+from x_claw.agent.runtime import RunRuntime, RunSuspended
 from x_claw.config.settings import Settings
 from x_claw.context.builder import ContextBuilder
 from x_claw.memory.store import SessionStore
@@ -43,6 +44,7 @@ class SessionService:
         self.extractor = MemoryExtractor(models, context, context.prompts, settings.memory_extract_timeout_seconds) if memories else None
         self.memory_worker = MemoryWorker(memories, self.extractor, settings) if memories else None
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._active: dict[str, asyncio.Task] = {}
 
     @staticmethod
     def _flow(session_id: str, request_id: str | None, event: str, stage: str,
@@ -184,6 +186,7 @@ class SessionService:
             raise SessionConflict("This message was already started; retry with a new message ID after checking tool effects")
         self._flow(session_id, request_id, "request_started", "request_registration", {"status": request["status"]}, started_at)
         tracer = RunTracer(self.store, session_id, request_id)
+        self._active[request_id] = asyncio.current_task()
         context_step_id = None
         try:
             await self.store.start_run(session_id, request_id, model, content, http_request_id.get())
@@ -231,6 +234,7 @@ class SessionService:
                 trace=lambda step, event, payload: self._record_trace(session_id, request_id, step, event, payload),
                 before_tool=lambda: self.store.mark_side_effect(request_id),
                 tracer=tracer,
+                runtime=RunRuntime(self.store, request_id, self.agent.tools, self.settings.tool_policy, self.settings.tool_root),
             )
             self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
             if persona_snapshot is not None:
@@ -243,6 +247,15 @@ class SessionService:
                 self.semantic.wake()
             self._flow(session_id, request_id, "request_completed", "response", {"response": response}, started_at)
             return response, request_id
+        except RunSuspended:
+            raise
+        except asyncio.CancelledError:
+            runtime = RunRuntime(self.store, request_id, self.agent.tools)
+            run = await self.store.get_run(session_id, request_id)
+            if run and run['status'] == 'cancelled':
+                raise RunSuspended('cancelled')
+            await self.store.fail(request_id, 'Request interrupted or timed out')
+            raise
         except BaseException as exc:
             if context_step_id:
                 await tracer.finish(context_step_id, "failed", error=exc)
@@ -250,6 +263,81 @@ class SessionService:
             await self.store.trace(session_id, request_id, 0, "error", {"type": type(exc).__name__, "message": str(exc)})
             await self.store.fail(request_id, str(exc))
             raise
+        finally:
+            self._active.pop(request_id, None)
+
+    async def cancel_run(self, session_id, run_id):
+        run = await self.store.get_run(session_id, run_id)
+        if run is None:
+            raise KeyError('run not found')
+        if run['status'] == 'succeeded':
+            raise SessionConflict('completed runs cannot be cancelled')
+        if run['status'] == 'cancelled':
+            return {'run_id': run_id, 'status': 'cancelled'}
+        changed = await self.store._call(lambda db: db.execute("UPDATE chat_requests SET status='cancelled' WHERE id=? AND status<>'succeeded'", (run_id,)).rowcount)
+        if not changed:
+            raise SessionConflict('completed runs cannot be cancelled')
+        task = self._active.get(run_id)
+        if task and not task.done():
+            task.cancel()
+        return {'run_id': run_id, 'status': 'cancelled'}
+
+    async def resume_run(self, session_id, run_id):
+        if self._locks[session_id].locked():
+            raise SessionConflict('session is busy')
+        async with self._locks[session_id]:
+            run = await self.store.get_run(session_id, run_id)
+            if run is None:
+                raise KeyError('run not found')
+            if run['status'] == 'succeeded':
+                raise SessionConflict('run already completed')
+            runtime = RunRuntime(self.store, run_id, self.agent.tools, self.settings.tool_policy, self.settings.tool_root)
+            state = await runtime.load()
+            if state is None:
+                raise SessionConflict('run has no checkpoint')
+            if run_id in self._active:
+                raise SessionConflict('run is active')
+            self._active[run_id] = asyncio.current_task()
+            tracer = RunTracer(self.store, session_id, run_id)
+            try:
+                changed = await self.store._call(lambda db: db.execute(
+                    "UPDATE chat_requests SET status='running',error=NULL WHERE id=? AND status=?",
+                    (run_id, run['status'])).rowcount)
+                if not changed:
+                    raise SessionConflict('run state changed; refresh before resuming')
+                await runtime.check_control()
+                await self.store._call(lambda db: db.execute('UPDATE runs SET finished_at=NULL WHERE id=?', (run_id,)))
+                async with asyncio.timeout(self.settings.request_timeout_seconds):
+                    result = await self.agent.run(state['model'], state['conversation'], context=self.context,
+                        model_config=self.settings.models[state['model']], tracer=tracer, runtime=runtime,
+                        trace=lambda step, event, payload: self._record_trace(session_id, run_id, step, event, payload))
+                    persona = state.get('persona')
+                    if persona:
+                        result['persona'] = {'revisions': {n: persona[n]['revision'] for n in ('user', 'soul')}, 'warnings': persona['errors']}
+                    response = await self.store.complete(session_id, run_id, run['client_message_id'],
+                        state['conversation'][0]['content'], state['model'], result,
+                        memory_job=self.memories is not None,
+                        skill_job=self.skill_worker is not None and self.settings.skill_learning_enabled,
+                        persona_job=self.persona_worker is not None)
+                for worker in (self.memory_worker, self.skill_worker, self.persona_worker, self.semantic):
+                    if worker:
+                        worker.wake()
+                return response
+            except RunSuspended:
+                raise
+            except SessionConflict:
+                raise
+            except asyncio.CancelledError:
+                run = await self.store.get_run(session_id, run_id)
+                if run and run['status'] == 'cancelled':
+                    raise RunSuspended('cancelled')
+                await self.store.fail(run_id, 'Request interrupted or timed out')
+                raise
+            except BaseException as exc:
+                await self.store.fail(run_id, str(exc))
+                raise
+            finally:
+                self._active.pop(run_id, None)
 
     async def _record_trace(self, session_id: str, request_id: str, step: int, event: str, payload: Any) -> None:
         await self.store.trace(session_id, request_id, step, event, payload)

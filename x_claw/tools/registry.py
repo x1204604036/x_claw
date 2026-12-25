@@ -12,6 +12,10 @@ from jsonschema import Draft202012Validator
 ToolHandler = Callable[..., Awaitable[Any]]
 
 
+class ToolRejected(ValueError):
+    """Rejected before any side effect was attempted."""
+
+
 @dataclass(frozen=True)
 class ToolDefinition:
     name: str
@@ -57,11 +61,12 @@ class ToolRegistry:
             for tool in self._tools.values()
         ]
 
-    async def execute(self, name: str, arguments: str | dict[str, Any]) -> str:
+    async def execute(self, name: str, arguments: str | dict[str, Any], *, detailed: bool = False) -> str:
         """Validate before dispatch and return one JSON result/error contract."""
         tool = self._tools.get(name)
         if tool is None:
             return json.dumps({"error": f"unknown tool: {name}"}, ensure_ascii=False)
+        dispatched = False
         try:
             args = json.loads(arguments) if isinstance(arguments, str) else arguments
             if not isinstance(args, dict):
@@ -70,7 +75,11 @@ class ToolRegistry:
             if error is not None:
                 path = ".".join(str(part) for part in error.absolute_path) or "arguments"
                 raise ValueError(f"invalid arguments at {path}: {error.message}")
+            dispatched = True
             result = await tool.handler(**args)
             return json.dumps(result, ensure_ascii=False)
         except Exception as exc:
-            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+            error = {"error": str(exc)}
+            if detailed:
+                error['code'] = 'execution_error' if dispatched and not isinstance(exc, ToolRejected) else 'invalid_arguments'
+            return json.dumps(error, ensure_ascii=False)

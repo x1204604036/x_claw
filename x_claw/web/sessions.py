@@ -3,11 +3,13 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from x_claw.agent.react import AgentError
 from x_claw.context.builder import ContextTooLong
 from x_claw.memory.service import SessionConflict
+from x_claw.agent.runtime import RunRuntime, RunSuspended
 
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,9 @@ async def get_run(session_id: UUID, run_id: UUID, request: Request):
     run = await request.app.state.sessions.store.get_run(str(session_id), str(run_id))
     if run is None:
         raise HTTPException(404, "Run not found")
+    runtime = RunRuntime(request.app.state.sessions.store, str(run_id), request.app.state.agent.tools)
+    run['executions'] = await runtime.ledger()
+    run['resumable'] = run['status'] != 'succeeded' and await runtime.load() is not None
     return run
 
 
@@ -62,6 +67,10 @@ async def session_chat(session_id: UUID, body: SessionChatRequest, request: Requ
         raise HTTPException(400, f"Model unavailable: {model}")
     try:
         return await request.app.state.sessions.chat(str(session_id), str(body.client_message_id), model, body.content)
+    except RunSuspended as exc:
+        runs = await request.app.state.sessions.store.list_runs(str(session_id))
+        run = next(r for r in runs if r['client_message_id'] == str(body.client_message_id))
+        return JSONResponse(status_code=202, content={'run_id': run['id'], 'status': exc.status})
     except KeyError as exc:
         raise HTTPException(404, "Session not found") from exc
     except SessionConflict as exc:
@@ -73,3 +82,70 @@ async def session_chat(session_id: UUID, body: SessionChatRequest, request: Requ
     except Exception as exc:
         logger.exception("session chat failure")
         raise HTTPException(502, "Model request failed") from exc
+
+
+class ExecutionDecision(BaseModel):
+    execution_id: str = Field(min_length=1, max_length=128)
+
+
+class Reconciliation(ExecutionDecision):
+    result: str | None = Field(default=None, max_length=100_000)
+    not_executed: bool = False
+
+
+async def owned_run(request, session_id, run_id):
+    service = request.app.state.sessions
+    run = await service.store.get_run(str(session_id), str(run_id))
+    if run is None:
+        raise HTTPException(404, 'Run not found')
+    return service, run
+
+
+@router.post('/{session_id}/runs/{run_id}/cancel')
+async def cancel_run(session_id: UUID, run_id: UUID, request: Request):
+    service, _ = await owned_run(request, session_id, run_id)
+    try:
+        return await service.cancel_run(str(session_id), str(run_id))
+    except SessionConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post('/{session_id}/runs/{run_id}/resume')
+async def resume_run(session_id: UUID, run_id: UUID, request: Request):
+    service, _ = await owned_run(request, session_id, run_id)
+    try:
+        return await service.resume_run(str(session_id), str(run_id))
+    except RunSuspended as exc:
+        return JSONResponse(status_code=202, content={'run_id': str(run_id), 'status': exc.status})
+    except SessionConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (AgentError, TimeoutError) as exc:
+        raise HTTPException(504, str(exc)) from exc
+    except Exception as exc:
+        logger.exception('resume failed')
+        raise HTTPException(502, 'Run resume failed') from exc
+
+
+@router.post('/{session_id}/runs/{run_id}/approve')
+async def approve_run(session_id: UUID, run_id: UUID, body: ExecutionDecision, request: Request):
+    service, run = await owned_run(request, session_id, run_id)
+    if run['status'] != 'waiting_approval' or str(run_id) in service._active:
+        raise HTTPException(409, 'Run is not awaiting approval')
+    try:
+        await RunRuntime(service.store, str(run_id), service.agent.tools).approve(body.execution_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {'approved': True, 'execution_id': body.execution_id}
+
+
+@router.post('/{session_id}/runs/{run_id}/reconcile')
+async def reconcile_run(session_id: UUID, run_id: UUID, body: Reconciliation, request: Request):
+    service, run = await owned_run(request, session_id, run_id)
+    if run['status'] == 'succeeded' or str(run_id) in service._active:
+        raise HTTPException(409, 'Run cannot be reconciled while active or completed')
+    try:
+        await RunRuntime(service.store, str(run_id), service.agent.tools).resolve(
+            body.execution_id, result=body.result, not_executed=body.not_executed)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {'reconciled': True, 'execution_id': body.execution_id}

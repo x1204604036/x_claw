@@ -90,6 +90,8 @@ class SessionStore:
                 CREATE INDEX IF NOT EXISTS idx_steps_run ON run_steps(run_id, started_at);
             """)
             db.execute(JOB_SCHEMA)
+            from x_claw.agent.runtime import SCHEMA as RUNTIME_SCHEMA
+            db.executescript(RUNTIME_SCHEMA)
             db.executescript(LEARNING_SCHEMA)
             db.executescript(PERSONA_SCHEMA)
             from x_claw.memory.jobs import migrate_jobs
@@ -125,6 +127,10 @@ class SessionStore:
             row = db.execute("SELECT * FROM chat_requests WHERE session_id=? AND client_message_id=?", (session_id, client_message_id)).fetchone()
             if row:
                 return dict(row)
+            active = db.execute("SELECT q.id FROM chat_requests q JOIN runs r ON r.id=q.id WHERE q.session_id=? AND q.status IN ('running','interrupted','waiting_approval','needs_reconciliation') LIMIT 1", (session_id,)).fetchone()
+            if active:
+                from x_claw.memory.service import SessionConflict
+                raise SessionConflict('Resolve or cancel the unfinished run before starting another message')
             request_id = str(uuid.uuid4())
             db.execute("INSERT INTO chat_requests (id,session_id,client_message_id,status,created_at) VALUES (?,?,?,?,?)", (request_id, session_id, client_message_id, "running", time.time()))
             return {"id": request_id, "status": "new"}
@@ -137,6 +143,11 @@ class SessionStore:
         now = time.time()
         turn_id = str(uuid.uuid4())
         def commit(db):
+            db.execute('BEGIN IMMEDIATE')
+            request = db.execute('SELECT status FROM chat_requests WHERE id=?', (request_id,)).fetchone()
+            if request and request['status'] == 'cancelled':
+                from x_claw.agent.runtime import RunSuspended
+                raise RunSuspended('cancelled')
             row = db.execute("SELECT next_seq FROM sessions WHERE id=?", (session_id,)).fetchone()
             if row is None:
                 raise KeyError("session not found")
@@ -168,7 +179,7 @@ class SessionStore:
 
     async def fail(self, request_id: str, error: str) -> None:
         def fail(db):
-            db.execute("UPDATE chat_requests SET status='failed',error=? WHERE id=?", (safe_text(error), request_id))
+            db.execute("UPDATE chat_requests SET status='failed',error=? WHERE id=? AND status NOT IN ('cancelled','succeeded')", (safe_text(error), request_id))
             db.execute("UPDATE runs SET finished_at=? WHERE id=?", (time.time(), request_id))
         await self._call(fail)
 

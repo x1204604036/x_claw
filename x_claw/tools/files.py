@@ -2,8 +2,10 @@
 from pathlib import Path
 from typing import Any
 import asyncio
+import os
+import tempfile
 
-from x_claw.tools.registry import ToolDefinition, ToolRegistry
+from x_claw.tools.registry import ToolDefinition, ToolRegistry, ToolRejected
 
 
 class FileOperations:
@@ -17,12 +19,12 @@ class FileOperations:
 
     def _path(self, value: str) -> Path:
         if not value or Path(value).is_absolute():
-            raise ValueError("path must be a relative path")
+            raise ToolRejected("path must be a relative path")
         candidate = (self.root / value).resolve()
         if not candidate.is_relative_to(self.root):
-            raise ValueError("path is outside TOOL_ROOT")
+            raise ToolRejected("path is outside TOOL_ROOT")
         if any(candidate.is_relative_to(path) for path in self.protected_paths):
-            raise ValueError('path is protected; use the profile management interface')
+            raise ToolRejected('path is protected; use the profile management interface')
         return candidate
 
     async def list_files(self, path: str) -> dict[str, Any]:
@@ -41,13 +43,26 @@ class FileOperations:
     async def write_file(self, path: str, content: str) -> dict[str, Any]:
         target = self._path(path)
         if len(content.encode("utf-8")) > self.MAX_WRITE_BYTES:
-            raise ValueError("content must be text within write limit")
+            raise ToolRejected("content must be text within write limit")
 
         def write() -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            descriptor, temporary = tempfile.mkstemp(prefix='.xclaw-', dir=target.parent)
+            try:
+                with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, target)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
 
-        await asyncio.to_thread(write)
+        task = asyncio.create_task(asyncio.to_thread(write))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
         return {"path": str(target.relative_to(self.root)), "bytes": len(content.encode("utf-8"))}
 
 
