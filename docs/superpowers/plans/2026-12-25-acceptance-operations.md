@@ -38,3 +38,8 @@ Independent review findings fixed: overlapping restore destinations; external sc
 cached-result revalidation; background learning budget attribution; live workflow provider pricing;
 and private permissions after log rollover. Windows CRLF artifact acceptance is normalized while
 hash evidence retains the exact bytes. Existing user .gitignore/workspace changes remain excluded.
+
+Remote CI confirmed Linux 3.11/3.13 and Docker build. Windows runners could create symlinks, exposing
+a previously skipped regression assertion that assumed POSIX symlink/parent traversal semantics.
+The test now compares policy to the file tool's actual resolved destination and separately requires
+denial for direct traversal into a protected symlink. Production path protections are unchanged.

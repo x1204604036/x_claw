@@ -31,7 +31,13 @@ async def check_runtime():
         except OSError:
             print('runtime policy: symlink check skipped (privilege unavailable)')
         else:
-            assert denied.decision('write', {'path': 'link/../secret'}) == 'deny'
+            # Windows may collapse '..' before following a link. Match the actual
+            # file-tool destination rather than assuming POSIX path semantics.
+            from x_claw.tools.files import FileOperations
+            actual = FileOperations(Path(directory))._path('link/../secret')
+            expected = 'deny' if actual.is_relative_to((Path(directory)/'private').resolve()) else 'allow'
+            assert denied.decision('write', {'path': 'link/../secret'}) == expected
+            assert denied.decision('write', {'path': 'link/secret'}) == 'deny'
         await runtime.save({'conversation': [{'role': 'user', 'content': 'private'}]})
         try:
             await runtime.execute('1:0', 'write', {'path': 'a'})
