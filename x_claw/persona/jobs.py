@@ -28,6 +28,9 @@ class PersonaJobs:
             if job_id:
                 sql += ' AND id=?'
                 args.append(job_id)
+            else:
+                # Unified jobs are driven by the memory worker, never a second LLM call.
+                sql += ' AND unified=0'
             row = db.execute(sql + ' ORDER BY source_at,id LIMIT 1', args).fetchone()
             if row is None:
                 return None
@@ -48,6 +51,12 @@ class PersonaJobs:
 
     async def get(self, job_id):
         return await self._call(lambda db: self.decode(db.execute('SELECT * FROM persona_jobs WHERE id=?', (job_id,)).fetchone()))
+
+    async def reject(self, job, error):
+        """A deterministic validation/budget error cannot be repaired by replaying the same plan."""
+        await self._call(lambda db: db.execute(
+            "UPDATE persona_jobs SET status='failed',error=?,lease_until=NULL,finished_at=? WHERE id=? AND claim_token=? AND status='running' AND lease_until>?",
+            (str(error)[:200], time.time(), job['id'], job['claim_token'], time.time())))
 
     async def recent(self):
         return await self._call(lambda db: [self.decode(row) for row in db.execute('SELECT * FROM persona_jobs ORDER BY created_at DESC,id LIMIT 20')])

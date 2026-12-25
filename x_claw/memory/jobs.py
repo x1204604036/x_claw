@@ -13,6 +13,12 @@ JOB_SCHEMA = """CREATE TABLE IF NOT EXISTS memory_jobs (
 )"""
 
 
+def migrate_jobs(db):
+    columns = {row[1] for row in db.execute('PRAGMA table_info(memory_jobs)')}
+    if 'extraction_json' not in columns:
+        db.execute('ALTER TABLE memory_jobs ADD COLUMN extraction_json TEXT')
+
+
 class MemoryJobStore:
     def __init__(self, memories):
         self.memories = memories
@@ -31,8 +37,8 @@ class MemoryJobStore:
             db.execute("BEGIN IMMEDIATE")
             # A worker may die on its final attempt; do not leave that lease stuck forever.
             db.execute("UPDATE memory_jobs SET status='failed',error='worker lease expired',finished_at=? "
-                       "WHERE status='running' AND lease_until<? AND attempts>=3", (now, now))
-            sql = "SELECT * FROM memory_jobs WHERE attempts<3 AND ((status='pending' AND available_at<=?) OR (status='running' AND lease_until<?))"
+                       "WHERE status='running' AND lease_until<? AND attempts>=3 AND extraction_json IS NULL", (now, now))
+            sql = "SELECT * FROM memory_jobs WHERE (attempts<3 OR extraction_json IS NOT NULL) AND ((status='pending' AND available_at<=?) OR (status='running' AND lease_until<?))"
             args = [now, now]
             if job_id:
                 sql += " AND id=?"
@@ -47,11 +53,19 @@ class MemoryJobStore:
 
     async def fail(self, job, error: str):
         now = time.time()
-        terminal = job["attempts"] >= 3
-        await self.memories._call(lambda db: db.execute(
-            "UPDATE memory_jobs SET status=?,error=?,available_at=?,lease_until=NULL,finished_at=? WHERE id=? AND claim_token=? AND status='running'",
-            ("failed" if terminal else "pending", error[:500], now + min(30, 2 ** job["attempts"]),
-             now if terminal else None, job["id"], job["claim_token"])))
+        def fail(db):
+            row = db.execute('SELECT extraction_json FROM memory_jobs WHERE id=?', (job['id'],)).fetchone()
+            terminal = job['attempts'] >= 3 and row is not None and row['extraction_json'] is None
+            db.execute("UPDATE memory_jobs SET status=?,error=?,available_at=?,lease_until=NULL,finished_at=? WHERE id=? AND claim_token=? AND status='running'",
+                       ('failed' if terminal else 'pending', error[:500], now + min(30, 2 ** min(job['attempts'], 5)),
+                        now if terminal else None, job['id'], job['claim_token']))
+        await self.memories._call(fail)
+
+    async def save_extraction(self, job, extraction):
+        now = time.time()
+        return await self.memories._call(lambda db: db.execute(
+            "UPDATE memory_jobs SET extraction_json=? WHERE id=? AND claim_token=? AND status='running' AND lease_until>?",
+            (json.dumps(extraction, ensure_ascii=False), job['id'], job['claim_token'], now)).rowcount > 0)
 
     async def get(self, job_id):
         def fetch(db):

@@ -4,14 +4,14 @@ import json
 import re
 
 from x_claw.context.builder import ContextBuilder
-from x_claw.persona.schema import FIELDS, validate_fields
+from x_claw.persona.schema import FIELDS, validate_fields, allowed_field
 from x_claw.prompts.renderer import DEFAULT_RENDERER
 
 
 TEMPORARY = re.compile(r'这次|本次|本轮|这份|这篇|这封|暂时|仅限|今天|今晚|明天|下周|this time|temporar|tonight|today', re.I)
 PERMANENT = re.compile(r'以后|今后|一直|长期|平时|通常|默认|习惯|主要|一贯|从今天起|从今天开始|from now on|always|permanent', re.I)
 QUESTION = re.compile(r'吗|是不是|是否|什么|怎么|如何|为什么|假如|假设|如果|他说|她说|引用|[？?]|\b(if|suppose|quoted)\b', re.I)
-SETTING = re.compile(r'(你|助手).{0,16}(叫|名字|名称|角色|语气|风格|回答|负责|担任|当|作为|扮演|是|做)|your name|call yourself|you should', re.I)
+SETTING = re.compile(r'(你|助手).{0,16}(叫|名字|名称|角色|语气|风格|回答|负责|担任|当|作为|扮演|是|做|执行|操作|协作|沟通)|your name|call yourself|you should', re.I)
 SECRET = re.compile(r'\b(sk-|tvly-|bearer\s)|api.?key|密码|密钥', re.I)
 
 
@@ -40,6 +40,10 @@ class PersonaExtractor:
         payload = json.loads(raw)
         if not isinstance(payload, dict) or not isinstance(payload.get('changes', []), list):
             raise ValueError('Invalid persona extraction response')
+        return self.validate(payload, user_text)
+
+    @staticmethod
+    def validate(payload, user_text):
         accepted, seen = [], set()
         for change in payload.get('changes', [])[:8]:
             if not isinstance(change, dict):
@@ -47,7 +51,7 @@ class PersonaExtractor:
             document, field, operation, evidence = (change.get(key) for key in ('document', 'field', 'operation', 'evidence'))
             if not all(isinstance(value, str) for value in (document, field, operation, evidence)):
                 continue
-            if document not in FIELDS or field not in FIELDS[document] or operation not in {'set', 'delete'}:
+            if not allowed_field(document, field) or operation not in {'set', 'delete'}:
                 continue
             if not evidence.strip() or evidence not in user_text or QUESTION.search(evidence):
                 continue

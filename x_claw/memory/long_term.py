@@ -80,6 +80,8 @@ class LongTermMemoryStore:
             db.execute("UPDATE long_term_memories SET source_at=updated_at WHERE source_at=0")
             db.execute(JOB_SCHEMA)
             db.execute("CREATE INDEX IF NOT EXISTS idx_memory_jobs_ready ON memory_jobs(status,available_at,source_at)")
+            from x_claw.memory.jobs import migrate_jobs
+            migrate_jobs(db)
         await self._call(init)
         self.path.chmod(0o600)
 

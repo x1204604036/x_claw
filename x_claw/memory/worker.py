@@ -1,6 +1,8 @@
 """Lifecycle-managed worker; its source of truth is the SQLite outbox."""
 import asyncio
 import logging
+import json
+import time
 
 from x_claw.memory.jobs import MemoryJobStore
 
@@ -9,8 +11,9 @@ logger = logging.getLogger(__name__)
 
 
 class MemoryWorker:
-    def __init__(self, memories, extractor, settings):
+    def __init__(self, memories, extractor, settings, *, persona=None):
         self.memories, self.extractor, self.settings = memories, extractor, settings
+        self.persona = persona
         self.jobs = MemoryJobStore(memories)
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
@@ -28,7 +31,7 @@ class MemoryWorker:
 
     async def process_once(self, job_id=None):
         async with self._lock:
-            job = await self.jobs.claim(self.settings.memory_extract_timeout_seconds + 30, job_id)
+            job = await self.jobs.claim(max(self.settings.memory_extract_timeout_seconds, self.settings.persona_timeout_seconds) + 60, job_id)
             if job is None:
                 return False
             try:
@@ -38,7 +41,40 @@ class MemoryWorker:
                 related_ids = {item["id"] for item in related}
                 known = [*related, *(item for item in existing if item["id"] not in related_ids)][:20]
                 diagnostics = {}
-                candidates = await self.extractor.extract(job["model"], self.settings.models[job["model"]], job["user_text"], known, diagnostics=diagnostics)
+                from x_claw.memory.unified import UnifiedExtractor
+                if isinstance(self.extractor, UnifiedExtractor):
+                    from x_claw.persona.jobs import PersonaJobs
+                    persona_jobs = PersonaJobs(self.persona) if self.persona else None
+                    branch = await persona_jobs.get(job['id']) if persona_jobs else None
+                    if job.get('extraction_json'):
+                        extraction = json.loads(job['extraction_json'])
+                    else:
+                        snapshot = await self.persona.snapshot() if branch else None
+                        extraction = await self.extractor.extract(job['model'], job['user_text'], known, snapshot)
+                        # Replay needs the compare-and-set revisions, not another full copy of private profiles.
+                        extraction['snapshot'] = {name: {'revision': snapshot[name]['revision']}
+                                                  for name in ('user', 'soul')} if snapshot else None
+                        if not await self.jobs.save_extraction(job, extraction):
+                            return True
+                    if branch and branch['status'] not in {'succeeded', 'failed'}:
+                        claim = await persona_jobs.claim(60, job['id'])
+                        if claim is None:
+                            raise RuntimeError('Profile branch is leased or backing off')
+                        try:
+                            if claim['plan'] is None:
+                                await self.persona.prepare(claim, extraction['changes'], extraction['snapshot'])
+                            if await self.persona.apply_plan(claim) is None:
+                                raise RuntimeError('Profile branch lease lost')
+                        except ValueError as exc:
+                            # A profile size/schema rejection must not block valid searchable facts.
+                            await persona_jobs.reject(claim, exc)
+                        except BaseException:
+                            # The extraction and any file plan are durable; release only this branch.
+                            await persona_jobs.fail(claim, 'Profile apply failed')
+                            raise
+                    candidates = extraction['memories']
+                else:
+                    candidates = await self.extractor.extract(job["model"], self.settings.models[job["model"]], job["user_text"], known, diagnostics=diagnostics)
                 result = await self.memories.apply_candidates(job["owner_id"], candidates, job["turn_id"], job["source_at"], job=job, diagnostics=diagnostics)
                 logger.info("memory job=%s outcome=%s", job["id"], result)
             except asyncio.CancelledError:
@@ -46,6 +82,10 @@ class MemoryWorker:
                 raise
             except Exception as exc:
                 await self.jobs.fail(job, type(exc).__name__ + ": extraction failed")
+                if self.persona and (await self.jobs.get(job['id']) or {}).get('status') == 'failed':
+                    await self.memories._call(lambda db: db.execute(
+                        "UPDATE persona_jobs SET status='failed',error='Unified extraction failed',finished_at=? WHERE id=? AND status='pending' AND plan_json IS NULL",
+                        (time.time(), job['id'])))
                 logger.warning("memory job=%s attempt=%s error=%s", job["id"], job["attempts"], type(exc).__name__)
             return True
 

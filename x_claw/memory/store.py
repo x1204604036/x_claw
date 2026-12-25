@@ -92,6 +92,10 @@ class SessionStore:
             db.execute(JOB_SCHEMA)
             db.executescript(LEARNING_SCHEMA)
             db.executescript(PERSONA_SCHEMA)
+            from x_claw.memory.jobs import migrate_jobs
+            migrate_jobs(db)
+            if 'unified' not in {row[1] for row in db.execute('PRAGMA table_info(persona_jobs)')}:
+                db.execute('ALTER TABLE persona_jobs ADD COLUMN unified INTEGER NOT NULL DEFAULT 0')
         await self._call(init)
         self.path.chmod(0o600)
 
@@ -141,8 +145,8 @@ class SessionStore:
             response = {"session_id": session_id, "turn_id": turn_id, "run_id": request_id, "model": model, **result}
             if persona_job:
                 source_at = db.execute('SELECT created_at FROM chat_requests WHERE id=?', (request_id,)).fetchone()[0]
-                db.execute('INSERT INTO persona_jobs(id,session_id,model,user_text,source_at,available_at,created_at) VALUES (?,?,?,?,?,?,?)',
-                           (request_id, session_id, model, user_text, source_at, now, now))
+                db.execute('INSERT INTO persona_jobs(id,session_id,model,user_text,source_at,available_at,created_at,unified) VALUES (?,?,?,?,?,?,?,?)',
+                           (request_id, session_id, model, user_text, source_at, now, now, int(memory_job)))
                 response['persona_job_id'] = request_id
             if memory_job:
                 source_at = db.execute("SELECT created_at FROM chat_requests WHERE id=?", (request_id,)).fetchone()[0]

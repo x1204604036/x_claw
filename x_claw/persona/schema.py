@@ -24,13 +24,21 @@ def digest(value):
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
+def allowed_field(document, field):
+    return document in FIELDS and isinstance(field, str) and (
+        field in FIELDS[document] or bool(re.fullmatch(r'extra\.[\w-]{1,64}', field)))
+
+
 def validate_fields(document, fields):
-    if document not in FIELDS or not isinstance(fields, dict) or set(fields) - FIELDS[document]:
+    if document not in FIELDS or not isinstance(fields, dict) or any(not allowed_field(document, key) for key in fields):
         raise ValueError('Unknown profile document or field')
+    if sum(key.startswith('extra.') for key in fields) > 20:
+        raise ValueError('At most 20 profile extensions are allowed per document')
     result = {}
     for key, value in fields.items():
-        if not isinstance(value, str) or not value.strip() or len(value) > 200:
-            raise ValueError(f'{key} must be nonempty text of at most 200 characters')
+        limit = 600 if key.startswith('extra.') else 200
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            raise ValueError(f'{key} must be nonempty text of at most {limit} characters')
         result[key] = value.strip()
         if key == 'timezone':
             try:
@@ -44,7 +52,11 @@ def render_document(document, fields, notes=''):
     fields = validate_fields(document, fields)
     if not isinstance(notes, str):
         raise ValueError('Profile notes must be text')
-    header = yaml.safe_dump(fields, allow_unicode=True, sort_keys=True).strip()
+    header_fields = {key: value for key, value in fields.items() if not key.startswith('extra.')}
+    extensions = {key[6:]: value for key, value in fields.items() if key.startswith('extra.')}
+    if extensions:
+        header_fields['extensions'] = extensions
+    header = yaml.safe_dump(header_fields, allow_unicode=True, sort_keys=True).strip()
     return f'---\n{header}\n---\n\n{notes.strip()}\n'
 
 
@@ -58,7 +70,18 @@ def parse_document(document, raw, max_bytes=8192):
         fields = yaml.safe_load(match[1])
     except yaml.YAMLError as exc:
         raise ValueError('Invalid profile YAML') from exc
-    fields = validate_fields(document, fields if fields is not None else {})
+    if fields is None:
+        fields = {}
+    if not isinstance(fields, dict):
+        raise ValueError('Profile YAML must be a mapping')
+    extensions = fields.pop('extensions', {})
+    if not isinstance(extensions, dict) or any(not isinstance(key, str) for key in extensions):
+        raise ValueError('Profile extensions must be a topic-to-text mapping')
+    for key, value in extensions.items():
+        if 'extra.' + key in fields:
+            raise ValueError('Duplicate profile extension')
+        fields['extra.' + key] = value
+    fields = validate_fields(document, fields)
     return {'fields': fields, 'notes': match[2].strip(), 'revision': digest(raw)}
 
 

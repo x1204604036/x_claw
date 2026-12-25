@@ -53,6 +53,10 @@ class MemoryExtractor:
             raise ValueError("Memory extraction response is not JSON") from exc
         if not isinstance(payload, dict) or not isinstance(payload.get("memories"), list):
             raise ValueError("Memory extraction response has no memories list")
+        return self.validate(payload, user_text, existing, known, diagnostics=diagnostics)
+
+    @staticmethod
+    def validate(payload, user_text, existing, known, *, diagnostics=None):
         result = []
         supplied_ids = {entry["id"] for entry in known if entry["id"]}
         known_by_id = {item["id"]: item for item in existing if item.get("id") in supplied_ids}

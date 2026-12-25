@@ -33,6 +33,8 @@ from x_claw.memory.long_term import LongTermMemoryStore
 from x_claw.memory.service import SessionService
 from x_claw.memory.embedding import EmbeddingClient
 from x_claw.memory.semantic import SemanticMemory
+from x_claw.memory.unified import UnifiedExtractor
+from x_claw.memory.worker import MemoryWorker
 from x_claw.prompts.renderer import PromptRenderer
 from x_claw.observability.tracing import http_request_id
 
@@ -73,6 +75,10 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                               persona=persona if settings.persona_enabled else None)
     persona_worker = PersonaWorker(persona, PersonaExtractor(registry, settings, prompts), settings) if settings.persona_enabled and settings.persona_learning_enabled else None
     sessions.persona_worker = persona_worker
+    # One inference owns both new outbox branches. PersonaWorker only drains legacy tasks.
+    sessions.extractor = UnifiedExtractor(registry, settings, prompts)
+    sessions.memory_worker = MemoryWorker(memories, sessions.extractor, settings,
+                                         persona=persona if persona_worker else None)
     learning_store = LearningStore(store, skills)
     skill_worker = None
     if settings.skills_enabled and settings.skill_learning_enabled:

@@ -27,7 +27,7 @@ class RestoreProfile(BaseModel):
 
 class UnlockProfile(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    fields: list[str] = Field(min_length=1, max_length=6)
+    fields: list[str] = Field(min_length=1, max_length=26)
     expected_revision: str
 
 
@@ -42,7 +42,8 @@ async def inspect(request: Request):
     state = await store_for(request).inspect()
     return {**state, 'root': str(request.app.state.settings.persona_root),
             'learning_enabled': request.app.state.settings.persona_learning_enabled,
-            'allowed_fields': {name: sorted(fields) for name, fields in FIELDS.items()}}
+            'allowed_fields': {name: sorted(fields) for name, fields in FIELDS.items()},
+            'extensions': {'prefix': 'extra.', 'max_entries': 20, 'max_value_length': 600}}
 
 
 @router.get('/jobs')

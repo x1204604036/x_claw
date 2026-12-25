@@ -21,7 +21,7 @@ const names={user:'用户资料 · USER.md',soul:'助手设定 · SOUL.md'};
 const fieldLabels={preferred_name:'称呼',timezone:'时区',language:'回答语言',response_style:'通用回答偏好',occupation:'职业',location:'常住地',name:'助手名称',role:'助手角色',tone:'助手语气'};
 const statuses={pending:'等待提取',running:'正在处理',succeeded:'已处理',failed:'处理失败'};
 const outcomes={applied:'资料已保存',no_changes:'无资料变更或字段受保护',stale:'文件发生变化，已放弃旧变更'};
-const examples={user:'---\npreferred_name: 小林\nlanguage: zh-CN\ntimezone: Asia/Shanghai\nresponse_style: 简洁，先说结论\n---\n\n主要使用 Python 开发个人项目。\n',soul:'---\nname: 小爪\nrole: 编程与日常事务助手\ntone: 直接、友好、清楚\n---\n\n不确定时说明不确定。区分建议、已执行操作和验证结果。\n'};
+const examples={user:'---\npreferred_name: 小林\nlanguage: zh-CN\ntimezone: Asia/Shanghai\nresponse_style: 简洁，先说结论\nextensions:\n  expertise: 编程初学者，解释代码时说明基础概念\n---\n\n主要使用 Python 开发个人项目。\n',soul:'---\nname: 小爪\nrole: 编程与日常事务助手\ntone: 直接、友好、清楚\nextensions:\n  collaboration: 执行操作前先说明计划\n---\n\n不确定时说明不确定。区分建议、已执行操作和验证结果。\n'};
 function text(tag,value,className=''){const n=document.createElement(tag);n.textContent=value;n.className=className;return n;}
 async function api(path='',options={}){const response=await fetch('/api/persona'+path,{...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});const data=await response.json();if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}
 function action(label,fn,secondary=true){const b=text('button',label,secondary?'secondary':'');b.type='button';b.addEventListener('click',async()=>{b.disabled=true;try{await fn();}catch(error){$('status').textContent=error.message;$('status').className='error';}finally{b.disabled=false;}});return b;}
@@ -37,7 +37,7 @@ function makeEditor(name){
  controls.append(action('放弃草稿',async()=>{editor.dirty=false;await load();}));
  controls.append(action('填入示例',async()=>{input.value=examples[name];editor.dirty=true;badge.textContent='示例仅填入编辑器，保存后生效';}));
  controls.append(action('历史版本',async()=>{const versions=await api('/'+name+'/history');history.replaceChildren();for(const row of versions){const detail=document.createElement('details');detail.append(text('summary',`${new Date(row.created_at*1000).toLocaleString()} · ${row.source} · ${row.revision.slice(0,10)}`),text('pre',row.raw));detail.append(action('恢复这个版本',async()=>{await api('/'+name+'/restore',{method:'POST',body:JSON.stringify({history_id:row.id,expected_revision:editor.revision})});editor.dirty=false;history.replaceChildren();await load();$('status').textContent='历史版本已恢复。';}));history.append(detail);}}));
- card.append(controls,text('p','正文由你手动维护；自动提取仅更新顶部允许的字段。','hint'),history);$('documents').append(card);
+ card.append(controls,text('p','正文由你手动维护；自动提取可更新核心字段和 extensions 下的稳定主题条目。扩展条目同样支持保护、解锁和历史恢复。','hint'),history);$('documents').append(card);
 }
 async function loadJobs(){const jobs=await api('/jobs');$('jobs').replaceChildren();for(const job of jobs){const li=text('li',`${new Date(job.created_at*1000).toLocaleString()} · ${statuses[job.status]} · ${outcomes[job.result?.outcome]||job.error||''}`);if(job.result?.updated){const changed=Object.entries(job.result.updated).flatMap(([name,fields])=>fields.map(field=>`${name==='user'?'用户':'助手'}：${fieldLabels[field]||field}`));if(changed.length)li.append(text('p',changed.join('；'),'meta'));}if(job.result?.skipped?.length)li.append(text('p','部分字段受保护或文件版本已变化，可检查资料后手动编辑。','meta'));$('jobs').append(li);}if(!jobs.length)$('jobs').append(text('li','暂无提取任务。'));}
 async function load(){

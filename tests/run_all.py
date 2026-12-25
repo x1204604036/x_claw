@@ -35,8 +35,10 @@ from tests.persona.test_runtime import check_persona_runtime
 from tests.persona.test_api import check_persona_api
 from tests.persona.test_guards import check_persona_guards
 from tests.persona.test_recovery import check_persona_recovery
+from tests.memory.test_unified import check_unified
 
 async def main() -> None:
+    await check_unified()
     await check_persona_store()
     await check_persona_learning()
     await check_persona_runtime()

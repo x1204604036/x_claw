@@ -49,11 +49,17 @@ async def check_persona_recovery():
         another.mkdir()
         target = root / 'untouched.txt'
         target.write_text('private file')
-        (another / 'USER.md').symlink_to(target)
-        fallback = PersonaStore(another, sessions, max_prompt_bytes=2000)
-        await fallback.initialize()
-        assert (await fallback.snapshot())['errors']
-        assert target.read_text() == 'private file'
+        try:
+            (another / 'USER.md').symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) != 1314:
+                raise
+            print('persona/recovery: symlink check skipped (Windows symlink privilege unavailable)')
+        else:
+            fallback = PersonaStore(another, sessions, max_prompt_bytes=2000)
+            await fallback.initialize()
+            assert (await fallback.snapshot())['errors']
+            assert target.read_text() == 'private file'
     print('persona/recovery: ok')
 
 

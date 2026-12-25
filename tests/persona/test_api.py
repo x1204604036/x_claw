@@ -19,13 +19,16 @@ async def check_persona_api():
         root = Path(directory)
         settings = replace(load_test_settings({}), database=root / 'sessions.db', tool_root=root / 'tools',
                            log_file=root / 'app.log', model_io_log_file=root / 'model.log', request_flow_log_file=root / 'flow.log')
+        extraction_calls = 0
         async def respond(request):
+            nonlocal extraction_calls
             body = json.loads(request.content)
             messages = body['messages']
             if body.get('tools'):
                 system = messages[0]['content']
                 answer = '小爪认识小林' if '"name":"小爪"' in system and '"preferred_name":"小林"' in system else '默认助手'
                 return httpx.Response(200, json={'choices': [{'message': {'content': answer}}]})
+            extraction_calls += 1
             try:
                 payload = json.loads(messages[1]['content'])
             except ValueError:
@@ -64,6 +67,7 @@ async def check_persona_api():
                                 break
                             await asyncio.sleep(.01)
                     assert job['status'] == 'succeeded' and job['result']['outcome'] == 'applied', job
+                    assert extraction_calls == 1, 'USER/SOUL and long-term memory must share inference'
                     assert (await client.post(f'/api/sessions/{sid}/chat', json=message)).json() == response.json()
                     assert len((await client.get('/api/persona/jobs')).json()) == 1
                     assert (await client.get('/api/persona')).json()['soul']['fields']['name'] == '小爪'

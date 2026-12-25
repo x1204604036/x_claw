@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from x_claw.persona.schema import DEFAULTS, FIELDS, FILENAMES, digest, parse_document, prompt_text, render_document
+from x_claw.persona.schema import DEFAULTS, FIELDS, FILENAMES, digest, parse_document, prompt_text, render_document, allowed_field, validate_fields
 
 
 class PersonaConflict(ValueError):
@@ -204,7 +204,7 @@ class PersonaStore:
         return await self.update(document, row['raw'], expected_revision=expected_revision)
 
     async def unlock(self, document, fields, *, expected_revision):
-        if document not in FIELDS or not fields or set(fields) - FIELDS[document]:
+        if document not in FIELDS or not fields or any(not allowed_field(document, field) for field in fields):
             raise ValueError('Unknown profile field')
         async with self._lock:
             def unlock(db):
@@ -243,8 +243,10 @@ class PersonaStore:
                 documents, skipped = {}, []
                 for change in changes:
                     name, field = change['document'], change['field']
-                    if name not in FIELDS or field not in FIELDS[name]:
+                    if not allowed_field(name, field):
                         continue
+                    if change['operation'] == 'set':
+                        validate_fields(name, {field: change['value']})
                     state = db.execute('SELECT * FROM persona_fields WHERE document=? AND field=?', (name, field)).fetchone()
                     if fresh[name]['revision'] != snapshot[name]['revision'] or any(error['document'] in {name, 'all'} for error in fresh['errors']):
                         skipped.append(f'{name}.{field}:changed')
