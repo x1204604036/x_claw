@@ -1,0 +1,9 @@
+.git
+.env
+.test-deps
+.test-tmp
+.venv
+data
+logs
+workspace
+**/__pycache__

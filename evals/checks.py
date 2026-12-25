@@ -15,6 +15,8 @@ def evaluate(case: dict[str, Any], http_status: int, body: dict[str, Any], run: 
         checks.append({"name": name, "passed": bool(passed), "detail": "" if passed else detail})
 
     check("http_status", http_status == expected.get("http_status", 200), f"got {http_status}")
+    if 'task_status' in expected:
+        check('task_status', body.get('task_status') == expected['task_status'], 'task acceptance did not pass')
     if expected.get("response_json") or "response_schema" in expected:
         try:
             payload = parse_json(body.get("content", ""))

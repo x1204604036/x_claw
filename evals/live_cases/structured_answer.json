@@ -1,0 +1,6 @@
+{
+  "id": "live-structured-answer", "modes": ["live"],
+  "input": "只返回合法 JSON 对象，计算 17+25，使用 answer 字段，不要 Markdown。",
+  "acceptance": {"response_schema": {"type":"object","properties":{"answer":{"const":42}},"required":["answer"],"additionalProperties":false}},
+  "expect": {"task_status":"succeeded","response_json":true,"response_schema":{"type":"object","properties":{"answer":{"const":42}},"required":["answer"]},"max_model_steps":2}
+}

@@ -4,7 +4,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from x_claw.agent.acceptance import validate_contract
+from x_claw.models.accounting import BudgetExceeded
 
 from x_claw.agent.react import AgentError
 from x_claw.context.builder import ContextTooLong
@@ -20,6 +22,16 @@ class SessionChatRequest(BaseModel):
     client_message_id: UUID
     model: str | None = None
     content: str = Field(min_length=1)
+    acceptance: dict = Field(default_factory=dict)
+
+    @field_validator('acceptance')
+    @classmethod
+    def valid_acceptance(cls, value):
+        try:
+            validate_contract(value)
+        except Exception as exc:
+            raise ValueError('Invalid acceptance contract') from exc
+        return value
 
 
 @router.post("")
@@ -56,7 +68,8 @@ async def get_run(session_id: UUID, run_id: UUID, request: Request):
         raise HTTPException(404, "Run not found")
     runtime = RunRuntime(request.app.state.sessions.store, str(run_id), request.app.state.agent.tools)
     run['executions'] = await runtime.ledger()
-    run['resumable'] = run['status'] != 'succeeded' and await runtime.load() is not None
+    run['resumable'] = run['status'] not in {'succeeded', 'acceptance_failed'} and await runtime.load() is not None
+    run['usage'] = await request.app.state.models.accounting.summary(str(run_id))
     return run
 
 
@@ -66,7 +79,9 @@ async def session_chat(session_id: UUID, body: SessionChatRequest, request: Requ
     if model not in {item["name"] for item in request.app.state.models.available()}:
         raise HTTPException(400, f"Model unavailable: {model}")
     try:
-        return await request.app.state.sessions.chat(str(session_id), str(body.client_message_id), model, body.content)
+        return await request.app.state.sessions.chat(str(session_id), str(body.client_message_id), model, body.content, acceptance=body.acceptance)
+    except BudgetExceeded as exc:
+        raise HTTPException(429, str(exc)) from exc
     except RunSuspended as exc:
         runs = await request.app.state.sessions.store.list_runs(str(session_id))
         run = next(r for r in runs if r['client_message_id'] == str(body.client_message_id))
@@ -115,6 +130,8 @@ async def resume_run(session_id: UUID, run_id: UUID, request: Request):
     service, _ = await owned_run(request, session_id, run_id)
     try:
         return await service.resume_run(str(session_id), str(run_id))
+    except BudgetExceeded as exc:
+        raise HTTPException(429, str(exc)) from exc
     except RunSuspended as exc:
         return JSONResponse(status_code=202, content={'run_id': str(run_id), 'status': exc.status})
     except SessionConflict as exc:

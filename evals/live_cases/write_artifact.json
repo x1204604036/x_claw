@@ -1,0 +1,6 @@
+{
+  "id": "live-write-artifact", "modes": ["live"],
+  "input": "创建 result.json，内容必须是 JSON 对象，字段 status 为字符串 ok，字段 count 为数字 3。写入后读取验证再回复完成。",
+  "acceptance": {"files":{"result.json":{"json_schema":{"type":"object","properties":{"status":{"const":"ok"},"count":{"const":3}},"required":["status","count"]}}}},
+  "expect": {"task_status":"succeeded","required_tools":["write_file","read_file"],"max_model_steps":6,"max_tool_steps":8,"files":{"result.json":{"contains":["status","count"]}}}
+}

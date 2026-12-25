@@ -46,7 +46,7 @@ def _scripted_transport(case: dict[str, Any], requests: list[dict[str, Any]]) ->
 
 async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Settings | None = None,
                    model: str | None = None, model_client_override: httpx.AsyncClient | None = None,
-                   prompt_dir: Path | None = None) -> dict[str, Any]:
+                   prompt_dir: Path | None = None, accounting=None) -> dict[str, Any]:
     case_started = time.perf_counter()
     if mode not in {"scripted", "live"}:
         raise ValueError(f"unknown evaluation mode: {mode}")
@@ -59,7 +59,7 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
     target = case.get("target", "agent")
     if target == "memory_extraction":
         from evals.memory import run_memory_case
-        return await run_memory_case(case, mode, base, selected_model, prompt_dir, model_client_override, _scripted_transport)
+        return await run_memory_case(case, mode, base, selected_model, prompt_dir, model_client_override, _scripted_transport, accounting=accounting)
     if target != "agent":
         raise ValueError(f"unknown evaluation target: {target}")
     with tempfile.TemporaryDirectory(prefix="xclaw-eval-") as directory:
@@ -71,13 +71,14 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
         isolated = replace(base, default_model=selected_model, tool_root=tool_root,
+                           skill_learning_enabled=False, persona_learning_enabled=False, memory_learning_enabled=False,
                            database=root / "sessions.db", log_file=root / "app.log",
                            model_io_log_file=root / "model.log", request_flow_log_file=root / "flow.log")
         requests: list[dict[str, Any]] = []
         model_client = httpx.AsyncClient(transport=_scripted_transport(case, requests)) if mode == "scripted" else model_client_override
         registry = ObservedRegistry(isolated, model_client)
         snapshot_prompts(root / "prompts", prompt_dir)
-        app = create_app(isolated, registry, prompts=PromptRenderer(root / "prompts"))
+        app = create_app(isolated, registry, prompts=PromptRenderer(root / "prompts"), accounting=accounting)
         try:
             async with app.router.lifespan_context(app):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://eval") as client:
@@ -94,7 +95,7 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
                     token = evaluating.set(True)
                     try:
                         response = await client.post(f"/api/sessions/{session_id}/chat", json={
-                            "client_message_id": str(uuid.uuid4()), "model": selected_model, "content": case["input"],
+                            "client_message_id": str(uuid.uuid4()), "model": selected_model, "content": case["input"], "acceptance": case.get('acceptance', {}),
                         })
                     finally:
                         evaluating.reset(token)
@@ -109,6 +110,7 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
                         "id": case["id"], "mode": mode, "model": selected_model, "target": target,
                         "passed": passed, "checks": checks,
                         "run_id": run["id"] if run else None,
+                        "usage": await registry.accounting.summary(run['id']) if run else None,
                         "failure_trace": run if not passed else None,
                         "chat_duration_ms": chat_duration,
                         "model_duration_ms": round(sum(call["duration_ms"] for call in registry.calls), 3),
@@ -130,12 +132,18 @@ async def run_suite(cases: list[dict[str, Any]], *, mode: str = "scripted", sett
         raise ValueError("repeat must be a positive integer")
     results = []
     with tempfile.TemporaryDirectory(prefix="xclaw-prompts-") as directory:
-        snapshot_prompts(Path(directory), prompt_dir)
+        from x_claw.memory.store import SessionStore
+        from x_claw.models.accounting import Accounting
+        shared_store = SessionStore(Path(directory)/'accounting.db')
+        await shared_store.initialize()
+        shared = Accounting(shared_store, settings or Settings.load(environ={'DEFAULT_MODEL':'ollama'}))
+        prompt_path = Path(directory)/'prompts'
+        snapshot_prompts(prompt_path, prompt_dir)
         for case in cases:
             for repetition in range(1, repeat + 1):
                 started = time.perf_counter()
                 try:
-                    result = await run_case(case, mode=mode, settings=settings, model=model, prompt_dir=Path(directory))
+                    result = await run_case(case, mode=mode, settings=settings, model=model, prompt_dir=prompt_path, accounting=shared)
                 except Exception as exc:
                     result = {"id": case["id"], "mode": mode, "model": model, "passed": False,
                               "checks": [{"name": "execution", "passed": False, "detail": safe_text(f"{type(exc).__name__}: {exc}")}],

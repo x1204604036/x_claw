@@ -14,6 +14,9 @@ def _relative_path(value: str) -> bool:
 
 
 def validate_case(case: dict[str, Any], source: Path) -> None:
+    if 'acceptance' in case:
+        from x_claw.agent.acceptance import validate_contract
+        validate_contract(case['acceptance'])
     if not isinstance(case.get("id"), str) or not case["id"].strip():
         raise ValueError(f"{source}: case needs a nonempty id")
     if not isinstance(case.get("input"), str) or not case["input"].strip():

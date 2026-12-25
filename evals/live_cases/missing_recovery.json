@@ -1,0 +1,6 @@
+{
+  "id":"live-missing-recovery","modes":["live"],
+  "input":"先读取 input.txt。如果文件不存在，创建 status.txt，内容严格为 missing（无换行）。如果存在则内容写 present。最后回复已完成。",
+  "acceptance":{"files":{"status.txt":{"equals":"missing"}}},
+  "expect":{"task_status":"succeeded","required_tools":["read_file","write_file"],"max_model_steps":6}
+}

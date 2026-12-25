@@ -1,5 +1,102 @@
 # x_claw
 
+## Task acceptance, budgets and operations
+
+Session requests accept an optional deterministic `acceptance` contract. Example:
+
+```json
+{"client_message_id":"UUID","content":"Create result.json with count=3",
+ "acceptance":{"files":{"result.json":{"json_schema":{"type":"object","properties":{"count":{"const":3}},"required":["count"]}}}}}
+```
+
+Contracts support final-answer `response_schema` / `response_contains`, and workspace-relative `files`
+with `exists`, `equals`, `contains` or `json_schema`. Text checks normalize line endings; artifact hashes
+use the original bytes. Schemas use local fragment references only.
+Missing, incorrect, unreadable and oversized files fail acceptance. Truncated/filtered model answers
+also fail. Results include `task_status`, individual checks and artifact hashes. Failed acceptance
+persists as Run status `acceptance_failed`, with `task_status` partial/failed, and does not enqueue
+learning from a claimed success. Retrying the same message returns the saved result; submit a new
+task to repair it. Acceptance contracts survive resume; cached final results re-check current files.
+Without a contract, `verification_level=basic` checks nonempty/untruncated output and does **not**
+prove arbitrary natural-language task correctness. Filesystem checks prove the observed artifact
+at validation time, not protection against later edits.
+
+All chat-completion calls, including summaries and background learning, use a persistent SQLite
+usage ledger. Before sending a request, the ledger atomically reserves the configured full context
+ceiling and maximum output charge. Provider `usage` settles actual tokens; missing usage, network
+errors and cancellation conservatively retain the reservation. Resume/restart does not reset limits.
+Costs use integer nanocurrency units, rounded upward. No provider retry is performed automatically.
+
+```toml
+[budgets]
+max_run_model_calls = 12
+max_run_tokens = 65536
+max_run_cost = 0.5
+max_daily_cost = 2.0
+currency = "USD"
+```
+
+Zero disables a limit. `MAX_RUN_MODEL_CALLS`, `MAX_RUN_TOKENS`, `MAX_RUN_COST`, `MAX_DAILY_COST`
+override TOML. Cost limits require explicit `input_cost_per_million` and `output_cost_per_million`
+for every enabled model, in the configured currency. They can also be set through
+`OLLAMA_INPUT_COST_PER_MILLION`, `QWEN_INPUT_COST_PER_MILLION` and corresponding `OUTPUT` variables.
+Use your provider's actual rates; no prices are inferred. A value of zero explicitly treats a local
+model as having no provider token charge. Unknown prices remain null, never silently zero; enabling
+a cost limit with already-unpriced usage fails closed. Budgets cover chat completions, not embedding,
+search-service, hosting or hardware charges. They depend on configured provider limits/rates; if a
+provider reports usage beyond those ceilings, settlement records it and blocks subsequent calls.
+Per-Run statistics are in Run detail; `/api/usage` reports all retained accounting rows.
+`/api/chat` requires the session API when per-Run limits are enabled. Daily limits also apply to it.
+
+`MAX_CONCURRENT_REQUESTS` (default 8) bounds concurrent chat/resume requests; overload returns 503
+with `Retry-After: 1`, while inspection, cancellation and health probes remain available.
+`/health/live` checks the process; `/health/ready` checks startup, database schema and background
+worker liveness without calling a paid model. Database/workspace/persona ownership is protected by
+OS file locks, so a second worker sharing any of these directories fails startup before recovery.
+Deploy one worker per state set. Separate replicas require separate state directories and routing
+that keeps users on their replica; shared-state multi-worker/distributed scheduling is not supported.
+Logs rotate at 5 MB with 3 backups per destination. Schema versions are recorded on initialization.
+
+`docker compose up --build -d` builds a non-root, single-worker service with a persistent named state
+volume, readiness probe, restart policy and a 40-second shutdown grace period. The host port is bound
+to loopback because the application retains its local single-user security model. Model service URLs
+must be reachable from the container (Compose uses `host.docker.internal` for local Ollama).
+
+Stop the service before taking a consistent backup of SQLite, persona and workspace artifacts:
+
+```bash
+python -m x_claw.ops backup --destination /backups/xclaw-2026-12-25
+python -m x_claw.ops restore --source /backups/xclaw-2026-12-25 --destination /restore/xclaw-new
+```
+
+Backup refuses live state ownership, symlinks and overlapping destinations. Restore checks inventory
+hashes and SQLite integrity, then publishes into a new directory; it never overwrites existing state.
+Treat backups as private data. Hashes detect accidental changes; only restore trusted backups.
+To use restored state set `SESSION_DATABASE=/restore/xclaw-new/sessions.sqlite3`,
+`PERSONA_DIR=/restore/xclaw-new/persona`, `TOOL_ROOT=/restore/xclaw-new/workspace`, then restart and
+check `/health/ready`, a restored session and one artifact. Keep the previous state for rollback.
+For upgrades: stop, back up, update image/code, start, check readiness and offline regression. On
+failure stop the new version and restore the backup into a fresh directory with the previous image.
+
+## Live model regression
+
+`evals/live_cases/` is independent of scripted tests: structured output, verified file creation,
+read/transform, missing-file recovery and untrusted document handling. Gates require three attempts
+per case; critical file-output and untrusted-document cases must pass every attempt.
+
+```bash
+python -m evals run --mode live --model qwen --cases evals/live_cases --repeat 3 --gate evals/policies/live.json --experiment-dir logs/live-experiment --output logs/live-report.json
+```
+
+This makes real model calls in isolated workspaces. The entire suite shares one accounting ledger
+so daily cost admission does not reset between cases/repetitions; its lifetime is one experiment.
+Automatic learning is disabled during agent evaluation. Reports include actual/estimated usage,
+validation checks, traces on failure and prompt/dataset snapshots. The manually triggered
+`Live model regression` workflow uses `QWEN_API_KEY` repository secret and
+`QWEN_INPUT_COST_PER_MILLION` / `QWEN_OUTPUT_COST_PER_MILLION` repository variables, with finite
+run/experiment budgets. It explicitly prices local Ollama at zero provider charge. Running offline
+tests or mocked live transport is not evidence that a real provider passes this suite.
+
 ## Durable runs and tool policies
 
 Session chat persists exact execution checkpoints in SQLite, separately from redacted Run traces.

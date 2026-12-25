@@ -55,9 +55,10 @@
       const run = await response.json();
       const lines = [`Run ${run.id} · ${run.status} · ${run.model}`];
       if (run.error) lines.push(`错误：${run.error}`);
+      if (run.usage) lines.push(`用量：${JSON.stringify(run.usage)}`);
       controls.replaceChildren();
       button('刷新进度', () => showRun(runId));
-      if (run.status !== 'succeeded' && run.status !== 'cancelled') button('取消', () => control(runId, 'cancel'));
+      if (!['succeeded', 'acceptance_failed', 'cancelled'].includes(run.status)) button('取消', () => control(runId, 'cancel'));
       if (run.resumable && run.status !== 'running') button('继续执行', () => control(runId, 'resume'));
       for (const execution of run.executions || []) {
         lines.push(`\n工具 ${execution.execution_id} · ${execution.name} · ${execution.status}`);

@@ -1,6 +1,20 @@
 """Application logging."""
 import logging
+import os
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+
+class PrivateRotatingFileHandler(RotatingFileHandler):
+    """New active logs keep private permissions after every rollover."""
+    def _open(self):
+        descriptor = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.chmod(self.baseFilename, 0o600)
+            return os.fdopen(descriptor, 'a', encoding=self.encoding, errors=self.errors)
+        except BaseException:
+            os.close(descriptor)
+            raise
 
 
 def setup_logging(path: Path, name: str = "x_claw") -> logging.Logger:
@@ -12,7 +26,7 @@ def setup_logging(path: Path, name: str = "x_claw") -> logging.Logger:
     for handler in logger.handlers[:]:
         logger.removeHandler(handler)
         handler.close()
-    handler = logging.FileHandler(path, encoding="utf-8")
+    handler = PrivateRotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
     path.chmod(0o600)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
@@ -29,7 +43,7 @@ def setup_request_flow_logging(path: Path) -> logging.Logger:
     for handler in logger.handlers[:]:
         logger.removeHandler(handler)
         handler.close()
-    handler = logging.FileHandler(path, encoding="utf-8")
+    handler = PrivateRotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
     path.chmod(0o600)
     handler.setFormatter(logging.Formatter("%(asctime)s %(filename)s:%(lineno)d %(levelname)s %(message)s"))
     logger.addHandler(handler)
@@ -48,7 +62,7 @@ class ModelIOHandler(logging.Handler):
         handler = self._files.get(path)
         if handler is None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            handler = logging.FileHandler(path, encoding="utf-8")
+            handler = PrivateRotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
             path.chmod(0o600)
             handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
             self._files[path] = handler

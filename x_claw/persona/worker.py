@@ -1,5 +1,6 @@
 """Apply explicit profile edits asynchronously without blocking chat completion."""
 import asyncio
+from x_claw.observability.tracing import run_context
 import logging
 
 from x_claw.persona.jobs import PersonaJobs
@@ -28,6 +29,7 @@ class PersonaWorker:
             job = await self.jobs.claim(self.settings.persona_timeout_seconds + 30, job_id)
             if job is None:
                 return False
+            usage_context = run_context.set((job['id'], 'persona_learning'))
             try:
                 if job['plan'] is None:
                     snapshot = await self.store.snapshot()
@@ -39,6 +41,8 @@ class PersonaWorker:
             except Exception as exc:
                 await self.jobs.fail(job, type(exc).__name__ + ': profile update failed')
                 logger.warning('persona job=%s attempt=%s error=%s', job['id'], job['attempts'], type(exc).__name__)
+            finally:
+                run_context.reset(usage_context)
             return True
 
     async def run(self):

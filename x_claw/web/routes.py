@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from x_claw.agent.react import AgentError
+from x_claw.models.accounting import BudgetExceeded
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -54,9 +55,34 @@ async def models(request: Request):
     return {"models": request.app.state.models.available(), "default": request.app.state.settings.default_model}
 
 
+@router.get('/health/live')
+async def live():
+    return {'status': 'alive'}
+
+
+@router.get('/health/ready')
+async def ready(request: Request):
+    from fastapi.responses import JSONResponse
+    healthy = request.app.state.ready and all(not t.done() for t in request.app.state.background_tasks)
+    try:
+        version = await request.app.state.sessions.store._call(lambda db: db.execute('SELECT version FROM schema_versions WHERE version=2').fetchone())
+        healthy = healthy and version is not None
+    except Exception:
+        healthy = False
+    return JSONResponse(status_code=200 if healthy else 503, content={
+        'status': 'ready' if healthy else 'unavailable',
+        'active_requests': request.app.state.admission.active,
+        'request_limit': request.app.state.admission.limit})
+
+
+@router.get('/api/usage')
+async def usage(request: Request):
+    return await request.app.state.models.accounting.summary()
+
+
 @router.post("/api/chat")
 async def chat(body: ChatRequest, request: Request):
-    if request.app.state.settings.tool_policy:
+    if request.app.state.settings.tool_policy or request.app.state.settings.max_run_cost or request.app.state.settings.max_run_tokens or request.app.state.settings.max_run_model_calls:
         raise HTTPException(409, 'Tool policy requires the session chat API for durable approvals and recovery')
     if body.messages[-1].role != "user":
         raise HTTPException(422, "last message must be from user")
@@ -72,6 +98,8 @@ async def chat(body: ChatRequest, request: Request):
         if persona is not None:
             result['persona'] = {'revisions': {name: persona[name]['revision'] for name in ('user', 'soul')}, 'warnings': persona['errors']}
         return {"model": model, **result}
+    except BudgetExceeded as exc:
+        raise HTTPException(429, str(exc)) from exc
     except AgentError as exc:
         raise HTTPException(504, str(exc)) from exc
     except Exception as exc:

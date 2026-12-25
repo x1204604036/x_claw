@@ -32,11 +32,11 @@ class Agent:
                   persona: dict[str, Any] | None = None,
                   trace: Callable[[int, str, Any], Awaitable[None]] | None = None,
                   before_tool: Callable[[], Awaitable[None]] | None = None,
-                  tracer: RunTracer | None = None, runtime=None) -> dict[str, Any]:
+                  tracer: RunTracer | None = None, runtime=None, acceptance=None) -> dict[str, Any]:
         if runtime is not None:
             from x_claw.agent.durable import run_durable
             return await run_durable(self, runtime, model, messages, context=context, model_config=model_config,
-                history_groups=history_groups, memories=memories, skills=skills, persona=persona, trace=trace, tracer=tracer)
+                history_groups=history_groups, memories=memories, skills=skills, persona=persona, trace=trace, tracer=tracer, acceptance=acceptance)
         conversation = messages[:]
         groups = history_groups or []
         tool_events: list[dict[str, Any]] = []

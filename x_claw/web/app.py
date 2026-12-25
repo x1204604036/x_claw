@@ -1,6 +1,7 @@
 """Application assembly and lifecycle."""
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 import asyncio
 import logging
 import time
@@ -37,13 +38,15 @@ from x_claw.memory.unified import UnifiedExtractor
 from x_claw.memory.worker import MemoryWorker
 from x_claw.prompts.renderer import PromptRenderer
 from x_claw.observability.tracing import http_request_id
+from x_claw.models.accounting import Accounting
+from x_claw.operations import StateOwnership, Admission
 
 
 logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None, models: ModelRegistry | None = None,
-               *, prompts: PromptRenderer | None = None) -> FastAPI:
+               *, prompts: PromptRenderer | None = None, accounting=None) -> FastAPI:
     settings = settings or Settings.load()
     settings.validate()
     app_logger = setup_logging(settings.log_file)
@@ -56,6 +59,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     if search:
         register_search_tools(tools, search)
     store = SessionStore(settings.database)
+    registry.accounting = accounting or Accounting(store, settings)
     memories = LongTermMemoryStore(settings.database)
     embedder = EmbeddingClient(settings.embedding) if settings.embedding else None
     semantic = SemanticMemory(memories, embedder, min_similarity=settings.embedding.min_similarity,
@@ -87,7 +91,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     sessions.skill_worker = skill_worker
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def managed_lifespan(app: FastAPI):
         await store.initialize()
         from x_claw.agent.runtime import recover_runs
         await recover_runs(store)
@@ -105,10 +109,13 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
         skill_task = asyncio.create_task(skill_worker.run()) if skill_worker else None
         persona_task = asyncio.create_task(persona_worker.run()) if persona_worker else None
         semantic_task = asyncio.create_task(semantic.run()) if semantic else None
+        app.state.ready = True
+        app.state.background_tasks = [task for task in (cleanup_task, memory_task, skill_task, persona_task, semantic_task) if task]
         logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
         try:
             yield
         finally:
+            app.state.ready = False
             if persona_worker:
                 persona_worker.stop()
                 persona_task.cancel()
@@ -149,7 +156,16 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                     owner.removeHandler(handler)
                     handler.close()
 
+    @asynccontextmanager
+    async def lifespan(app):
+        with StateOwnership(settings):
+            async with managed_lifespan(app):
+                yield
+
     app = FastAPI(title="x_claw", lifespan=lifespan)
+    app.state.ready = False
+    app.state.background_tasks = []
+    app.state.admission = Admission(settings.max_concurrent_requests)
     app.state.settings = settings
     app.state.models = registry
     app.state.agent = agent
@@ -165,12 +181,20 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
         started = time.monotonic()
         request_id = uuid.uuid4().hex[:12]
         context_token = http_request_id.set(request_id)
+        limited = request.method == 'POST' and (request.url.path == '/api/chat' or request.url.path.endswith(('/chat', '/resume')))
+        admitted = False
         try:
+            if limited:
+                admitted = app.state.admission.enter()
+                if not admitted:
+                    return JSONResponse(status_code=503, content={'detail': 'Server busy; retry later'}, headers={'Retry-After': '1'})
             response = await call_next(request)
         except Exception:
             logger.exception("request_id=%s method=%s path=%s", request_id, request.method, request.url.path)
             raise
         finally:
+            if admitted:
+                app.state.admission.leave()
             http_request_id.reset(context_token)
         logger.info("request_id=%s method=%s path=%s status=%s elapsed_ms=%.1f", request_id, request.method, request.url.path, response.status_code, (time.monotonic() - started) * 1000)
         response.headers["X-Request-ID"] = request_id

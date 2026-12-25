@@ -16,6 +16,8 @@ class ModelConfig:
     api_key: str = ""
     context_window_tokens: int = 8192
     max_output_tokens: int = 1024
+    input_cost_per_million: float | None = None
+    output_cost_per_million: float | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,7 @@ class Settings:
     summary_timeout_seconds: float
     max_tool_result_bytes: int
     memory_extract_timeout_seconds: float = 15
+    memory_learning_enabled: bool = True
     embeddings: dict[str, EmbeddingConfig] = field(default_factory=dict)
     default_embedding: str | None = None
     skills_enabled: bool = True
@@ -72,6 +75,12 @@ class Settings:
     persona_budget_ratio: float = 0.25
     persona_timeout_seconds: float = 15
     tool_policy: list[dict[str, str]] = field(default_factory=list)
+    max_run_tokens: int = 0
+    max_run_model_calls: int = 0
+    max_run_cost: float = 0
+    max_daily_cost: float = 0
+    cost_currency: str = 'USD'
+    max_concurrent_requests: int = 8
 
     @property
     def persona_root(self) -> Path:
@@ -88,6 +97,9 @@ class Settings:
         with config_path.open("rb") as stream:
             data = tomllib.load(stream)
         app = data["app"]
+        def price(prefix, definition, name):
+            value = env.get(f'{prefix}_{name.upper()}') or definition.get(name)
+            return float(value) if value is not None else None
         models = {}
         for name, definition in data["models"].items():
             prefix = name.upper()
@@ -98,6 +110,8 @@ class Settings:
                 api_key=env.get(key_env, "") if key_env else definition.get("api_key", ""),
                 context_window_tokens=int(env.get(f"{prefix}_CONTEXT_WINDOW_TOKENS", definition.get("context_window_tokens", 8192))),
                 max_output_tokens=int(env.get(f"{prefix}_MAX_OUTPUT_TOKENS", definition.get("max_output_tokens", 1024))),
+                input_cost_per_million=price(prefix, definition, 'input_cost_per_million'),
+                output_cost_per_million=price(prefix, definition, 'output_cost_per_million'),
             )
         legacy_embedding = "embedding" in data and "embeddings" not in data
         embedding_definitions = data.get("embeddings", {"default": data["embedding"]} if legacy_embedding else {})
@@ -126,6 +140,13 @@ class Settings:
                 raise ValueError(f"{key} must be true or false")
             return value in {"true", "1"}
         settings = cls(
+            memory_learning_enabled=enabled('MEMORY_LEARNING_ENABLED', 'learning_enabled', section=data.get('memory', {})),
+            max_run_tokens=int(env.get('MAX_RUN_TOKENS', data.get('budgets', {}).get('max_run_tokens', 0))),
+            max_run_model_calls=int(env.get('MAX_RUN_MODEL_CALLS', data.get('budgets', {}).get('max_run_model_calls', 0))),
+            max_run_cost=float(env.get('MAX_RUN_COST', data.get('budgets', {}).get('max_run_cost', 0))),
+            max_daily_cost=float(env.get('MAX_DAILY_COST', data.get('budgets', {}).get('max_daily_cost', 0))),
+            cost_currency=data.get('budgets', {}).get('currency', 'USD'),
+            max_concurrent_requests=int(env.get('MAX_CONCURRENT_REQUESTS', app.get('max_concurrent_requests', 8))),
             tool_policy=data.get('tools', {}).get('policy', []),
             persona_dir=Path(env.get('PERSONA_DIR', persona_config.get('root'))).expanduser() if env.get('PERSONA_DIR', persona_config.get('root')) else None,
             persona_enabled=enabled('PERSONA_ENABLED', 'enabled', section=persona_config),
@@ -170,6 +191,16 @@ class Settings:
         return settings
 
     def validate(self) -> None:
+        if any(type(n) is not int or n < 0 for n in (self.max_run_tokens, self.max_run_model_calls)) or self.max_concurrent_requests < 1:
+            raise ValueError('Invalid model or concurrency limits')
+        if any(not math.isfinite(n) or n < 0 for n in (self.max_run_cost, self.max_daily_cost)) or not self.cost_currency:
+            raise ValueError('Invalid cost budget or currency')
+        for model in self.models.values():
+            prices = (model.input_cost_per_million, model.output_cost_per_million)
+            if any(p is not None and (not math.isfinite(p) or p < 0) for p in prices):
+                raise ValueError('Model prices must be finite and nonnegative')
+            if (self.max_run_cost or self.max_daily_cost) and model.api_key and any(p is None for p in prices):
+                raise ValueError('Cost budgets require explicit input/output prices for every enabled model')
         if not isinstance(self.tool_policy, list) or any(
             not isinstance(rule, dict) or set(rule) - {'tool', 'path', 'action'} or
             not isinstance(rule.get('tool'), str) or not rule['tool'] or

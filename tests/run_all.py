@@ -28,6 +28,11 @@ from tests.evals.test_phase_one import check_phase_one
 from tests.evals.test_phase_two import check_phase_two
 from tests.agent.test_runtime import check_runtime
 from tests.web.test_run_controls import check_run_controls
+from tests.agent.test_acceptance import check_acceptance
+from tests.models.test_accounting import check_accounting
+from tests.web.test_governance import check_governance
+from tests.test_operations import check_operations
+from tests.evals.test_live_cases import check_live_cases
 
 from tests.skills.test_filesystem import check_file_skills
 from tests.skills.test_learning import check_learning
@@ -41,6 +46,11 @@ from tests.persona.test_recovery import check_persona_recovery
 from tests.memory.test_unified import check_unified
 
 async def main() -> None:
+    await check_acceptance()
+    await check_accounting()
+    await check_governance()
+    await check_operations()
+    await check_live_cases()
     await check_runtime()
     await check_run_controls()
     await check_phase_two()

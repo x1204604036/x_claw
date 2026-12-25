@@ -136,6 +136,7 @@
         append('assistant', data.content);
         const recalled = (data.recalled_skills || []).map(item => `${item.name} v${item.version}`).join('、');
         status.textContent = `完成 · ${data.steps} 步${recalled ? ` · 已加载技能：${recalled}` : ''}`;
+        if (data.acceptance && !data.acceptance.passed) status.textContent = '任务验收未通过，请查看运行记录中的验收项';
         if (data.skill_job_id) watchLearning(data.skill_job_id, watch);
         if (data.persona_job_id) watchPersona(data.persona_job_id, watch);
         if (data.persona?.warnings?.length) status.textContent += ' · 资料文件存在问题，已使用有效备份，请查看“用户与助手”';

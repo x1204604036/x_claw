@@ -16,7 +16,7 @@ from x_claw.observability.tracing import safe_data
 from x_claw.prompts.renderer import PromptRenderer
 
 
-async def run_memory_case(case, mode, base, model, prompt_dir, client_override, transport_factory):
+async def run_memory_case(case, mode, base, model, prompt_dir, client_override, transport_factory, accounting=None):
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="xclaw-memory-eval-") as directory:
         root = Path(directory)
@@ -25,6 +25,7 @@ async def run_memory_case(case, mode, base, model, prompt_dir, client_override, 
         prompts = PromptRenderer(root / "prompts")
         client = httpx.AsyncClient(transport=transport_factory(case, [])) if mode == "scripted" else client_override
         registry = ObservedRegistry(settings, client)
+        registry.accounting = accounting
         extractor = MemoryExtractor(registry, ContextBuilder(settings, prompts), prompts, settings.memory_extract_timeout_seconds)
         diagnostics, accepted, error = {}, [], None
         token = evaluating.set(True)

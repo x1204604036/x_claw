@@ -132,7 +132,7 @@ class SessionService:
             self._flow(session_id, request_id, "summary_failed", "summary", {"type": type(exc).__name__, "message": str(exc)})
             return None
 
-    async def chat(self, session_id: str, client_message_id: str, model: str, content: str) -> dict[str, Any]:
+    async def chat(self, session_id: str, client_message_id: str, model: str, content: str, *, acceptance=None) -> dict[str, Any]:
         started_at = time.monotonic()
         self._flow(session_id, None, "request_received", "request", {
             "client_message_id": client_message_id, "model": model, "content": content,
@@ -142,7 +142,7 @@ class SessionService:
             async with asyncio.timeout(self.settings.request_timeout_seconds):
                 async with self._locks[session_id]:
                     entered_lock = True
-                    response, request_id = await self._chat_locked(session_id, client_message_id, model, content, started_at)
+                    response, request_id = await self._chat_locked(session_id, client_message_id, model, content, started_at, acceptance=acceptance)
         except BaseException as exc:
             if not entered_lock:
                 self._flow(session_id, None, "request_failed", "request", {"type": type(exc).__name__, "message": str(exc)}, started_at)
@@ -157,7 +157,7 @@ class SessionService:
             self.persona_worker.wake()
         return response
 
-    async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str, started_at: float) -> tuple[dict[str, Any], str | None]:
+    async def _chat_locked(self, session_id: str, client_message_id: str, model: str, content: str, started_at: float, *, acceptance=None) -> tuple[dict[str, Any], str | None]:
         try:
             session = await self.store.get_session(session_id)
         except BaseException as exc:
@@ -173,7 +173,7 @@ class SessionService:
             self._flow(session_id, None, "request_failed", "request_registration", {"type": type(exc).__name__, "message": str(exc)}, started_at)
             raise
         request_id = request["id"]
-        if request["status"] == "succeeded":
+        if request["status"] in {'succeeded', 'acceptance_failed'}:
             try:
                 response = json.loads(request["response_json"])
             except BaseException as exc:
@@ -235,12 +235,13 @@ class SessionService:
                 before_tool=lambda: self.store.mark_side_effect(request_id),
                 tracer=tracer,
                 runtime=RunRuntime(self.store, request_id, self.agent.tools, self.settings.tool_policy, self.settings.tool_root),
+                acceptance=acceptance,
             )
             self._flow(session_id, request_id, "agent_completed", "agent", {"result": result})
             if persona_snapshot is not None:
                 result['persona'] = {'revisions': {name: persona_snapshot[name]['revision'] for name in ('user', 'soul')}, 'warnings': persona_snapshot['errors']}
             response = await self.store.complete(session_id, request_id, client_message_id, content, model, result,
-                                                 memory_job=self.memories is not None,
+                                                 memory_job=self.memories is not None and self.settings.memory_learning_enabled,
                                                  skill_job=self.skill_worker is not None and self.settings.skill_learning_enabled,
                                                  persona_job=self.persona_worker is not None)
             if self.semantic:
@@ -270,11 +271,11 @@ class SessionService:
         run = await self.store.get_run(session_id, run_id)
         if run is None:
             raise KeyError('run not found')
-        if run['status'] == 'succeeded':
+        if run['status'] in {'succeeded', 'acceptance_failed'}:
             raise SessionConflict('completed runs cannot be cancelled')
         if run['status'] == 'cancelled':
             return {'run_id': run_id, 'status': 'cancelled'}
-        changed = await self.store._call(lambda db: db.execute("UPDATE chat_requests SET status='cancelled' WHERE id=? AND status<>'succeeded'", (run_id,)).rowcount)
+        changed = await self.store._call(lambda db: db.execute("UPDATE chat_requests SET status='cancelled' WHERE id=? AND status NOT IN ('succeeded','acceptance_failed')", (run_id,)).rowcount)
         if not changed:
             raise SessionConflict('completed runs cannot be cancelled')
         task = self._active.get(run_id)
@@ -289,7 +290,7 @@ class SessionService:
             run = await self.store.get_run(session_id, run_id)
             if run is None:
                 raise KeyError('run not found')
-            if run['status'] == 'succeeded':
+            if run['status'] in {'succeeded', 'acceptance_failed'}:
                 raise SessionConflict('run already completed')
             runtime = RunRuntime(self.store, run_id, self.agent.tools, self.settings.tool_policy, self.settings.tool_root)
             state = await runtime.load()
@@ -316,7 +317,7 @@ class SessionService:
                         result['persona'] = {'revisions': {n: persona[n]['revision'] for n in ('user', 'soul')}, 'warnings': persona['errors']}
                     response = await self.store.complete(session_id, run_id, run['client_message_id'],
                         state['conversation'][0]['content'], state['model'], result,
-                        memory_job=self.memories is not None,
+                        memory_job=self.memories is not None and self.settings.memory_learning_enabled,
                         skill_job=self.skill_worker is not None and self.settings.skill_learning_enabled,
                         persona_job=self.persona_worker is not None)
                 for worker in (self.memory_worker, self.skill_worker, self.persona_worker, self.semantic):

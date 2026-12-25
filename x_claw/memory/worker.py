@@ -1,5 +1,6 @@
 """Lifecycle-managed worker; its source of truth is the SQLite outbox."""
 import asyncio
+from x_claw.observability.tracing import run_context
 import logging
 import json
 import time
@@ -34,6 +35,7 @@ class MemoryWorker:
             job = await self.jobs.claim(max(self.settings.memory_extract_timeout_seconds, self.settings.persona_timeout_seconds) + 60, job_id)
             if job is None:
                 return False
+            usage_context = run_context.set((job['id'], 'memory_learning'))
             try:
                 existing = await self.memories.list(job["owner_id"], include_deleted=True)
                 related = await self.memories.search(job["owner_id"], job["user_text"], limit=12)
@@ -87,6 +89,8 @@ class MemoryWorker:
                         "UPDATE persona_jobs SET status='failed',error='Unified extraction failed',finished_at=? WHERE id=? AND status='pending' AND plan_json IS NULL",
                         (time.time(), job['id'])))
                 logger.warning("memory job=%s attempt=%s error=%s", job["id"], job["attempts"], type(exc).__name__)
+            finally:
+                run_context.reset(usage_context)
             return True
 
     async def run(self):

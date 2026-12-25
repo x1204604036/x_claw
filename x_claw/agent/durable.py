@@ -6,13 +6,13 @@ from x_claw.observability.tracing import model_scope, safe_arguments
 
 
 async def run_durable(agent, runtime, model, messages, *, context, model_config,
-                      history_groups, memories, skills, persona, trace, tracer):
+                      history_groups, memories, skills, persona, trace, tracer, acceptance=None):
     from x_claw.agent.react import AgentError
     state = await runtime.load()
     if state is None:
         state = dict(model=model, conversation=messages[:], groups=history_groups or [],
                      memories=memories, skills=skills, persona=persona, step=0,
-                     pending=None, next_call=0, tool_events=[], recalled_skills={})
+                     pending=None, next_call=0, tool_events=[], recalled_skills={}, acceptance=acceptance or {})
         await runtime.save(state)
     async def record(event, payload):
         if trace:
@@ -22,6 +22,12 @@ async def run_durable(agent, runtime, model, messages, *, context, model_config,
             while True:
                 await runtime.check_control()
                 if 'result' in state:
+                    from x_claw.agent.acceptance import verify
+                    report = verify(state.get('acceptance', {}), state['result']['content'], context.settings.tool_root,
+                        finish_reason=state.get('finish_reason'), protected_paths=[context.settings.persona_root])
+                    state['result']['acceptance'] = report
+                    state['result']['task_status'] = 'succeeded' if report['passed'] else 'partial' if state['tool_events'] or state['result']['content'] else 'failed'
+                    await runtime.save(state)
                     return state['result']
                 if state['pending'] is None:
                     if state['step'] >= agent.max_steps:
@@ -46,12 +52,20 @@ async def run_durable(agent, runtime, model, messages, *, context, model_config,
                             await tracer.finish(step_id, 'failed', error=exc)
                         raise
                     if tracer:
-                        await tracer.finish(step_id, 'succeeded', {'message': answer})
+                        await tracer.finish(step_id, 'succeeded', {'message': answer, 'metadata': getattr(answer, 'metadata', {})})
                     state['step'] += 1
                     await record('model_response', {'message': answer})
                     if not answer.get('tool_calls'):
+                        state['finish_reason'] = getattr(answer, 'metadata', {}).get('finish_reason')
                         state['result'] = {'content': answer.get('content') or '', 'steps': state['step'],
                             'tool_calls': state['tool_events'], 'recalled_skills': list(state['recalled_skills'].values())}
+                        from x_claw.agent.acceptance import verify
+                        report = verify(state.get('acceptance', {}), state['result']['content'], context.settings.tool_root,
+                            finish_reason=getattr(answer, 'metadata', {}).get('finish_reason'),
+                            protected_paths=[context.settings.persona_root])
+                        state['result']['acceptance'] = report
+                        state['result']['task_status'] = 'succeeded' if report['passed'] else 'partial' if state['tool_events'] or state['result']['content'] else 'failed'
+                        await record('acceptance', report)
                         await runtime.save(state)
                         return state['result']
                     state['pending'] = answer['tool_calls']

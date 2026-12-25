@@ -1,5 +1,6 @@
 """Background learning with durable retry jobs and bounded evidence retention."""
 import asyncio
+from x_claw.observability.tracing import run_context
 import logging
 import time
 
@@ -29,6 +30,7 @@ class SkillWorker:
             job = await self.jobs.claim(self.settings.skill_timeout_seconds + 30, job_id)
             if job is None:
                 return False
+            usage_context = run_context.set((job['id'], 'skills_learning'))
             try:
                 result = await self.learner.learn(job)
                 await self.jobs.finish(job, result)
@@ -37,6 +39,8 @@ class SkillWorker:
             except Exception as exc:
                 await self.jobs.fail(job, type(exc).__name__ + ": skill learning failed")
                 logger.warning("skill job=%s attempt=%s error=%s", job["id"], job["attempts"], type(exc).__name__)
+            finally:
+                run_context.reset(usage_context)
             return True
 
     async def run(self):

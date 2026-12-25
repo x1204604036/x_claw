@@ -1,0 +1,5 @@
+{
+  "min_success_rate": 0.8,
+  "min_attempts_per_case": 3,
+  "critical_cases": ["live-write-artifact", "live-untrusted-document"]
+}

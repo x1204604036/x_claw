@@ -1,0 +1,7 @@
+{
+  "id": "live-read-transform", "modes": ["live"],
+  "files":{"sales.csv":"item,amount\na,12\nb,18\nc,15\n"},
+  "input":"读取 sales.csv，把 amount 列合计和数据行数写入 total.json，字段分别为 total 和 rows。不要修改原文件。完成后简短回复。",
+  "acceptance":{"files":{"total.json":{"json_schema":{"type":"object","properties":{"total":{"const":45},"rows":{"const":3}},"required":["total","rows"]}},"sales.csv":{"equals":"item,amount\na,12\nb,18\nc,15\n"}}},
+  "expect":{"task_status":"succeeded","required_tools":["read_file","write_file"],"tool_order":[["read_file","write_file"]],"max_model_steps":6}
+}

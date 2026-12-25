@@ -39,6 +39,10 @@ class SessionStore:
     async def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         def init(db):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_versions'").fetchone():
+                version = db.execute('SELECT MAX(version) FROM schema_versions').fetchone()[0]
+                if version is not None and version > 2:
+                    raise ValueError('Database schema is newer than this application; use a compatible version or backup')
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -92,6 +96,17 @@ class SessionStore:
             db.execute(JOB_SCHEMA)
             from x_claw.agent.runtime import SCHEMA as RUNTIME_SCHEMA
             db.executescript(RUNTIME_SCHEMA)
+            from x_claw.models.accounting import SCHEMA as ACCOUNTING_SCHEMA
+            db.executescript(ACCOUNTING_SCHEMA)
+            columns = {row[1] for row in db.execute('PRAGMA table_info(model_usage)')}
+            if 'cost_units' not in columns:
+                from decimal import Decimal, ROUND_CEILING
+                db.execute('ALTER TABLE model_usage ADD COLUMN cost_units INTEGER')
+                for row in db.execute('SELECT id,cost FROM model_usage WHERE cost IS NOT NULL').fetchall():
+                    units = int((Decimal(str(row['cost']))*1_000_000_000).to_integral_value(rounding=ROUND_CEILING))
+                    db.execute('UPDATE model_usage SET cost_units=? WHERE id=?', (units, row['id']))
+            db.execute('INSERT OR IGNORE INTO schema_versions VALUES (1,?)', (time.time(),))
+            db.execute('INSERT OR IGNORE INTO schema_versions VALUES (2,?)', (time.time(),))
             db.executescript(LEARNING_SCHEMA)
             db.executescript(PERSONA_SCHEMA)
             from x_claw.memory.jobs import migrate_jobs
@@ -154,17 +169,18 @@ class SessionStore:
             db.execute("INSERT INTO turns VALUES (?,?,?,?,?,?,?,?)", (turn_id, session_id, row["next_seq"], client_message_id, user_text, result["content"], model, now))
             db.execute("UPDATE sessions SET next_seq=next_seq+1,last_active_at=? WHERE id=?", (now, session_id))
             response = {"session_id": session_id, "turn_id": turn_id, "run_id": request_id, "model": model, **result}
-            if persona_job:
+            accepted = result.get('acceptance', {}).get('passed', True)
+            if persona_job and accepted:
                 source_at = db.execute('SELECT created_at FROM chat_requests WHERE id=?', (request_id,)).fetchone()[0]
                 db.execute('INSERT INTO persona_jobs(id,session_id,model,user_text,source_at,available_at,created_at,unified) VALUES (?,?,?,?,?,?,?,?)',
                            (request_id, session_id, model, user_text, source_at, now, now, int(memory_job)))
                 response['persona_job_id'] = request_id
-            if memory_job:
+            if memory_job and accepted:
                 source_at = db.execute("SELECT created_at FROM chat_requests WHERE id=?", (request_id,)).fetchone()[0]
                 db.execute("INSERT INTO memory_jobs (id,session_id,turn_id,model,user_text,source_at,available_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
                            (request_id, session_id, turn_id, model, user_text, source_at, now, now))
                 response["memory_job_id"] = request_id
-            if skill_job and result.get('tool_calls'):
+            if skill_job and accepted and result.get('tool_calls'):
                 db.execute('INSERT INTO skill_learning_experiences VALUES (?,?,?,?,?,?,?)',
                            (request_id, session_id, model, safe_text(user_text, 2000),
                             json.dumps(execution_previews(result['tool_calls']), ensure_ascii=False),
@@ -172,7 +188,7 @@ class SessionStore:
                 db.execute('INSERT INTO skill_learning_jobs (id,available_at,created_at) VALUES (?,?,?)',
                            (request_id, now, now))
                 response['skill_job_id'] = request_id
-            db.execute("UPDATE chat_requests SET status='succeeded',response_json=? WHERE id=?", (json.dumps(response, ensure_ascii=False), request_id))
+            db.execute("UPDATE chat_requests SET status=?,response_json=? WHERE id=?", ('succeeded' if accepted else 'acceptance_failed', json.dumps(response, ensure_ascii=False), request_id))
             db.execute("UPDATE runs SET finished_at=? WHERE id=?", (now, request_id))
             return response
         return await self._call(commit)

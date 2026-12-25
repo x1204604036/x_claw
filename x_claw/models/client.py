@@ -14,6 +14,13 @@ from x_claw.observability.tracing import run_context, safe_data, safe_text
 model_io_logger = logging.getLogger("x_claw.model_io")
 
 
+class ModelReply(dict):
+    """Assistant message with out-of-band provider metadata."""
+    def __init__(self, message, metadata):
+        super().__init__(message)
+        self.metadata = metadata
+
+
 @dataclass(frozen=True)
 class ModelSpec:
     name: str
@@ -28,6 +35,7 @@ class ModelRegistry:
         self._client = client or httpx.AsyncClient(timeout=60)
         self._owns_client = client is None
         self._model_io_log_file = settings.model_io_log_file
+        self.accounting = None
         setup_model_io_logging()
         self._models = {
             name: ModelSpec(name, model.model, model.base_url, model.api_key, model.max_output_tokens)
@@ -56,6 +64,7 @@ class ModelRegistry:
             payload["reasoning_effort"] = reasoning_effort
         call_id = uuid.uuid4().hex
         correlation = run_context.get()
+        reservation = await self.accounting.reserve(name, correlation[0] if correlation else None) if self.accounting else None
         ids = {"run_id": correlation[0], "step_id": correlation[1]} if correlation else {}
         model_io_logger.info("%s", json.dumps({"call_id": call_id, **ids, "event": "request", "model": name, "payload": safe_data(payload)}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
         try:
@@ -70,11 +79,16 @@ class ModelRegistry:
                 data = response.text
             model_io_logger.info("%s", json.dumps({"call_id": call_id, **ids, "event": "response", "model": name, "status": response.status_code, "body": safe_data(data)}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
             response.raise_for_status()
-        except Exception as exc:
+            if reservation:
+                await self.accounting.settle(reservation, name, data)
+        except BaseException as exc:
+            if reservation:
+                await self.accounting.unknown(reservation)
             model_io_logger.error("%s", json.dumps({"call_id": call_id, **ids, "event": "error", "model": name, "error": safe_text(exc)}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
             raise
         try:
-            return data["choices"][0]["message"]
+            return ModelReply(data["choices"][0]["message"], {'usage': data.get('usage'), 'finish_reason': data['choices'][0].get('finish_reason'),
+                'provider_model': data.get('model'), 'system_fingerprint': data.get('system_fingerprint')})
         except (KeyError, IndexError, TypeError) as exc:
             raise ValueError("Invalid model response: missing assistant message") from exc
 

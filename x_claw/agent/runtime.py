@@ -32,6 +32,7 @@ class RunSuspended(Exception):
 
 async def recover_runs(store):
     def recover(db):
+        db.execute("UPDATE model_usage SET status='unknown' WHERE status='reserved'")
         db.execute("UPDATE tool_executions SET status='unknown' WHERE status='running'")
         db.execute("UPDATE chat_requests SET status='interrupted' WHERE status='running'")
         db.execute("UPDATE run_steps SET status='interrupted',finished_at=? WHERE status='running'", (time.time(),))
