@@ -1,0 +1,32 @@
+{
+  "id": "extract-assistant",
+  "target": "unified_extraction",
+  "modes": [
+    "live"
+  ],
+  "input": "以后你叫小飞熊。以后你担任编程助手。",
+  "expect": {
+    "response_schema": "unified-extraction-v1",
+    "changes": {
+      "count": 2,
+      "items": [
+        {
+          "document": "soul",
+          "field": "name",
+          "operation": "set",
+          "value": "小飞熊"
+        },
+        {
+          "document": "soul",
+          "field": "role",
+          "operation": "set",
+          "value": "编程助手"
+        }
+      ]
+    },
+    "memories": {
+      "count": 0
+    },
+    "evidence_from_input": true
+  }
+}

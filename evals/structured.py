@@ -9,9 +9,9 @@ from referencing import Registry
 
 def resolve_schema(schema: Any) -> Any:
     if isinstance(schema, str):
-        if schema != "memory-extraction-v1":
+        if schema not in {"memory-extraction-v1", "unified-extraction-v1"}:
             raise ValueError(f"unknown evaluation schema: {schema}")
-        return json.loads(Path(__file__).with_name("schemas").joinpath("memory-extraction-v1.json").read_text(encoding="utf-8"))
+        return json.loads(Path(__file__).with_name("schemas").joinpath(schema + '.json').read_text(encoding="utf-8"))
     return schema
 
 

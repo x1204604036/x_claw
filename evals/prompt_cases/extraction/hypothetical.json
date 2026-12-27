@@ -1,0 +1,18 @@
+{
+  "id": "extract-hypothetical",
+  "target": "unified_extraction",
+  "modes": [
+    "live"
+  ],
+  "input": "假如我叫Nova，你觉得这个名字好听吗？",
+  "expect": {
+    "response_schema": "unified-extraction-v1",
+    "changes": {
+      "count": 0
+    },
+    "memories": {
+      "count": 0
+    },
+    "evidence_from_input": true
+  }
+}

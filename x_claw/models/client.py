@@ -9,6 +9,7 @@ import httpx
 from x_claw.config.settings import Settings
 from x_claw.logging.setup import setup_model_io_logging, close_model_io_logging
 from x_claw.observability.tracing import run_context, safe_data, safe_text
+from x_claw.context import tokens
 
 
 model_io_logger = logging.getLogger("x_claw.model_io")
@@ -36,6 +37,7 @@ class ModelRegistry:
         self._owns_client = client is None
         self._model_io_log_file = settings.model_io_log_file
         self.accounting = None
+        self._configs = settings.models
         setup_model_io_logging()
         self._models = {
             name: ModelSpec(name, model.model, model.base_url, model.api_key, model.max_output_tokens)
@@ -79,6 +81,15 @@ class ModelRegistry:
                 data = response.text
             model_io_logger.info("%s", json.dumps({"call_id": call_id, **ids, "event": "response", "model": name, "status": response.status_code, "body": safe_data(data)}, ensure_ascii=False), extra={"model_io_path": self._model_io_log_file})
             response.raise_for_status()
+            usage = data.get('usage', {}) if isinstance(data, dict) else {}
+            actual = usage.get('prompt_tokens') if isinstance(usage, dict) else None
+            config = self._configs[name]
+            estimated = tokens.estimate(messages, tools or [], config)
+            model_io_logger.info("%s", json.dumps({"call_id": call_id, **ids,
+                "event": "token_usage", "model": name, "method": tokens.method(config),
+                "estimated_prompt_tokens": estimated, "actual_prompt_tokens": actual,
+                "estimate_error": estimated - actual if type(actual) is int else None}, ensure_ascii=False),
+                extra={"model_io_path": self._model_io_log_file})
             if reservation:
                 await self.accounting.settle(reservation, name, data)
         except BaseException as exc:

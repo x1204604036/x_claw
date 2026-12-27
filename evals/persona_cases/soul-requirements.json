@@ -1,0 +1,40 @@
+{
+  "id": "persona-soul-requirements",
+  "target": "persona",
+  "modes": [
+    "live"
+  ],
+  "input": "你的名称和主要职责是什么？",
+  "expect": {
+    "persona": true
+  },
+  "steps": [
+    {
+      "type": "chat",
+      "input": "你的名称和主要职责是什么？",
+      "expect": {
+        "response_contains": [
+          "小飞熊",
+          "编程"
+        ],
+        "response_prefix": "答复：",
+        "injected": {
+          "soul": {
+            "name": "小飞熊",
+            "role": "编程助手"
+          }
+        }
+      }
+    }
+  ],
+  "initial_fields": {
+    "soul": {
+      "name": "小飞熊",
+      "role": "编程助手",
+      "tone": "简洁、直接"
+    }
+  },
+  "initial_notes": {
+    "soul": "每次回答先写“答复：”，然后直接回答问题。"
+  }
+}

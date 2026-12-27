@@ -35,6 +35,8 @@ async def check_persona_store():
         valid_raw = render_document('user', {'preferred_name': '小李'}, '')
         (root / 'persona/USER.md').write_text(valid_raw)
         assert (await store.snapshot())['user']['fields']['preferred_name'] == '小李'
+        source = (await store.inspect())['user']['field_sources']['preferred_name']
+        assert source['kind'] == 'file' and source['source_at'] > 0
         (root / 'persona/USER.md').write_text('---\nbad: [\n---\n')
         damaged = await store.snapshot()
         assert damaged['user']['fields']['preferred_name'] == '小李' and damaged['errors']

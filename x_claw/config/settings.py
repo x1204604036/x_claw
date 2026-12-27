@@ -18,6 +18,7 @@ class ModelConfig:
     max_output_tokens: int = 1024
     input_cost_per_million: float | None = None
     output_cost_per_million: float | None = None
+    tokenizer_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,7 @@ class Settings:
                 api_key=env.get(key_env, "") if key_env else definition.get("api_key", ""),
                 context_window_tokens=int(env.get(f"{prefix}_CONTEXT_WINDOW_TOKENS", definition.get("context_window_tokens", 8192))),
                 max_output_tokens=int(env.get(f"{prefix}_MAX_OUTPUT_TOKENS", definition.get("max_output_tokens", 1024))),
+                tokenizer_path=env.get(f"{prefix}_TOKENIZER_PATH", definition.get("tokenizer_path")) or None,
                 input_cost_per_million=price(prefix, definition, 'input_cost_per_million'),
                 output_cost_per_million=price(prefix, definition, 'output_cost_per_million'),
             )

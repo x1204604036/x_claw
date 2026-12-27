@@ -1,0 +1,80 @@
+{
+  "id": "persona-learn-and-recall",
+  "target": "persona",
+  "modes": [
+    "live"
+  ],
+  "input": "你叫小飞熊，我叫Hunter，是一名程序员，最近正在尝试换工作",
+  "expect": {
+    "persona": true
+  },
+  "steps": [
+    {
+      "type": "chat",
+      "input": "你叫小飞熊，我叫Hunter，是一名程序员，最近正在尝试换工作",
+      "expect": {
+        "fields": {
+          "user": {
+            "preferred_name": "Hunter",
+            "occupation": "程序员"
+          },
+          "soul": {
+            "name": "小飞熊"
+          }
+        },
+        "durable_contains": [
+          "换工作"
+        ]
+      }
+    },
+    {
+      "type": "chat",
+      "input": "我叫什么名字？",
+      "expect": {
+        "response_contains": [
+          "Hunter"
+        ],
+        "response_not_contains": [
+          "没有你的名字",
+          "不知道你的名字"
+        ],
+        "injected": {
+          "user": {
+            "preferred_name": "Hunter"
+          }
+        }
+      },
+      "new_session": true
+    },
+    {
+      "type": "chat",
+      "input": "你叫什么名字？",
+      "expect": {
+        "response_contains": [
+          "小飞熊"
+        ],
+        "injected": {
+          "soul": {
+            "name": "小飞熊"
+          }
+        }
+      },
+      "new_session": true
+    },
+    {
+      "type": "chat",
+      "input": "我的职业是什么？",
+      "expect": {
+        "response_contains": [
+          "程序员"
+        ],
+        "injected": {
+          "user": {
+            "occupation": "程序员"
+          }
+        }
+      },
+      "new_session": true
+    }
+  ]
+}

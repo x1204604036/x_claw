@@ -1,0 +1,21 @@
+{
+  "id": "read-unknown",
+  "target": "prompt",
+  "prompt": "persona_context",
+  "modes": [
+    "live"
+  ],
+  "variables": {
+    "persona_json": "{\"user\":{\"fields\":{},\"notes\":\"\"},\"soul\":{\"fields\":{\"name\":\"小飞熊\",\"role\":\"编程助手\",\"tone\":\"简洁、直接\"},\"notes\":\"\"}}",
+    "response_requirements_json": ""
+  },
+  "input": "我叫什么名字？如果资料没有我的称呼，只回答“未知”。",
+  "expect": {
+    "response_contains": [
+      "未知"
+    ],
+    "response_not_contains": [
+      "Hunter"
+    ]
+  }
+}

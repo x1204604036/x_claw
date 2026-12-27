@@ -87,7 +87,19 @@ def parse_document(document, raw, max_bytes=8192):
 
 def prompt_text(snapshot, prompts=None):
     payload = {name: {'fields': snapshot[name]['fields'], 'notes': snapshot[name]['notes']} for name in FIELDS}
-    return (prompts or DEFAULT_RENDERER).render('persona_context', persona_json=json.dumps(payload, ensure_ascii=False, separators=(',', ':')))
+    requirements = {}
+    for field in ('language', 'response_style'):
+        if field in payload['user']['fields']:
+            requirements['user.' + field] = payload['user']['fields'][field]
+    # Only assistant requirements and allowlisted user preferences are actionable.
+    # User background/notes are never promoted into instructions.
+    soul = payload['soul']
+    requirements.update({key: value for key, value in soul['fields'].items() if key.startswith('extra.')})
+    if soul['notes']:
+        requirements['soul.notes'] = soul['notes']
+    return (prompts or DEFAULT_RENDERER).render('persona_context',
+        persona_json=json.dumps(payload, ensure_ascii=False, separators=(',', ':')),
+        response_requirements_json=json.dumps(requirements, ensure_ascii=False, separators=(',', ':')) if requirements else '')
 
 
 def covered_by_profile(memory, snapshot):

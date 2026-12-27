@@ -1,0 +1,33 @@
+{
+  "id": "extract-correction",
+  "target": "unified_extraction",
+  "modes": [
+    "live"
+  ],
+  "input": "更正一下，我叫Mira，以后请叫我Mira",
+  "expect": {
+    "response_schema": "unified-extraction-v1",
+    "changes": {
+      "count": 1,
+      "items": [
+        {
+          "document": "user",
+          "field": "preferred_name",
+          "operation": "set",
+          "value": "Mira"
+        }
+      ]
+    },
+    "memories": {
+      "count": 0
+    },
+    "evidence_from_input": true
+  },
+  "profile": {
+    "user": {
+      "fields": {
+        "preferred_name": "Alex"
+      }
+    }
+  }
+}

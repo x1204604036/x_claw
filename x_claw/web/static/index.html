@@ -89,6 +89,7 @@
       if (!response.ok) throw new Error('无法创建会话');
       sessionId = (await response.json()).session_id;
       localStorage.setItem('x_claw_session_id', sessionId);
+      window.history.replaceState(null, '', window.location.pathname);
       list.replaceChildren();
     }
     async function initialize() {
@@ -100,12 +101,17 @@
           const option = document.createElement('option'); option.value = item.name; option.textContent = `${item.name} (${item.model})`; select.appendChild(option);
         }
         select.value = data.default;
-        sessionId = localStorage.getItem('x_claw_session_id');
+        const requestedSession = new URLSearchParams(window.location.search).get('session_id');
+        sessionId = requestedSession || localStorage.getItem('x_claw_session_id');
         if (sessionId) {
-          const saved = await fetch(`/api/sessions/${sessionId}`);
+          const saved = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
           if (saved.ok) {
-            for (const turn of (await saved.json()).turns) { append('user', turn.user_text); append('assistant', turn.assistant_text); }
+            const data = await saved.json();
+            sessionId = data.session_id;
+            localStorage.setItem('x_claw_session_id', sessionId);
+            for (const turn of data.turns) { append('user', turn.user_text); append('assistant', turn.assistant_text); }
           } else if (saved.status === 404 || saved.status === 422) {
+            if (requestedSession) { sessionId = null; throw new Error('指定会话不存在或已被清理，请新建会话。'); }
             await createSession();
           } else { throw new Error('无法恢复会话'); }
         } else { await createSession(); }
@@ -115,7 +121,6 @@
     initialize();
     newSession.addEventListener('click', async () => {
       try {
-        if (sessionId) await fetch(`/api/sessions/${sessionId}`, {method: 'DELETE'});
         await createSession(); status.textContent = '新会话已创建';
       } catch (error) { status.textContent = error.message; }
     });

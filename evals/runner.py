@@ -57,6 +57,12 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
     if selected_model not in base.models or not base.models[selected_model].api_key:
         raise ValueError(f"model unavailable: {selected_model}")
     target = case.get("target", "agent")
+    if target in {'prompt', 'unified_extraction'}:
+        from evals.prompt import run_prompt_case
+        return await run_prompt_case(case, mode, base, selected_model, prompt_dir, model_client_override, _scripted_transport, accounting=accounting)
+    if target == 'persona':
+        from evals.persona import run_persona_case
+        return await run_persona_case(case, mode, base, selected_model, prompt_dir, model_client_override, _scripted_transport, accounting=accounting)
     if target == "memory_extraction":
         from evals.memory import run_memory_case
         return await run_memory_case(case, mode, base, selected_model, prompt_dir, model_client_override, _scripted_transport, accounting=accounting)
@@ -127,7 +133,8 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
 
 
 async def run_suite(cases: list[dict[str, Any]], *, mode: str = "scripted", settings: Settings | None = None,
-                    model: str | None = None, repeat: int = 1, prompt_dir: Path | None = None) -> list[dict[str, Any]]:
+                    model: str | None = None, repeat: int = 1, prompt_dir: Path | None = None,
+                    on_result=None) -> list[dict[str, Any]]:
     if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1:
         raise ValueError("repeat must be a positive integer")
     results = []
@@ -153,4 +160,6 @@ async def run_suite(cases: list[dict[str, Any]], *, mode: str = "scripted", sett
                               "model_call_durations_ms": [], "model_steps": 0, "tool_steps": 0}
                 result["repetition"] = repetition
                 results.append(result)
+                if on_result is not None:
+                    on_result(result)
     return results

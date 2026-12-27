@@ -128,6 +128,30 @@ class SessionStore:
             return dict(row) if row else None
         return await self._call(get)
 
+    async def list_sessions(self, query='', *, limit=50, offset=0):
+        def get(db):
+            condition = 'instr(lower(s.id), ?) > 0'
+            search = query.strip().lower()
+            total = db.execute(f'SELECT COUNT(*) FROM sessions s WHERE {condition}', (search,)).fetchone()[0]
+            rows = db.execute(f'''SELECT s.id AS session_id,s.created_at,s.last_active_at,
+                (SELECT COUNT(*) FROM turns t WHERE t.session_id=s.id) AS turn_count,
+                COALESCE((SELECT substr(t.user_text,1,80) FROM turns t WHERE t.session_id=s.id ORDER BY t.seq LIMIT 1),'') AS preview
+                FROM sessions s WHERE {condition} ORDER BY s.last_active_at DESC,s.id DESC LIMIT ? OFFSET ?''',
+                (search, limit, offset)).fetchall()
+            return {'sessions': [dict(row) for row in rows], 'total': total, 'limit': limit, 'offset': offset}
+        return await self._call(get)
+
+    async def session_history(self, session_id, *, limit=100, offset=0):
+        def get(db):
+            row = db.execute('SELECT id AS session_id,created_at,last_active_at FROM sessions WHERE id=?', (session_id,)).fetchone()
+            if row is None:
+                return None
+            total = db.execute('SELECT COUNT(*) FROM turns WHERE session_id=?', (session_id,)).fetchone()[0]
+            turns = db.execute('SELECT * FROM turns WHERE session_id=? ORDER BY seq LIMIT ? OFFSET ?',
+                               (session_id, limit, offset)).fetchall()
+            return {**dict(row), 'turns': [dict(turn) for turn in turns], 'total': total, 'limit': limit, 'offset': offset}
+        return await self._call(get)
+
     async def turns(self, session_id: str, limit: int | None = None) -> list[dict[str, Any]]:
         def get(db):
             if limit is None:

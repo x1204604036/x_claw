@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "id": "persona",
+  "description": "USER/SOUL prompt 的多模型提取、资料使用和端到端回归",
+  "repeat": 3,
+  "require_baseline": true,
+  "models": [
+    {
+      "id": "ollama-4b",
+      "config_model": "ollama",
+      "model": "qwen3.5:4b",
+      "required": true
+    },
+    {
+      "id": "ollama-9b",
+      "config_model": "ollama",
+      "model": "qwen3.5:9b",
+      "required": true
+    }
+  ],
+  "stages": [
+    {
+      "id": "extraction",
+      "cases": "../prompt_cases/extraction",
+      "gate": "../policies/prompt-extraction.json"
+    },
+    {
+      "id": "read",
+      "cases": "../prompt_cases/read",
+      "gate": "../policies/prompt-read.json"
+    },
+    {
+      "id": "e2e",
+      "cases": "../persona_cases",
+      "gate": "../policies/persona.json"
+    }
+  ]
+}

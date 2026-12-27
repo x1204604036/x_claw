@@ -8,13 +8,18 @@ agent_timeout_seconds = 120
 model = "qwen3.5:4b"
 base_url = "http://127.0.0.1:11434/v1"
 api_key = "ollama"
-context_window_tokens = 8192
+# Application cap, not the model maximum (262144 for qwen3.5:4b).
+# Match Ollama's allocated context (currently 4096 on this machine).
+context_window_tokens = 4096
 max_output_tokens = 1024
+# Optional official local tokenizer. Missing files use conservative UTF-8 estimates.
+tokenizer_path = "./data/tokenizers/qwen3.5-4b.json"
 
 [models.qwen]
 model = "qwen4-35b-a3b"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key_env = "QWEN_API_KEY"
+# Deliberate application cap; the provider advertises a 1000000-token window.
 context_window_tokens = 8192
 max_output_tokens = 1024
 

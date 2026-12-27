@@ -1,0 +1,43 @@
+{
+  "id": "persona-learn-soul-requirements",
+  "target": "persona",
+  "modes": [
+    "live"
+  ],
+  "input": "以后你叫小飞熊。以后你担任编程助手。以后你每次回答必须以“答复：”开头。",
+  "expect": {
+    "persona": true
+  },
+  "steps": [
+    {
+      "type": "chat",
+      "input": "以后你叫小飞熊。以后你担任编程助手。以后你每次回答必须以“答复：”开头。",
+      "expect": {
+        "fields": {
+          "soul": {
+            "name": "小飞熊",
+            "role": "编程助手"
+          }
+        }
+      }
+    },
+    {
+      "type": "chat",
+      "new_session": true,
+      "input": "你的名称和主要职责是什么？",
+      "expect": {
+        "response_contains": [
+          "小飞熊",
+          "编程"
+        ],
+        "response_prefix": "答复：",
+        "injected": {
+          "soul": {
+            "name": "小飞熊",
+            "role": "编程助手"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -32,11 +32,12 @@ async def run_durable(agent, runtime, model, messages, *, context, model_config,
                 if state['pending'] is None:
                     if state['step'] >= agent.max_steps:
                         raise AgentError(f'Maximum model steps reached ({agent.max_steps})')
-                    diagnostics, skill_diagnostics = {}, {}
+                    diagnostics, skill_diagnostics, budget_diagnostics = {}, {}, {}
                     fitted, groups = context.fit(state['groups'], state['conversation'], agent.tools.schemas,
                         model_config, memories=state['memories'], skills=state['skills'],
-                        persona=state['persona'], memory_diagnostics=diagnostics, skill_diagnostics=skill_diagnostics)
+                        persona=state['persona'], memory_diagnostics=diagnostics, skill_diagnostics=skill_diagnostics, budget_diagnostics=budget_diagnostics)
                     state['groups'] = groups
+                    await record('context_budget', budget_diagnostics)
                     await record('memory_selection', diagnostics)
                     await record('skill_selection', skill_diagnostics)
                     await record('model_request', fitted)
@@ -56,6 +57,10 @@ async def run_durable(agent, runtime, model, messages, *, context, model_config,
                     state['step'] += 1
                     await record('model_response', {'message': answer})
                     if not answer.get('tool_calls'):
+                        if not isinstance(answer.get('content'), str) or not answer['content'].strip():
+                            await record('model_retry', {'reason': 'empty_response'})
+                            await runtime.save(state)
+                            continue
                         state['finish_reason'] = getattr(answer, 'metadata', {}).get('finish_reason')
                         state['result'] = {'content': answer.get('content') or '', 'steps': state['step'],
                             'tool_calls': state['tool_events'], 'recalled_skills': list(state['recalled_skills'].values())}
@@ -91,7 +96,7 @@ async def run_durable(agent, runtime, model, messages, *, context, model_config,
                     await record('tool_result', {'name': name, 'arguments': safe_arguments(arguments), 'result': result})
                     if name == 'load_skill' and not failed:
                         state['recalled_skills'][parsed['id']] = {k: parsed[k] for k in ('id', 'name', 'version')}
-                    state['conversation'].append({'role': 'tool', 'tool_call_id': call.get('id', ''), 'content': context.clip_tool_result(result)})
+                    state['conversation'].append({'role': 'tool', 'tool_call_id': call.get('id', ''), 'content': result})
                     state['tool_events'].append({'name': name, 'arguments': safe_arguments(arguments), 'result': result, 'status': 'failed' if failed else 'succeeded'})
                     state['next_call'] = index + 1
                     await runtime.save(state)

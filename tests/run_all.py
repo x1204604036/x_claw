@@ -19,6 +19,7 @@ from tests.memory.test_memory_guards import check_memory_guards
 from tests.memory.test_memory_jobs import check_memory_jobs
 from tests.memory.test_semantic import check_semantic
 from tests.context.test_context import check_context
+from tests.context.test_budget import check_budget
 from tests.web.test_sessions import check_sessions
 from tests.web.test_memories import check_memories_api
 from tests.prompts.test_prompts import check_prompts
@@ -44,8 +45,12 @@ from tests.persona.test_api import check_persona_api
 from tests.persona.test_guards import check_persona_guards
 from tests.persona.test_recovery import check_persona_recovery
 from tests.memory.test_unified import check_unified
+from tests.evals.test_persona import check_persona_evals
+from tests.evals.test_workflow import check_workflow
 
 async def main() -> None:
+    await check_workflow()
+    await check_persona_evals()
     await check_acceptance()
     await check_accounting()
     await check_governance()
@@ -78,6 +83,7 @@ async def main() -> None:
     await check_service()
     await check_long_term_integration()
     await check_context()
+    await check_budget()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         await check_tools(root / "tools")

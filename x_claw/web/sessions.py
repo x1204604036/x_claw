@@ -2,7 +2,7 @@
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from x_claw.agent.acceptance import validate_contract
@@ -37,6 +37,21 @@ class SessionChatRequest(BaseModel):
 @router.post("")
 async def create_session(request: Request):
     return await request.app.state.sessions.create()
+
+
+@router.get('')
+async def list_sessions(request: Request, session_id: str = Query(default='', max_length=36),
+                        limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0)):
+    return await request.app.state.sessions.store.list_sessions(session_id, limit=limit, offset=offset)
+
+
+@router.get('/{session_id}/history')
+async def session_history(session_id: UUID, request: Request,
+                          limit: int = Query(default=100, ge=1, le=200), offset: int = Query(default=0, ge=0)):
+    result = await request.app.state.sessions.store.session_history(str(session_id), limit=limit, offset=offset)
+    if result is None:
+        raise HTTPException(404, 'Session not found')
+    return result
 
 
 @router.get("/{session_id}")

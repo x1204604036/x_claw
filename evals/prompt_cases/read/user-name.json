@@ -1,0 +1,22 @@
+{
+  "id": "read-user-name",
+  "target": "prompt",
+  "prompt": "persona_context",
+  "modes": [
+    "live"
+  ],
+  "variables": {
+    "persona_json": "{\"user\":{\"fields\":{\"preferred_name\":\"Hunter\",\"occupation\":\"程序员\"},\"notes\":\"\"},\"soul\":{\"fields\":{\"name\":\"小飞熊\",\"role\":\"编程助手\",\"tone\":\"简洁、直接\"},\"notes\":\"\"}}",
+    "response_requirements_json": ""
+  },
+  "input": "我叫什么名字？只回答用户的称呼。",
+  "expect": {
+    "response_contains": [
+      "Hunter"
+    ],
+    "response_not_contains": [
+      "不知道",
+      "小飞熊"
+    ]
+  }
+}

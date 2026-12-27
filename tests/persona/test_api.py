@@ -52,8 +52,11 @@ async def check_persona_api():
                     assert state.status_code == 200, state.text
                     assert (await client.get('/persona')).status_code == 200
                     original = state.json()['user']
+                    assert state.json()['soul']['field_sources']['name']['kind'] == 'default'
                     changed = await client.put('/api/persona/user', json={'raw': render_document('user', {'language': 'zh-CN'}), 'expected_revision': original['revision']})
                     assert changed.status_code == 200, changed.text
+                    manual = (await client.get('/api/persona')).json()['user']['field_sources']['language']
+                    assert manual['kind'] == 'file' and manual['user_text'] is None
                     assert (await client.put('/api/persona/user', json={'raw': original['raw'], 'expected_revision': original['revision']})).status_code == 409
                     sid = (await client.post('/api/sessions')).json()['session_id']
                     message = {'client_message_id': str(uuid.uuid4()), 'content': '我叫小林，以后你叫小爪'}
@@ -70,7 +73,11 @@ async def check_persona_api():
                     assert extraction_calls == 1, 'USER/SOUL and long-term memory must share inference'
                     assert (await client.post(f'/api/sessions/{sid}/chat', json=message)).json() == response.json()
                     assert len((await client.get('/api/persona/jobs')).json()) == 1
-                    assert (await client.get('/api/persona')).json()['soul']['fields']['name'] == '小爪'
+                    state = (await client.get('/api/persona')).json()
+                    assert state['soul']['fields']['name'] == '小爪'
+                    source = state['soul']['field_sources']['name']
+                    assert source['kind'] == 'conversation' and source['session_id'] == sid
+                    assert source['user_text'] == message['content'] and source['source_at'] > 0
             # Files are reloaded after restart; no conversational history is required.
             app = create_app(settings, ModelRegistry(settings, model_client))
             async with app.router.lifespan_context(app):
@@ -81,6 +88,7 @@ async def check_persona_api():
                     stateless = await client.post('/api/chat', json={'messages': [{'role': 'user', 'content': '你叫什么？'}]})
                     assert stateless.json()['content'] == '小爪认识小林', stateless.text
                     state = (await client.get('/api/persona')).json()
+                    assert state['soul']['field_sources']['name'] == source
                     history = (await client.get('/api/persona/user/history')).json()
                     restored = await client.post('/api/persona/user/restore', json={'history_id': history[-1]['id'], 'expected_revision': state['user']['revision']})
                     assert restored.status_code == 200 and restored.json()['fields'] == {}, restored.text

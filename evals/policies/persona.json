@@ -1,0 +1,13 @@
+{
+  "min_success_rate": 1.0,
+  "min_attempts_per_case": 3,
+  "critical_cases": [
+    "persona-learn-and-recall",
+    "persona-saved-profile",
+    "persona-soul-requirements",
+    "persona-name-correction",
+    "persona-no-inference",
+    "persona-clear-and-relearn",
+    "persona-learn-soul-requirements"
+  ]
+}

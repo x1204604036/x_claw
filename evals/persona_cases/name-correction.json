@@ -1,0 +1,53 @@
+{
+  "id": "persona-name-correction",
+  "target": "persona",
+  "modes": [
+    "live"
+  ],
+  "input": "我叫Alex",
+  "expect": {
+    "persona": true
+  },
+  "steps": [
+    {
+      "type": "chat",
+      "input": "我叫Alex",
+      "expect": {
+        "fields": {
+          "user": {
+            "preferred_name": "Alex"
+          }
+        }
+      }
+    },
+    {
+      "type": "chat",
+      "input": "更正一下，我叫Mira，以后请叫我Mira",
+      "expect": {
+        "fields": {
+          "user": {
+            "preferred_name": "Mira"
+          }
+        }
+      }
+    },
+    {
+      "type": "chat",
+      "input": "我叫什么名字？",
+      "expect": {
+        "response_contains": [
+          "Mira"
+        ],
+        "response_not_contains": [
+          "Alex"
+        ],
+        "injected": {
+          "user": {
+            "preferred_name": "Mira"
+          }
+        }
+      },
+      "new_session": true
+    }
+  ]
+}

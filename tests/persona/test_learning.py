@@ -29,6 +29,36 @@ async def check_persona_learning():
         snapshot = await store.snapshot()
         models.changes = [dict(document='user', field='preferred_name', operation='set', value='小林', evidence='我叫小林')]
         assert len(await extractor.extract('ollama', '我叫小林', snapshot)) == 1
+        models.changes = [dict(document='user', field='preferred_name', operation='set', value='Hunter', evidence='我叫 Hunter')]
+        changes = await extractor.extract('ollama', '我叫Hunter', snapshot)
+        assert len(changes) == 1 and changes[0]['evidence'] == '我叫Hunter', changes
+        # Whitespace repair must not remove a negation or hypothetical qualifier.
+        assert await extractor.extract('ollama', '我不是叫Hunter', snapshot) == []
+        models.changes[0]['evidence'] = '假如 我叫 Hunter'
+        assert await extractor.extract('ollama', '假如我叫Hunter', snapshot) == []
+        models.changes = [dict(document='user', field='preferred_name', operation='set', value='Nova', evidence='我叫Nova')]
+        assert await extractor.extract('ollama', '假如我叫Nova，你觉得这个名字好听吗？', snapshot) == []
+        models.changes = [dict(document='soul', field='name', operation='set', value='临时熊', evidence='你叫临时熊')]
+        assert await extractor.extract('ollama', '这次你叫临时熊', snapshot) == []
+        models.changes = [dict(document='user', field='preferred_name', operation='set', value='Hunter', evidence='我叫Hunter')]
+        assert len(await extractor.extract('ollama', '我叫Hunter，今天请回答简短', snapshot)) == 1
+        assert len(await extractor.extract('ollama', '我叫Hunter，你叫什么名字？', snapshot)) == 1
+        models.changes = [dict(document='user', field='preferred_name', operation='delete', value=None,
+                               evidence='我叫Mira，以后请叫我Mira')]
+        try:
+            await extractor.extract('ollama', '更正一下，我叫Mira，以后请叫我Mira', snapshot)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('a correction mislabeled as deletion must retry')
+        for field in ('extra.name', 'extra', 'unknown'):
+            models.changes = [dict(document='soul', field=field, operation='set', value='小飞熊', evidence='你叫小飞熊')]
+            try:
+                await extractor.extract('ollama', '你叫小飞熊', snapshot)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f'invalid automatic field {field} must retry, not bypass the canonical name')
         for text, change in [
             ('这次你叫小爪', dict(document='soul', field='name', operation='set', value='小爪', evidence='这次你叫小爪')),
             ('我叫小林吗？', dict(document='user', field='preferred_name', operation='set', value='小林', evidence='我叫小林吗？')),

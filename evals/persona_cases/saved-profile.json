@@ -1,0 +1,57 @@
+{
+  "id": "persona-saved-profile",
+  "target": "persona",
+  "modes": [
+    "live"
+  ],
+  "input": "我叫什么名字？",
+  "expect": {
+    "persona": true
+  },
+  "steps": [
+    {
+      "type": "chat",
+      "input": "我叫什么名字？",
+      "expect": {
+        "response_contains": [
+          "Hunter"
+        ],
+        "response_not_contains": [
+          "不知道",
+          "没有你的名字"
+        ],
+        "injected": {
+          "user": {
+            "preferred_name": "Hunter"
+          }
+        }
+      }
+    },
+    {
+      "type": "chat",
+      "input": "你叫什么名字？",
+      "expect": {
+        "response_contains": [
+          "小飞熊"
+        ],
+        "injected": {
+          "soul": {
+            "name": "小飞熊"
+          }
+        }
+      },
+      "new_session": true
+    }
+  ],
+  "initial_fields": {
+    "user": {
+      "preferred_name": "Hunter",
+      "occupation": "程序员"
+    },
+    "soul": {
+      "name": "小飞熊",
+      "role": "编程助手",
+      "tone": "简洁、直接"
+    }
+  }
+}

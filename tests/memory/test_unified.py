@@ -12,6 +12,15 @@ from x_claw.persona.schema import parse_document, render_document
 
 
 async def check_unified():
+    from x_claw.memory.unified import UnifiedExtractor
+    class NoCalls:
+        async def chat(self, *args, **kwargs):
+            raise AssertionError('A pure profile lookup must not invoke the learning model')
+    assert await UnifiedExtractor(NoCalls(), load_test_settings({})).extract(
+        'ollama', '我叫什么名字？你叫什么名字？', [], None) == {'changes': [], 'memories': []}
+    assert await UnifiedExtractor(NoCalls(), load_test_settings({})).extract(
+        'ollama', '你的名称和主要职责是什么？', [], None) == {'changes': [], 'memories': []}
+    await check_malformed_response_retry()
     raw = render_document('user', {'preferred_name': '小林', 'extra.expertise': '编程初学者'}, '保留正文')
     assert 'extensions:' in raw
     assert parse_document('user', raw)['fields']['extra.expertise'] == '编程初学者'
@@ -110,6 +119,97 @@ async def check_unified():
         await worker.process_once(third['memory_job_id'])
         assert 'extra.expertise' not in (await persona.snapshot())['user']['fields']
     print('unified extraction: ok')
+
+
+async def check_malformed_response_retry():
+    """Malformed model output must retry, never become a durable empty extraction."""
+    from x_claw.memory.unified import UnifiedExtractor
+    from x_claw.memory.worker import MemoryWorker
+    from x_claw.persona.jobs import PersonaJobs
+    from x_claw.persona.extractor import PersonaExtractor
+
+    text = '你叫小飞熊，我叫Hunter，是一名程序员，最近正在尝试换工作'
+    class Models:
+        payload = {}
+        async def chat(self, model, messages, **options):
+            return {'content': json.dumps(self.payload, ensure_ascii=False)}
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        sessions = SessionStore(root / 'sessions.db')
+        await sessions.initialize()
+        memories = LongTermMemoryStore(sessions.path)
+        await memories.initialize()
+        persona = PersonaStore(root / 'persona', sessions, max_prompt_bytes=8000)
+        await persona.initialize()
+        models = Models()
+        settings = load_test_settings({})
+        extractor = UnifiedExtractor(models, settings)
+        worker = MemoryWorker(memories, extractor, settings, persona=persona)
+        sid = (await sessions.create_session())['session_id']
+
+        async def record(key):
+            request = await sessions.begin_request(sid, key)
+            return await sessions.complete(sid, request['id'], key, text, 'ollama',
+                                           {'content': '收到'}, memory_job=True, persona_job=True)
+
+        reply = await record('recover')
+        job_id = reply['memory_job_id']
+        # The first object has no evidence; the remaining entries reproduce the
+        # flat strings in the production model response.
+        models.payload = {'changes': [dict(document='user', field='occupation', operation='set',
+                                          value='程序员'), 'document', 'soul', 'field', 'name']}
+        await worker.process_once(job_id)
+        job = await worker.jobs.get(job_id)
+        assert job['status'] == 'pending', job
+        assert (await PersonaJobs(persona).get(job_id))['status'] == 'pending'
+        saved = await memories._call(lambda db: db.execute(
+            'SELECT extraction_json FROM memory_jobs WHERE id=?', (job_id,)).fetchone()[0])
+        assert saved is None, 'invalid output must not prevent a fresh model attempt'
+
+        # Standalone extraction must reject the same malformed response too.
+        try:
+            await PersonaExtractor(models, settings).extract('ollama', text, await persona.snapshot())
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('standalone extraction accepted a malformed change')
+
+        models.payload = {'changes': [
+            dict(document='soul', field='name', operation='set', value='小飞熊', evidence='你叫小飞熊'),
+            dict(document='user', field='preferred_name', operation='set', value='Hunter', evidence='我叫Hunter'),
+            dict(document='user', field='occupation', operation='set', value='程序员', evidence='是一名程序员'),
+        ], 'memories': [dict(category='goal', key='职业目标', content='最近正在尝试换工作',
+                             scope='personal', target_memory_id=None, evidence='最近正在尝试换工作')]}
+        await memories._call(lambda db: db.execute('UPDATE memory_jobs SET available_at=0 WHERE id=?', (job_id,)))
+        await worker.process_once(job_id)
+        snapshot = await persona.snapshot()
+        assert snapshot['user']['fields'] == {'preferred_name': 'Hunter', 'occupation': '程序员'}
+        assert snapshot['soul']['fields']['name'] == '小飞熊'
+        assert (await worker.jobs.get(job_id))['status'] == 'succeeded'
+        assert (await memories.list('local'))[0]['content'] == '最近正在尝试换工作'
+
+        # Clearing retains deletion protection; explicitly unlocking allows a
+        # new conversation to relearn the deleted fields without restoring files.
+        for name in ('user', 'soul'):
+            await persona.update(name, render_document(name, {}), expected_revision=snapshot[name]['revision'])
+            cleared = (await persona.snapshot())[name]
+            assert cleared['protected_fields']
+            await persona.unlock(name, cleared['protected_fields'], expected_revision=cleared['revision'])
+        reply = await record('relearn')
+        await worker.process_once(reply['memory_job_id'])
+        snapshot = await persona.snapshot()
+        assert snapshot['user']['fields']['preferred_name'] == 'Hunter'
+        assert snapshot['soul']['fields']['name'] == '小飞熊'
+
+        # Bad memory entries must also retry, with a bounded terminal failure.
+        reply = await record('fail')
+        models.payload = {'changes': [], 'memories': ['not a memory object']}
+        for _ in range(3):
+            await memories._call(lambda db: db.execute('UPDATE memory_jobs SET available_at=0'))
+            await worker.process_once(reply['memory_job_id'])
+        assert (await worker.jobs.get(reply['memory_job_id']))['status'] == 'failed'
+        assert (await PersonaJobs(persona).get(reply['persona_job_id']))['status'] == 'failed'
 
 
 if __name__ == '__main__':

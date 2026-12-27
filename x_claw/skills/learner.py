@@ -47,7 +47,7 @@ class SkillLearner:
 
     async def ask(self, model, template, payload):
         messages = self.messages(template, payload)
-        if self.context.estimate(messages, []) > self.context.input_budget(self.settings.models[model]):
+        if self.context.estimate(messages, [], self.settings.models[model]) > self.context.input_budget(self.settings.models[model]):
             raise ValueError("Skill learning input exceeds context budget")
         options = {"response_format": {"type": "json_object"}, "reasoning_effort": "none"} if model == "ollama" else {}
         answer = await self.models.chat(model, messages, **options)
@@ -91,7 +91,7 @@ class SkillLearner:
                 "tool_catalog": {name: self.tools.catalog[name] for name in set(signature)},
             }
             budget = self.context.input_budget(self.settings.models[current["model"]])
-            while self.context.estimate(self.messages("skill_extract_system", payload), []) > budget:
+            while self.context.estimate(self.messages("skill_extract_system", payload), [], self.settings.models[current["model"]]) > budget:
                 if payload["known_skills"]:
                     payload["known_skills"].pop()
                 elif len(training) > needed:
@@ -125,7 +125,7 @@ class SkillLearner:
                     {'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'load', 'type': 'function',
                      'function': {'name': 'load_skill', 'arguments': json.dumps({'name': definition['name']})}}]},
                     {'role': 'tool', 'tool_call_id': 'load', 'content': loaded_json},
-                ], self.tools.schemas, self.settings.models[current['model']], skills=[metadata, *known])
+                ], self.tools.schemas, self.settings.models[current['model']], skills=[metadata, *known], truncate_tools=False)
             except ContextTooLong:
                 return {'outcome': 'output_budget'}
             review = await self.ask(current["model"], "skill_validate_system", {

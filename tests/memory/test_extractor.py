@@ -27,6 +27,10 @@ async def check_extractor() -> None:
     assert found[0]["evidence"] == "报告请继续用中文写"
     assert user_text in models.messages[1]["content"]
     assert "JSON" in models.messages[0]["content"]
+    models.result = '{"memories":[{"category":"goal","key":"学习目标","content":"长期学习Rust","evidence":"长期学习 Rust"}]}'
+    found = await extractor.extract('ollama', settings.models['ollama'], '长期学习Rust', [])
+    assert len(found) == 1 and found[0]['evidence'] == '长期学习Rust', found
+    assert await extractor.extract('ollama', settings.models['ollama'], '长期学习Go', []) == []
     diagnostics = {}
     assert await extractor.extract("ollama", settings.models["ollama"], "下周的报告请继续用中文写", [], diagnostics=diagnostics) == []
     assert diagnostics["skip_reason"] == "temporary_scope"

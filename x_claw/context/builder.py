@@ -7,6 +7,8 @@ from typing import Any
 from x_claw.config.settings import Settings, ModelConfig
 from x_claw.prompts.renderer import DEFAULT_RENDERER, PromptRenderer
 from x_claw.persona.schema import prompt_text, covered_by_profile
+from x_claw.context import tokens
+from x_claw.context.tool_results import clip, completed_rounds, MIN_RESULT_BYTES
 
 
 class ContextTooLong(Exception):
@@ -57,19 +59,36 @@ class ContextBuilder:
     def groups(self, turns: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
         return [[{"role": "user", "content": turn["user_text"]}, {"role": "assistant", "content": turn["assistant_text"]}] for turn in turns]
 
-    def estimate(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
-        return len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + len(json.dumps(tools, ensure_ascii=False).encode("utf-8")) + 32 * len(messages)
+    def estimate(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig | None = None) -> int:
+        return tokens.estimate(messages, tools, model)
 
     def input_budget(self, model: ModelConfig) -> int:
         return int(model.context_window_tokens * 0.8) - model.max_output_tokens
 
-    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None, skills: list[dict[str, Any]] | None = None, skill_diagnostics: dict[str, Any] | None = None, persona: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None, skills: list[dict[str, Any]] | None = None, skill_diagnostics: dict[str, Any] | None = None, persona: dict[str, Any] | None = None, budget_diagnostics: dict[str, Any] | None = None, truncate_tools: bool = True) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
         kept = groups[:]
+        current = [dict(message) for message in current]
+        tool_limits = {}
+        original_sizes = {}
+        originals = {}
+        omitted = set()
+        omitted_rounds = 0
+        # Keep the latest completed round. Older rounds may be removed only
+        # from the model-facing view; runtime checkpoints and the ledger stay intact.
+        removable_rounds = completed_rounds(current)[:-1] if truncate_tools else []
+        for index, message in enumerate(current):
+            if truncate_tools and message.get('role') == 'tool' and isinstance(message.get('content'), str):
+                originals[index] = message['content']
+                original_sizes[index] = len(message['content'].encode('utf-8'))
+                tool_limits[index] = min(original_sizes[index], self.settings.max_tool_result_bytes)
+                if original_sizes[index] > tool_limits[index]:
+                    message['content'] = clip(originals[index], tool_limits[index])
+        initial_estimate = None
         system = {"role": "system", "content": self.prompts.render("system", search_enabled=any(t.get("function", {}).get("name") == "web_search" for t in tools))}
         base_system = system["content"]
         if persona is not None:
             profile = prompt_text(persona, self.prompts)
-            if len(profile.encode('utf-8')) + 64 > int(self.input_budget(model) * self.settings.persona_budget_ratio):
+            if self.estimate([{'role': 'system', 'content': profile}], [], model) > int(self.input_budget(model) * self.settings.persona_budget_ratio):
                 raise ContextTooLong('Persona exceeds its model input budget')
             base_system += '\n\n' + profile
         skill_items, skill_excluded = [], []
@@ -77,7 +96,7 @@ class ContextBuilder:
         def skill_message(items):
             return self.prompts.render("skill_context", skills=items) if items else ""
         for skill in skills or []:
-            if self.estimate([{"role": "system", "content": skill_message([*skill_items, skill])}], []) <= skill_budget:
+            if self.estimate([{"role": "system", "content": skill_message([*skill_items, skill])}], [], model) <= skill_budget:
                 skill_items.append(skill)
             else:
                 skill_excluded.append({"id": skill["id"], "reason": "skill_budget"})
@@ -91,7 +110,7 @@ class ContextBuilder:
                 continue
             line = str(memory["content"])
             candidate = {"role": "user", "content": self.prompts.render("memory_profile", memories_json=json.dumps([*memory_lines, line], ensure_ascii=False))}
-            if self.estimate([candidate], []) <= memory_budget:
+            if self.estimate([candidate], [], model) <= memory_budget:
                 memory_lines.append(line)
                 memory_items.append(memory)
             else:
@@ -99,9 +118,31 @@ class ContextBuilder:
         query_terms = terms(str(current[0].get("content", ""))) if current else set()
         while True:
             system["content"] = base_system + ("\n\n" + skill_message(skill_items) if skill_items else "")
+            if omitted_rounds:
+                system['content'] += (
+                    f'\n\n[Context budget: {omitted_rounds} earlier completed tool rounds omitted.] '
+                    'Their full records remain in run evidence. Do not invent omitted facts '
+                    'or repeat state-changing operations merely to restore omitted context.'
+                )
             memory_message = [{"role": "user", "content": self.prompts.render("memory_profile", memories_json=json.dumps(memory_lines, ensure_ascii=False))}] if memory_lines else []
-            messages = [system, *memory_message, *(message for group in kept for message in group), *current]
-            if self.estimate(messages, tools) <= self.input_budget(model):
+            current_view = [message for i, message in enumerate(current) if i not in omitted]
+            messages = [system, *memory_message, *(message for group in kept for message in group), *current_view]
+            estimated = self.estimate(messages, tools, model)
+            if initial_estimate is None:
+                initial_estimate = estimated
+            if budget_diagnostics is not None:
+                budget_diagnostics.update({'method': tokens.method(model), 'input_budget': self.input_budget(model),
+                    'estimated_before': initial_estimate, 'estimated_after': estimated,
+                    'dropped_groups': len(groups) - len(kept),
+                    'omitted_tool_rounds': omitted_rounds,
+                    'omitted_tool_calls': sum(i in omitted for i in originals),
+                    'system_tokens': self.estimate([system], [], model),
+                    'tool_schema_tokens': self.estimate([], tools, model),
+                    'current_tokens': self.estimate(current_view, [], model),
+                    'tool_results': [{'tool_call_id': current[i].get('tool_call_id'), 'original_bytes': original_sizes[i],
+                        'sent_bytes': 0 if i in omitted else len(current[i]['content'].encode('utf-8')),
+                        'omitted': i in omitted} for i in originals]})
+            if estimated <= self.input_budget(model):
                 if skill_diagnostics is not None:
                     skill_diagnostics.update({"recalled_ids": [item["id"] for item in skills or []],
                                               "injected_ids": [item["id"] for item in skill_items], "excluded": skill_excluded})
@@ -124,14 +165,21 @@ class ContextBuilder:
             elif skill_items:
                 removed = skill_items.pop()
                 skill_excluded.append({"id": removed["id"], "reason": "context_budget"})
+            elif removable_rounds:
+                omitted.update(removable_rounds.pop(0))
+                omitted_rounds += 1
+                for index in list(tool_limits):
+                    if index in omitted:
+                        del tool_limits[index]
+            elif any(limit > MIN_RESULT_BYTES for limit in tool_limits.values()):
+                # Share space across results, giving newer results greater weight.
+                candidates = [i for i, limit in tool_limits.items() if limit > MIN_RESULT_BYTES]
+                order = list(tool_limits)
+                index = max(candidates, key=lambda i: tool_limits[i] / (1 + 0.25 * order.index(i)))
+                tool_limits[index] = max(MIN_RESULT_BYTES, tool_limits[index] // 2)
+                current[index]['content'] = clip(originals[index], tool_limits[index])
             else:
-                raise ContextTooLong("Current request and tool messages exceed the model context budget")
+                raise ContextTooLong(f"Current request and tool messages exceed the model context budget: budget={self.input_budget(model)}, estimated={estimated}; essential input cannot fit")
 
     def clip_tool_result(self, value: str) -> str:
-        limit = self.settings.max_tool_result_bytes
-        encoded = value.encode("utf-8")
-        if len(encoded) <= limit:
-            return value
-        marker = "\n[工具结果已截断]"
-        prefix = encoded[:limit - len(marker.encode("utf-8"))].decode("utf-8", errors="ignore")
-        return prefix + marker
+        return clip(value, self.settings.max_tool_result_bytes)

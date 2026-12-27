@@ -6,6 +6,7 @@ from typing import Any
 
 from x_claw.config.settings import ModelConfig
 from x_claw.context.builder import ContextBuilder
+from x_claw.context.evidence import ground_evidence
 from x_claw.models.client import ModelRegistry
 from x_claw.prompts.renderer import PromptRenderer
 
@@ -31,7 +32,7 @@ class MemoryExtractor:
             user = {"role": "user", "content": self.prompts.render(
                 "memory_extract_user", user_text=user_text, existing_json=json.dumps(known, ensure_ascii=False))}
             messages = [system, user]
-            if self.context.estimate(messages, []) <= self.context.input_budget(config):
+            if self.context.estimate(messages, [], config) <= self.context.input_budget(config):
                 break
             if not known:
                 if diagnostics is not None:
@@ -70,7 +71,8 @@ class MemoryExtractor:
             category, key, fact, evidence = (value.strip() for value in (category, key, fact, evidence))
             if category not in {"fact", "preference", "goal"} or not key or not fact or not evidence:
                 continue
-            if len(key) > 100 or len(fact) > 2000 or evidence not in user_text:
+            evidence = ground_evidence(evidence, user_text)
+            if len(key) > 100 or len(fact) > 2000 or evidence is None:
                 continue
             scope = item.get("scope", "personal")
             if not isinstance(scope, str) or scope not in {"personal", "project", "global"} or (scope == "global" and category != "preference"):

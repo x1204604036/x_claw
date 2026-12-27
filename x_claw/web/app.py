@@ -66,8 +66,13 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                               query_timeout_seconds=settings.embedding.query_timeout_seconds) if embedder else None
     prompts = prompts or PromptRenderer()
     context = ContextBuilder(settings, prompts)
-    profile_budget = int(min(context.input_budget(config) for config in settings.models.values()) * settings.persona_budget_ratio)
-    persona = PersonaStore(settings.persona_root, store, max_prompt_bytes=profile_budget, prompts=prompts)
+    def profile_fits(text):
+        # Match ContextBuilder.fit: each model measures the profile in its own
+        # token units, against its own allocation, including message overhead.
+        return all(context.estimate([{'role': 'system', 'content': text}], [], config)
+                   <= int(context.input_budget(config) * settings.persona_budget_ratio)
+                   for config in settings.models.values())
+    persona = PersonaStore(settings.persona_root, store, prompts=prompts, prompt_fits=profile_fits)
     agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts)
     skills = FileSkills(settings.tool_root)
     register_clock(tools)

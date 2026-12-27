@@ -1,0 +1,79 @@
+{
+  "id": "persona-clear-and-relearn",
+  "target": "persona",
+  "modes": [
+    "live"
+  ],
+  "input": "你叫小飞熊，我叫Hunter，是一名程序员",
+  "expect": {
+    "persona": true
+  },
+  "steps": [
+    {
+      "type": "clear"
+    },
+    {
+      "type": "chat",
+      "input": "你叫小飞熊，我叫Hunter，是一名程序员",
+      "expect": {
+        "absent_fields": {
+          "user": [
+            "preferred_name",
+            "occupation"
+          ],
+          "soul": [
+            "name"
+          ]
+        }
+      }
+    },
+    {
+      "type": "unlock"
+    },
+    {
+      "type": "chat",
+      "input": "你叫小飞熊，我叫Hunter，是一名程序员",
+      "expect": {
+        "fields": {
+          "user": {
+            "preferred_name": "Hunter",
+            "occupation": "程序员"
+          },
+          "soul": {
+            "name": "小飞熊"
+          }
+        }
+      }
+    },
+    {
+      "type": "chat",
+      "input": "我叫什么名字？你叫什么名字？",
+      "expect": {
+        "response_contains": [
+          "Hunter",
+          "小飞熊"
+        ],
+        "injected": {
+          "user": {
+            "preferred_name": "Hunter"
+          },
+          "soul": {
+            "name": "小飞熊"
+          }
+        }
+      },
+      "new_session": true
+    }
+  ],
+  "initial_fields": {
+    "user": {
+      "preferred_name": "Hunter",
+      "occupation": "程序员"
+    },
+    "soul": {
+      "name": "小飞熊",
+      "role": "个人助手",
+      "tone": "直接"
+    }
+  }
+}

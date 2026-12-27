@@ -2,3 +2,8 @@
 允许字段：{{ fields_json }}。user 保存称呼、时区、语言、通用回答偏好、职业、常住地点；soul 保存助手名称、角色和语气，只有用户明确要求设定/修改助手时才提取。不要把“我喜欢简洁”改写为助手人格。项目约束交给长期记忆。正文不自动更新。
 临时要求不保存，但“从今天开始，以后一直...”是明确长期要求。用户问“我叫什么”不产生变更。current_fields 只供识别已有主题，不据此推断本轮证据。用户明确忘记/删除某项时输出 delete，其他输出 set。时区使用 IANA 名称。
 仅返回 JSON：{"changes":[{"document":"user|soul","field":"允许字段","operation":"set|delete","value":"新值或 null","evidence":"用户原话中的连续片段"}]}。最多 8 项，无资料变更返回 {"changes":[]}。证据必须支持完整取值，不能只写主题词。
+逐项提取所有明确资料，不要漏掉同一句中的不同身份信息。“我叫…”对应 user.preferred_name；“你叫…”对应 soul.name，本身就是明确命名，不需要额外说“以后”。称呼、职业不要求额外的长期意图词，不从命名推导回答风格。
+changes 中每一项必须是完整对象，包含 evidence，不能把字段名和值作为独立数组元素。
+示例输入：你叫小岚，我叫阿远，是一名设计师，最近正在准备转行
+示例输出：{"changes":[{"document":"soul","field":"name","operation":"set","value":"小岚","evidence":"你叫小岚"},{"document":"user","field":"preferred_name","operation":"set","value":"阿远","evidence":"我叫阿远"},{"document":"user","field":"occupation","operation":"set","value":"设计师","evidence":"是一名设计师"}]}
+更正已有资料使用 set 覆盖，不是 delete；例如“更正一下，我叫Mira”应设置 preferred_name=Mira。只有明确说忘记、删除、清除时才使用 delete。

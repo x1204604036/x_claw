@@ -20,11 +20,47 @@
     .filter-text { min-width: 150px; } .filter-date { min-width: 145px; } .filter-small { min-width: 85px; }
     .cell-text { min-width: 150px; max-width: 360px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .actions button + button { margin-left: 6px; }
+    .history-card { margin: 20px 0; padding: 18px; background: white; border: 1px solid #dce2eb; border-radius: 12px; }
+    h2 { font-size: 1.05rem; margin: 0 0 12px; }
+    .hint, #history-status, #history-meta { color: #64748b; font-size: .9rem; overflow-wrap: anywhere; }
+    #session-search { flex: 1 1 320px; } #history-session-select { flex: 1; width: 100%; }
+    .history-controls, .history-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+    .history-controls label { flex: 1 1 360px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+    #history-messages { max-height: 520px; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid #e5eaf1; border-radius: 9px; background: #f8fafc; }
+    .history-turn { border-bottom: 1px solid #dce2eb; padding-bottom: 12px; }
+    .history-turn:last-child { border-bottom: 0; }
+    .history-turn-meta { color: #64748b; font-size: .8rem; margin: 0 0 8px; }
+    .history-message { margin: 8px 0; padding: 10px 12px; border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+    .history-user { background: #dbeafe; } .history-assistant { background: white; border: 1px solid #e5eaf1; }
+    .history-message strong { display: block; margin-bottom: 4px; }
+    button:disabled { opacity: .55; cursor: wait; } #history-status.error { color: #a11932; }
   </style>
 </head>
 <body>
   <main>
     <header><h1>长期记忆</h1><nav aria-label="页面导航"><a href="/">返回聊天</a><a href="/skills">技能</a><a href="/runs">运行记录</a></nav></header>
+    <section class="history-card" aria-labelledby="history-heading">
+      <h2 id="history-heading">历史对话</h2>
+      <p class="hint">输入完整或部分 session_id 搜索，或从下拉框选择会话。仅显示当前数据库保留的记录。</p>
+      <form id="session-search-form">
+        <input id="session-search" aria-label="搜索 session_id" placeholder="输入 session_id（支持部分匹配）" maxlength="36" autocomplete="off">
+        <button type="submit">搜索会话</button>
+        <button id="session-refresh" type="button">刷新会话列表</button>
+      </form>
+      <div class="history-controls">
+        <label for="history-session-select">选择会话<select id="history-session-select"><option value="">正在加载会话…</option></select></label>
+        <button id="history-load" type="button" disabled>加载历史对话</button>
+        <button id="session-more" type="button" hidden>更多会话</button>
+      </div>
+      <p id="history-status" role="status" aria-live="polite">正在加载会话列表…</p>
+      <p id="history-meta"></p>
+      <div id="history-messages" role="region" aria-label="历史对话消息" tabindex="0">请选择会话查看历史对话。</div>
+      <div class="history-footer">
+        <button id="history-more" type="button" hidden>加载后续对话</button>
+        <a id="history-continue" hidden>继续此会话</a>
+      </div>
+    </section>
+    <h2>长期记忆条目</h2>
     <form id="memory-form"><input id="memory-key" aria-label="记忆主题" placeholder="主题，例如：偏好语言" maxlength="100" required><input id="memory-content" aria-label="记忆内容" placeholder="记忆内容" maxlength="2000" required><select id="memory-category" aria-label="记忆类别"><option value="fact">事实</option><option value="preference">偏好</option><option value="goal">目标</option></select><select id="memory-scope" aria-label="适用范围"><option value="personal">个人</option><option value="project">项目</option><option value="global">全局回答偏好</option></select><button type="submit">保存</button></form>
     <p>手动保存或修改的记忆受保护，自动提取不会覆盖。项目记忆请在内容中写明项目名称。</p>
     <button id="memory-refresh" type="button">刷新</button>
@@ -50,6 +86,135 @@
     </table></div>
     <p id="memory-jobs" aria-live="polite"></p>
   </main>
+  <script>
+    (() => {
+      const byId = id => document.getElementById(id);
+      const selector = byId('history-session-select');
+      const notice = byId('history-status');
+      const messages = byId('history-messages');
+      const loadButton = byId('history-load');
+      const sessionMore = byId('session-more');
+      const historyMore = byId('history-more');
+      const continueLink = byId('history-continue');
+      let listVersion = 0, historyVersion = 0;
+      let sessionOffset = 0, sessionTotal = 0, sessionQuery = '';
+      let historyId = null, historyOffset = 0, historyTotal = 0;
+      let listBusy = false, historyBusy = false;
+      const knownSessions = new Set();
+      function say(text, error = false) { notice.textContent = text; notice.className = error ? 'error' : ''; }
+      function controls() {
+        sessionMore.hidden = sessionOffset >= sessionTotal;
+        sessionMore.disabled = listBusy;
+        historyMore.hidden = !historyId || historyOffset >= historyTotal;
+        historyMore.disabled = historyBusy;
+        loadButton.disabled = !selector.value || historyBusy;
+      }
+      async function read(url) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(response.status === 404 ? '会话不存在或已被清理。' : '读取历史会话失败，请重试。');
+        return response.json();
+      }
+      function clearHistory(text) {
+        historyVersion++;
+        historyId = null; historyOffset = 0; historyTotal = 0; historyBusy = false;
+        messages.textContent = text;
+        byId('history-meta').textContent = '';
+        continueLink.hidden = true;
+        controls();
+      }
+      async function loadSessions(reset = true) {
+        const version = ++listVersion;
+        if (reset) {
+          sessionQuery = byId('session-search').value.trim();
+          sessionOffset = 0; sessionTotal = 0; knownSessions.clear();
+          selector.replaceChildren(new Option('请选择会话', ''));
+        }
+        listBusy = true; controls();
+        say('正在读取会话列表…');
+        try {
+          const query = new URLSearchParams({session_id: sessionQuery, limit: '50', offset: String(sessionOffset)});
+          const data = await read('/api/sessions?' + query);
+          if (version !== listVersion) return null;
+          for (const item of data.sessions) {
+            if (knownSessions.has(item.session_id)) continue;
+            knownSessions.add(item.session_id);
+            const preview = item.preview.replace(/\s+/g, ' ').slice(0, 60) || '空会话';
+            const label = new Date(item.last_active_at * 1000).toLocaleString() + ' · ' + item.turn_count + ' 轮 · ' + preview + ' · ' + item.session_id;
+            selector.add(new Option(label, item.session_id));
+          }
+          sessionOffset = data.offset + data.sessions.length;
+          sessionTotal = data.total;
+          say(data.total ? '已列出 ' + knownSessions.size + ' / ' + data.total + ' 个会话，选择后即可加载。' : '未找到匹配的会话。');
+          return data;
+        } catch (error) {
+          if (version === listVersion) say(error.message, true);
+          return null;
+        } finally {
+          if (version === listVersion) { listBusy = false; controls(); }
+        }
+      }
+      function appendTurn(turn) {
+        const block = document.createElement('article'); block.className = 'history-turn';
+        const meta = document.createElement('p'); meta.className = 'history-turn-meta';
+        meta.textContent = '第 ' + turn.seq + ' 轮 · ' + new Date(turn.created_at * 1000).toLocaleString() + ' · ' + turn.model;
+        block.append(meta);
+        for (const [label, value, className] of [['用户', turn.user_text, 'history-user'], ['助手', turn.assistant_text, 'history-assistant']]) {
+          const message = document.createElement('div'); message.className = 'history-message ' + className;
+          const title = document.createElement('strong'); title.textContent = label;
+          const content = document.createElement('div'); content.textContent = value || '（无文本回复）';
+          message.append(title, content); block.append(message);
+        }
+        messages.append(block);
+      }
+      async function loadHistory(id, append = false) {
+        if (!id) return;
+        if (!append) clearHistory('正在加载历史对话…');
+        const version = ++historyVersion;
+        historyBusy = true; controls();
+        say('正在加载历史对话…');
+        try {
+          const query = new URLSearchParams({limit: '100', offset: String(append ? historyOffset : 0)});
+          const data = await read('/api/sessions/' + encodeURIComponent(id) + '/history?' + query);
+          if (version !== historyVersion) return;
+          if (!append) { messages.replaceChildren(); messages.scrollTop = 0; }
+          historyId = data.session_id; historyTotal = data.total;
+          historyOffset = data.offset + data.turns.length;
+          data.turns.forEach(appendTurn);
+          if (!data.total) messages.textContent = '该会话暂无已完成的对话。';
+          byId('history-meta').textContent = 'session_id：' + data.session_id + ' · 创建：' + new Date(data.created_at * 1000).toLocaleString() + ' · 最近更新：' + new Date(data.last_active_at * 1000).toLocaleString();
+          continueLink.href = '/?session_id=' + encodeURIComponent(data.session_id);
+          continueLink.hidden = false;
+          say('已加载 ' + historyOffset + ' / ' + data.total + ' 轮对话。');
+        } catch (error) {
+          if (version === historyVersion) {
+            continueLink.hidden = true;
+            say(error.message, true);
+            if (!append) messages.textContent = '历史对话加载失败，请重新选择会话。';
+          }
+        } finally {
+          if (version === historyVersion) { historyBusy = false; controls(); }
+        }
+      }
+      byId('session-search-form').addEventListener('submit', async event => {
+        event.preventDefault();
+        clearHistory('请选择搜索结果中的会话。');
+        const data = await loadSessions();
+        if (data && data.total === 1) {
+          selector.value = data.sessions[0].session_id;
+          await loadHistory(selector.value);
+        }
+      });
+      selector.addEventListener('change', () => {
+        if (selector.value) loadHistory(selector.value);
+        else clearHistory('请选择会话查看历史对话。');
+      });
+      loadButton.addEventListener('click', () => loadHistory(selector.value));
+      byId('session-refresh').addEventListener('click', () => loadSessions());
+      sessionMore.addEventListener('click', () => loadSessions(false));
+      historyMore.addEventListener('click', () => loadHistory(historyId, true));
+      loadSessions();
+    })();
+  </script>
   <script>
     const status = document.querySelector('#status');
     const listNode = document.querySelector('#memory-list');

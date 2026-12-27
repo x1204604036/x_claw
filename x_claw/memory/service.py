@@ -99,7 +99,7 @@ class SessionService:
             self._flow(session_id, request_id, "summary_cache_hit", "summary", {"start_seq": start, "end_seq": end, "content": cached})
             return cached
         config = self.settings.models[model]
-        if self.context.estimate(messages, []) > self.context.input_budget(config):
+        if self.context.estimate(messages, [], config) > self.context.input_budget(config):
             self._flow(session_id, request_id, "summary_skipped", "summary", {"reason": "input_budget_exceeded", "start_seq": start, "end_seq": end})
             return None
         try:

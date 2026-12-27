@@ -1,0 +1,38 @@
+{
+  "id": "extract-introduction",
+  "target": "unified_extraction",
+  "modes": [
+    "live"
+  ],
+  "input": "你叫小飞熊，我叫Hunter，是一名程序员",
+  "expect": {
+    "response_schema": "unified-extraction-v1",
+    "changes": {
+      "count": 3,
+      "items": [
+        {
+          "document": "soul",
+          "field": "name",
+          "operation": "set",
+          "value": "小飞熊"
+        },
+        {
+          "document": "user",
+          "field": "preferred_name",
+          "operation": "set",
+          "value": "Hunter"
+        },
+        {
+          "document": "user",
+          "field": "occupation",
+          "operation": "set",
+          "value": "程序员"
+        }
+      ]
+    },
+    "memories": {
+      "count": 0
+    },
+    "evidence_from_input": true
+  }
+}

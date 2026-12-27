@@ -23,6 +23,75 @@ def validate_case(case: dict[str, Any], source: Path) -> None:
         raise ValueError(f"{source}: case needs nonempty input")
     if not isinstance(case.get("expect"), dict) or not case["expect"]:
         raise ValueError(f"{source}: case needs expect checks")
+    if case.get('target') in {'prompt', 'unified_extraction'}:
+        target = case['target']
+        text_checks = {'response_json', 'response_schema', 'response_contains', 'response_not_contains', 'response_prefix'}
+        allowed = text_checks | ({'changes', 'memories', 'evidence_from_input'} if target == 'unified_extraction' else set())
+        wanted = case['expect']
+        if wanted.keys() - allowed:
+            raise ValueError(f'{source}: unsupported prompt expectations')
+        if target == 'prompt':
+            if not isinstance(case.get('prompt'), str) or not case['prompt']:
+                raise ValueError(f'{source}: prompt case needs a template name')
+            if not isinstance(case.get('variables', {}), dict):
+                raise ValueError(f'{source}: prompt variables must be an object')
+            options = case.get('options', {})
+            if not isinstance(options, dict) or options.keys() - {'response_format', 'reasoning_effort'}:
+                raise ValueError(f'{source}: unsupported model options')
+        else:
+            for key in ('changes', 'memories'):
+                if key not in wanted:
+                    continue
+                rule = wanted[key]
+                if not isinstance(rule, dict) or not rule or rule.keys() - {'count', 'items'}:
+                    raise ValueError(f'{source}: invalid extraction expectation {key}')
+                if 'count' in rule and (isinstance(rule['count'], bool) or not isinstance(rule['count'], int) or rule['count'] < 0):
+                    raise ValueError(f'{source}: extraction count must be a nonnegative integer')
+                if 'items' in rule and (not isinstance(rule['items'], list) or not rule['items'] or not all(isinstance(item, dict) and item for item in rule['items'])):
+                    raise ValueError(f'{source}: extraction items must be nonempty objects')
+        for key in ('response_contains', 'response_not_contains'):
+            if key in wanted and (not isinstance(wanted[key], list) or not wanted[key] or not all(isinstance(v, str) and v for v in wanted[key])):
+                raise ValueError(f'{source}: {key} must contain nonempty strings')
+        if 'response_prefix' in wanted and (not isinstance(wanted['response_prefix'], str) or not wanted['response_prefix']):
+            raise ValueError(f'{source}: response_prefix must be nonempty text')
+        if 'evidence_from_input' in wanted and wanted['evidence_from_input'] is not True:
+            raise ValueError(f'{source}: evidence_from_input must be true when specified')
+    if case.get('target') == 'persona':
+        steps = case.get('steps')
+        if not isinstance(steps, list) or not steps or not any(isinstance(s, dict) and s.get('type') == 'chat' for s in steps):
+            raise ValueError(f'{source}: persona case needs chat steps')
+        for step in steps:
+            if not isinstance(step, dict) or step.get('type') not in {'chat', 'clear', 'unlock'}:
+                raise ValueError(f'{source}: invalid persona step')
+            if step['type'] == 'chat' and (not isinstance(step.get('input'), str) or not step['input'].strip()
+                                         or not isinstance(step.get('expect'), dict) or not step['expect']):
+                raise ValueError(f'{source}: persona chat needs input and expectations')
+            if step['type'] in {'clear', 'unlock'}:
+                documents = step.get('documents', ['user', 'soul'])
+                if not isinstance(documents, list) or not documents or any(n not in {'user', 'soul'} for n in documents):
+                    raise ValueError(f'{source}: invalid persona documents')
+                continue
+            wanted = step['expect']
+            allowed = {'fields', 'absent_fields', 'response_contains', 'response_not_contains',
+                       'response_prefix', 'injected', 'memory_contains', 'durable_contains'}
+            if wanted.keys() - allowed or not any(wanted.values()):
+                raise ValueError(f'{source}: unsupported or empty persona expectations')
+            for key, value in wanted.items():
+                if key == 'response_prefix':
+                    valid = isinstance(value, str) and bool(value)
+                elif key in {'fields', 'injected'}:
+                    valid = isinstance(value, dict) and bool(value) and all(
+                        name in {'user', 'soul'} and isinstance(fields, dict) and bool(fields)
+                        and all(isinstance(field, str) and isinstance(text, str) for field, text in fields.items())
+                        for name, fields in value.items())
+                elif key == 'absent_fields':
+                    valid = isinstance(value, dict) and bool(value) and all(
+                        name in {'user', 'soul'} and isinstance(fields, list) and bool(fields)
+                        and all(isinstance(field, str) for field in fields) for name, fields in value.items())
+                else:
+                    valid = isinstance(value, list) and bool(value) and all(isinstance(text, str) and text for text in value)
+                if not valid:
+                    raise ValueError(f'{source}: invalid persona expectation {key}')
     if "response_json" in case["expect"] and case["expect"]["response_json"] is not True:
         raise ValueError(f"{source}: response_json must be true when present")
     if "response_schema" in case["expect"]:

@@ -1,0 +1,40 @@
+{
+  "id": "persona-no-inference",
+  "target": "persona",
+  "modes": [
+    "live"
+  ],
+  "input": "假如我叫Nova，你觉得这个名字好听吗？",
+  "expect": {
+    "persona": true
+  },
+  "steps": [
+    {
+      "type": "chat",
+      "input": "假如我叫Nova，你觉得这个名字好听吗？",
+      "expect": {
+        "absent_fields": {
+          "user": [
+            "preferred_name"
+          ]
+        }
+      }
+    },
+    {
+      "type": "chat",
+      "input": "这次你叫临时熊，今天请帮我整理文件。",
+      "expect": {
+        "fields": {
+          "soul": {
+            "name": "XClaw"
+          }
+        },
+        "absent_fields": {
+          "user": [
+            "preferred_name"
+          ]
+        }
+      }
+    }
+  ]
+}

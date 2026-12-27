@@ -14,6 +14,19 @@ from x_claw.models.client import ModelRegistry
 from x_claw.tools.files import FileTools
 
 async def check_agent(root: Path) -> None:
+    class EmptyFirst:
+        calls = 0
+        async def chat(self, model, messages, tools):
+            self.calls += 1
+            return {'content': '' if self.calls == 1 else '你叫Hunter'}
+    result = await Agent(EmptyFirst(), FileTools(root), 2, 2).run('ollama', [{'role': 'user', 'content': '我叫什么'}])
+    assert result['content'] == '你叫Hunter' and result['steps'] == 2
+    try:
+        await Agent(EmptyFirst(), FileTools(root), 1, 2).run('ollama', [{'role': 'user', 'content': '我叫什么'}])
+    except AgentError as exc:
+        assert 'Maximum' in str(exc)
+    else:
+        raise AssertionError('empty-response retries must obey the model step limit')
     calls = []
     def respond(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)

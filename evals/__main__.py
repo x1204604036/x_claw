@@ -32,8 +32,33 @@ def main() -> int:
     compare.add_argument("baseline", type=Path)
     compare.add_argument("candidate", type=Path)
     compare.add_argument("--gate", type=Path)
+    workflow = commands.add_parser('workflow', help='evaluate a feature across its registered models and stages')
+    workflow.add_argument('profile', type=Path)
+    workflow.add_argument('--experiment-dir', required=True, type=Path)
+    workflow.add_argument('--config', type=Path)
+    workflow.add_argument('--prompt-dir', type=Path)
+    workflow.add_argument('--repeat', type=int)
+    workflow.add_argument('--stage', action='append', dest='stages')
+    workflow.add_argument('--model', action='append', dest='models', help='workflow model ID, not provider tag')
+    workflow.add_argument('--mode', choices=('live', 'scripted'), default='live')
+    baseline_options = workflow.add_mutually_exclusive_group()
+    baseline_options.add_argument('--baseline', type=Path)
+    baseline_options.add_argument('--record-baseline', action='store_true')
+    workflow.add_argument('--require-release', action='store_true', help='return failure unless the full live release gate passes')
     args = parser.parse_args()
     try:
+        if args.command == 'workflow':
+            from evals.workflow import run_workflow
+            def progress(cell, result):
+                print(f"{'PASS' if result['passed'] else 'FAIL'} {cell['model_id']}/{cell['stage_id']}/{result['id']} #{result['repetition']}", flush=True)
+            report = asyncio.run(run_workflow(args.profile, args.experiment_dir, settings=Settings.load(args.config),
+                mode=args.mode, baseline=args.baseline, record_baseline=args.record_baseline,
+                prompt_dir=args.prompt_dir, repeat=args.repeat, stages=args.stages, models=args.models, on_result=progress))
+            for cell in report['cells']:
+                print(f"{'PASS' if cell['passed'] else 'FAIL'} {cell['model_id']}/{cell['stage_id']}: {cell['successful_attempts']}/{cell['attempts']}")
+            print(f"release eligible: {report['release_eligible']}")
+            print(f"report: {args.experiment_dir / 'matrix.md'}")
+            return 0 if report['passed'] and (not args.require_release or report['release_eligible']) else 1
         policy = json.loads(args.gate.read_text(encoding="utf-8")) if args.gate else None
         if policy is not None:
             validate_policy(policy)
@@ -59,12 +84,17 @@ def main() -> int:
             raise ValueError("repeat must be a positive integer")
         if args.experiment_dir and args.experiment_dir.exists():
             raise ValueError("experiment directory already exists; choose a new directory")
+        def print_case(item):
+            print(f"{'PASS' if item['passed'] else 'FAIL'} {item['id']} #{item['repetition']} (chat={item['chat_duration_ms']} ms)", flush=True)
+            for check in item['checks']:
+                if not check['passed']:
+                    print(f"  {check['name']}: {check['detail']}", flush=True)
         with tempfile.TemporaryDirectory(prefix="xclaw-experiment-") as directory:
             prompt_path = Path(directory) / "prompts"
             prompt_info = snapshot_prompts(prompt_path, args.prompt_dir)
             manifest = make_manifest(cases, settings, args.model, args.mode, args.repeat, prompt_info)
             results = asyncio.run(run_suite(cases, mode=args.mode, settings=settings, model=args.model,
-                                           repeat=args.repeat, prompt_dir=prompt_path))
+                                           repeat=args.repeat, prompt_dir=prompt_path, on_result=print_case))
             report = make_report(results, args.mode, experiment=manifest)
             if policy is not None:
                 report["gate"] = evaluate_gates(report, policy)
@@ -73,11 +103,6 @@ def main() -> int:
                 snapshot_prompts(args.experiment_dir / "prompts", prompt_path)
                 (args.experiment_dir / "dataset.json").write_text(json.dumps(cases, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 write_artifacts(args.experiment_dir, report)
-        for item in results:
-            print(f"{'PASS' if item['passed'] else 'FAIL'} {item['id']} #{item['repetition']} (chat={item['chat_duration_ms']} ms)")
-            for check in item["checks"]:
-                if not check["passed"]:
-                    print(f"  {check['name']}: {check['detail']}")
         print(f"{report['passed']}/{report['total']} passed")
         if "gate" in report:
             print(f"gate: {'PASS' if report['gate']['passed'] else 'FAIL'}")

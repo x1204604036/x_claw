@@ -15,11 +15,12 @@ class PersonaConflict(ValueError):
 
 
 class PersonaStore:
-    def __init__(self, root, sessions, *, max_prompt_bytes=1500, max_file_bytes=8192, prompts=None):
+    def __init__(self, root, sessions, *, max_prompt_bytes=1500, max_file_bytes=8192, prompts=None, prompt_fits=None):
         self.root = Path(root).resolve()
         self.sessions = sessions
         self._call = sessions._call
         self.max_prompt_bytes, self.max_file_bytes, self.prompts = max_prompt_bytes, max_file_bytes, prompts
+        self.prompt_fits = prompt_fits
         self._lock = asyncio.Lock()
         self._last_good = {}
         self._seeded = set()
@@ -62,7 +63,9 @@ class PersonaStore:
             Path(temporary).unlink(missing_ok=True)
 
     def _validate_pair(self, snapshot):
-        if len(prompt_text(snapshot, self.prompts).encode('utf-8')) + 64 > self.max_prompt_bytes:
+        text = prompt_text(snapshot, self.prompts)
+        fits = self.prompt_fits(text) if self.prompt_fits else len(text.encode('utf-8')) + 64 <= self.max_prompt_bytes
+        if not fits:
             raise ValueError('Profile exceeds model input budget; shorten the profile or increase its budget')
 
     def _history(self, db, document, raw, source):
@@ -162,6 +165,24 @@ class PersonaStore:
             def inspect(db):
                 snapshot = self._refresh(db)
                 for name in FIELDS:
+                    sources = {}
+                    rows = db.execute('''
+                        SELECT f.*, j.session_id, j.user_text
+                        FROM persona_fields f LEFT JOIN persona_jobs j ON j.id=f.last_job_id
+                        WHERE f.document=?
+                    ''', (name,))
+                    for row in rows:
+                        value = snapshot[name]['fields'].get(row['field'])
+                        if value is None or digest(value) != row['value_hash']:
+                            continue
+                        kind = ('conversation' if row['session_id'] else
+                                'unknown' if row['last_job_id'] else
+                                'default' if row['source_at'] == 0 else 'file')
+                        sources[row['field']] = {
+                            'kind': kind, 'source_at': row['source_at'],
+                            'session_id': row['session_id'], 'user_text': row['user_text'],
+                        }
+                    snapshot[name]['field_sources'] = sources
                     try:
                         raw = self._read(name)
                         snapshot[name].update(raw=raw, revision=digest(raw))

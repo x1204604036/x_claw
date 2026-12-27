@@ -1,0 +1,10 @@
+{
+  "min_success_rate": 1,
+  "min_attempts_per_case": 3,
+  "critical_cases": [
+    "extract-introduction",
+    "extract-correction",
+    "extract-hypothetical",
+    "extract-assistant"
+  ]
+}
