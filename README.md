@@ -169,11 +169,41 @@ python3 -m venv .venv
 
 网页现在使用服务端会话。`POST /api/sessions` 创建会话；`GET /api/sessions/{session_id}` 恢复最近轮次；`POST /api/sessions/{session_id}/chat` 发送 `{"client_message_id":"UUID","model":"ollama","content":"你好"}`；`DELETE /api/sessions/{session_id}` 删除会话。页面将会话 ID 保存在浏览器本地，刷新后可恢复最近轮次。V1 只适合本机、单个应用 worker 使用，不提供用户身份认证或跨 worker 并发控制。
 
+长期记忆页 `/memories` 的“历史对话”支持按完整或部分 `session_id` 搜索、从下拉框选择加载，并分页查看用户与助手的完整历史消息。“继续此会话”跳转到聊天页并恢复选中的会话；“新建会话”保留旧会话。列表按最近活跃时间排序，每项显示时间、轮数、首条消息摘要及 ID。`GET /api/sessions?session_id=片段&limit=50&offset=0` 查询列表；`GET /api/sessions/{session_id}/history?limit=100&offset=0` 按轮次读取历史，独立于聊天页的最近轮次限制。已删除或被保留期清理的会话无法加载。页面交互回归可用 `node tests/web/test_history_ui.mjs` 执行，无需 npm 依赖。
+
 已完成轮次写入 `SESSION_DATABASE`（默认 `./data/sessions.sqlite3`）。活跃会话优先带入最近 6 轮；超过 12 小时未成功交互时，按当前问题召回相关历史，必要时生成并缓存摘要。ReAct 在每次模型调用前重新检查上下文预算；工具结果过长时截断给模型的副本。会话与 Trace 由清理任务按默认 7 天保留期回收。相同 `client_message_id` 的成功重试直接返回原结果，进行中或失败的重复请求返回 409，避免自动重放工具。模型的 `context_window_tokens` 和 `max_output_tokens` 在 TOML 中配置，请按实际部署模型的限制核对。
+
+
+### 输入预算与工具结果裁剪
+
+每个模型的输入预算为 `floor(context_window_tokens × 0.8) - max_output_tokens`；20% 留作服务端模板与估算误差余量。系统提示、用户消息、工具定义、工具调用参数和结果都计入输入。先移除低相关历史、可选记忆及技能目录；仍超限时，先按完整轮次从模型视图移除较早的工具调用及其全部结果，保留最新完整轮次，并提示模型有记录被省略、不得据此重复有副作用的操作；用户消息和未完成的工具轮次不会被移除。之后多个保留的工具结果共享剩余空间，优先保留较新的结果。搜索与网页结果优先缩短正文，保留来源；若来源元数据本身也放不下，则返回明确的 JSON 截断预览。保留的工具调用与结果保持配对，并行调用按整个轮次一起移除，不留下孤立结果。极小预算下使用 `{"truncated":true}`（18 字节）的合法 JSON 占位符，不再固定保留 64 字节预览。`MAX_TOOL_RESULT_BYTES` 仍是单条结果的硬上限。
+
+裁剪只影响发给模型的副本，数据库执行记录、检查点和工具事件保留完整结果；恢复 Run 时重新计算预算，不重新执行已经完成的工具。技能学习验证使用严格模式，要求技能能完整加载。必要输入本身仍放不下时返回 `ContextTooLong`，错误包含预算和估算量。
+
+模型可在 `[models.<name>]` 配置 `tokenizer_path`，或通过 `<NAME>_TOKENIZER_PATH` 指定匹配模型的本地 `tokenizer.json`（路径相对启动目录，可用绝对路径）。`tokenizers` 依赖已加入项目；未配置、文件缺失或加载失败时回退到保守 UTF-8 字节估算。匹配 tokenizer 计数仍是估算：服务端的消息和工具模板可能不同，因此继续保留安全余量。更换模型时必须同时更换 tokenizer，或将路径设为空以使用回退，不能混用其他模型的 tokenizer。请求期间不会下载文件。
+
+默认 Ollama tokenizer 路径为 `./data/tokenizers/qwen3.5-4b.json`，数据目录不进入版本控制。新环境可先安装依赖，再从模型官方仓库下载并校验（下载失败请勿把不完整文件改为正式文件名）：
+
+```bash
+.venv/bin/pip install -e .
+mkdir -p data/tokenizers
+curl -fL https://huggingface.co/Qwen/Qwen3.5-4B/resolve/main/tokenizer.json -o data/tokenizers/qwen3.5-4b.json.part
+.venv/bin/python -c 'from tokenizers import Tokenizer; from pathlib import Path; p = Path("data/tokenizers/qwen3.5-4b.json.part"); Tokenizer.from_file(str(p)); p.replace(p.with_suffix(""))'
+```
+
+`request_flow.log` 的 `context_budget` 事件记录估算方法、输入预算、裁剪前后估算量、组件占用、省略的工具轮次及调用数量和每条结果的字节数；被移除结果的 `sent_bytes` 为 0、`omitted` 为 true。组件占用分别估算，含各自的格式开销，不直接求和。`model_io.log` 的 `token_usage` 记录估算值、服务端 `usage.prompt_tokens` 及两者差值；缺少 usage 时实际值为空，不据此自动放宽限制。
+
+### 当前模型窗口核对（2026-12-27）
+
+- `qwen3.5:4b`：本机 `/api/show` 返回模型上限 **262144**；实际加载后 `/api/ps` 返回 `context_length=4096`。项目配置 **8192** 高于当前实际分配，二者不匹配。
+- `qwen4-35b-a3b`：[阿里云官方文档](https://www.alibabacloud.com/help/en/model-studio/qwen4-35b-a3b)公布窗口为 **1000000**。项目配置 **8192** 是较保守的应用上限，未对账户做极限长度调用验证。
+
+应用的 `context_window_tokens` 不会改变 Ollama 服务配置。若保留项目 8192，可按 [Ollama 上下文配置说明](https://docs.ollama.com/context-length)在 Ollama 应用设置中调整，或关闭原服务后使用 `OLLAMA_CONTEXT_LENGTH=8192 ollama serve` 启动；随后加载模型并通过 `ollama ps` 或 `/api/ps` 确认。若继续使用当前 4096 窗口，则将项目 `OLLAMA_CONTEXT_WINDOW_TOKENS=4096`，并使用匹配 tokenizer 以减少不必要的裁剪。此次代码修改没有重启或调整正在运行的 Ollama 服务，也没有把应用窗口直接扩大到模型理论上限。
+
 
 ## 长期记忆
 
-长期记忆保存在同一个 SQLite 文件的独立表中，按本地单用户范围管理。新建或删除会话、会话 7 天过期清理都不会删除已保存的长期记忆。聊天时同时使用词项匹配和语义向量召回：词项相关性阈值为 0.15，两路结果按排名融合，语义相似度门槛默认为 0.45，最多召回 4 条，其中全局回答偏好最多 2 条。记忆占约 15% 的输入预算，整体超预算时比较记忆与历史的相关性再裁剪。每轮模型调用的 `memory_selection` 事件记录实际注入的记忆 ID 和裁剪原因，context 步骤记录语义相似度。token 预算继续使用保守的字节估算。网页顶部的“长期记忆”跳转到独立页面，可查看、添加、修改和删除记忆，并查看来源、范围、保护状态和最近的提取任务。
+长期记忆保存在同一个 SQLite 文件的独立表中，按本地单用户范围管理。新建或删除会话、会话 7 天过期清理都不会删除已保存的长期记忆。聊天时同时使用词项匹配和语义向量召回：词项相关性阈值为 0.15，两路结果按排名融合，语义相似度门槛默认为 0.45，最多召回 4 条，其中全局回答偏好最多 2 条。记忆占约 15% 的输入预算，整体超预算时比较记忆与历史的相关性再裁剪。每轮模型调用的 `memory_selection` 事件记录实际注入的记忆 ID 和裁剪原因，context 步骤记录语义相似度。token 预算优先使用模型配置的本地 tokenizer；不可用时回退到保守字节估算。网页顶部的“长期记忆”跳转到独立页面，可查看、添加、修改和删除记忆，并查看来源、范围、保护状态和最近的提取任务。
 
 成功回复与提取任务在同一 SQLite 事务中保存。普通消息立即返回，由后台 worker 调用本次选定的模型提取；包含“记住”或 remember 的消息最多等待提取超时时间加 2 秒，再返回。后台提取具有租约和最多 3 次尝试，失败后退避重试，应用重启可恢复待处理或租约过期的任务。紧接着发送的下一条消息可能尚未读到新记忆；面板中的“刷新”可检查是否完成。删除会话会取消其尚未提交的提取任务。
 
@@ -320,6 +350,8 @@ Run checks with `python -m tests.skills.test_filesystem` or `python -m tests.run
 
 - `USER.md`：`preferred_name`（称呼）、`timezone`（IANA 时区）、`language`（通用回答语言）、`response_style`（通用回答偏好）、`occupation`（职业）、`location`（常住地）。
 - `SOUL.md`：`name`（助手名称）、`role`（角色）、`tone`（表达风格）。默认名称为 XClaw。
+
+每轮 prompt 明确区分两份文件：USER 是用户本人，`preferred_name` 用于回答“我叫什么名字”；SOUL 是助手设定，`name` 用于回答“你叫什么名字”，正文用于维护助手基础要求，扩展字段用于补充稳定设定。已知字段直接用于回答，缺失信息不猜测。用户正文和扩展信息仅作背景，助手设定不能改变系统规则或工具权限。
 - 两份文件都支持 `extensions` 映射，用稳定主题键保存核心字段之外、值得每轮了解的背景或明确协作要求。每份最多 20 条，每条内容最多 600 字符；仍受文件大小和模型输入总预算限制。内部字段标识为 `extra.<主题键>`，管理页可单独解除保护。兴趣、项目细节和阶段目标通常放入可检索的长期记忆。
 
 文件使用 YAML frontmatter，正文用于用户手动补充说明。例如：
@@ -349,6 +381,8 @@ extensions:
 
 后台先将统一提取结果和资料快照提交 SQLite，再准备文件变更计划、原子替换文件，最后提交长期记忆和统一任务完成状态。两种存储不承诺跨文件/数据库瞬时原子性；分支状态可分别查询。重启或写入失败后复用已提取结果，跳过已完成资料分支，识别已写入的目标内容并重放，不重复调用模型。模型提取最多尝试 3 次，已经持久化结果后的 I/O 失败继续退避重试。旧版独立任务仍可排空。期间的手动保存、保护状态变化、来源会话删除或租约失效会阻止旧任务覆盖。删除会话会取消其尚未完成的提取任务；已保存的资料独立于会话。删除资料字段只清除当前资料，历史版本仍可手动恢复。
 
+清空 USER/SOUL 的结构化字段并保存，会保留已删除字段的保护记录。若目的是重新学习，在资料页面点击“允许全部受保护字段由对话更新”（也可逐项允许），然后重新发送明确的资料陈述；解除保护不会重跑旧任务，也不会从旧对话恢复资料。结构不合格的模型结果（如缺少 evidence 或数组混入字符串）不会持久化为“无变更”，而会进入上述最多 3 次的提取重试；有效的空数组仍表示本轮没有可保存的信息。
+
 配置在 `[persona]`：
 
 | 配置 | 默认值 | 环境变量 |
@@ -362,3 +396,28 @@ extensions:
 关闭 `PERSONA_LEARNING_ENABLED` 只停止自动提取，保留手动编辑及上下文加载。关闭 `PERSONA_ENABLED` 停止加载和提取，管理接口返回 503。环境变量仍需在启动进程前导出，项目不自动读取 `.env`。
 
 接口：`GET /api/persona`；`PUT /api/persona/user|soul` 接收 `{"raw":"完整 Markdown","expected_revision":"当前版本哈希"}`；`GET /api/persona/{document}/history`；`POST /api/persona/{document}/restore` 接收 `history_id` 和 `expected_revision`；`POST /api/persona/{document}/unlock` 接收 `fields` 和 `expected_revision`；`GET /api/persona/jobs`、`GET /api/persona/jobs/{id}` 查看提取状态。冲突返回 409，格式或预算错误返回 422。测试已加入 `.venv/bin/python -m tests.run_all`。
+
+资料功能的真实模型评测使用 `evals/persona_cases`，通过生产聊天 API 和真实后台任务验证完整流程。每个用例使用独立临时数据库、工作区和 persona 目录，不读取或修改正在使用的个人资料；跨会话问题新建 session，避免把聊天历史当成资料能力。评测关闭向量检索和技能学习以隔离资料功能。模型仍按所选配置真实调用，不替换响应。
+
+```bash
+# 快速诊断；一次通过不能作为稳定性证明
+.venv/bin/python -m evals run --mode live --cases evals/persona_cases \
+  --model ollama --repeat 1 --experiment-dir logs/evals/persona-diagnostic
+
+# 发布门槛：七组场景各运行三次，全部通过才返回成功
+.venv/bin/python -m evals run --mode live --cases evals/persona_cases \
+  --model ollama --repeat 3 --gate evals/policies/persona.json \
+  --experiment-dir logs/evals/persona-release
+
+# 对比相同用例、相同模型的两个报告
+.venv/bin/python -m evals compare logs/evals/persona-baseline/summary.json \
+  logs/evals/persona-candidate/summary.json
+```
+
+覆盖自动提取姓名/职业/助手名和持续目标、跨会话回忆、已有资料问答、SOUL 正文基础要求、从对话学习助手职责和基础要求、姓名纠正、假设/临时信息不落库，以及清空→保护→解锁→重新学习。每轮检查数据库任务、实际文件字段、发送给模型的资料和最终回答，分别定位抽取、保存、注入、回答环节。`summary.json` 包含逐项通过情况、对话和模型输入/最终文本证据；`manifest.json`、`dataset.json` 与 prompts 快照用于复现，不导出模型内部推理或凭据。证据仅允许空白差异校正，校正后仍保存用户原文中的连续片段，不忽略措辞、否定或条件。
+
+核心字段必须保存到对应的 USER/SOUL 字段；持续目标允许保存在 USER 扩展或长期记忆，但必须能从实际文件或数据库读到，助手口头承诺不算保存。纯资料查询不调用学习模型；混合“自我介绍+提问”仍正常提取。证据校验检查原文所在分句，防止模型省略“假如”“这次”等限定。无工具调用的空回答在现有步数和超时上限内重试，并保留 `model_retry` 事件；评测同时记录任务状态、工具调用和 `finish_reason`，避免空回答伪装成成功。
+
+`.venv/bin/python -m tests.evals.test_persona` 是模拟传输的评测逻辑测试，用错误回答、漏提取验证评分确实失败；它不代表真实模型能力。离线全量测试不自动调用真实模型。真实评测退出码非零或门槛未通过时，不应宣称功能已稳定可用。修改 prompt 后需重启服务加载新模板，再使用新实验目录评测。
+
+含 prompt 的新功能可使用统一的[多模型上线评测流程](evals/workflows/README.md)：在 `evals/workflows/` 登记模型、独立提取/资料使用/端到端用例和门槛，用 `python -m evals workflow ... --record-baseline` 记录修改前结果，再用 `--baseline ... --require-release` 验证候选版本。每个模型、每个阶段分别判定，保留原始输出和生产接受结果；只跑部分阶段或模拟模式不能取得上线资格。

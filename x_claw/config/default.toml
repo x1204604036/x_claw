@@ -33,6 +33,15 @@ timeout_seconds = 15
 max_results = 5
 search_depth = "basic"
 
+# Deterministic reflection guard: no extra model calls. When repeated or
+# unhelpful search results appear, a [检索反思] hint is injected into the
+# conversation so the ReAct loop changes strategy instead of spinning.
+[reflection]
+enabled = true
+max_stale_rounds = 2
+max_hints = 2
+similarity_threshold = 0.72
+
 [logging]
 file = "./logs/app.log"
 model_io_file = "./logs/model_io.log"

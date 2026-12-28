@@ -41,6 +41,20 @@ class SearchConfig:
 
 
 @dataclass(frozen=True)
+class ReflectionConfig:
+    """Deterministic guard against repeated or unhelpful search calls.
+
+    No extra model calls: when search results repeat or fail to answer, a short
+    reflection hint is appended to the conversation so the same ReAct loop can
+    change strategy instead of spinning until max_steps.
+    """
+    enabled: bool = True
+    max_stale_rounds: int = 2
+    max_hints: int = 2
+    similarity_threshold: float = 0.72
+
+
+@dataclass(frozen=True)
 class Settings:
     models: dict[str, ModelConfig]
     default_model: str
@@ -70,6 +84,7 @@ class Settings:
     skill_timeout_seconds: float = 30
     skill_experience_retention_days: int = 30
     search: SearchConfig = field(default_factory=SearchConfig)
+    reflection: ReflectionConfig = field(default_factory=ReflectionConfig)
     persona_dir: Path | None = None
     persona_enabled: bool = True
     persona_learning_enabled: bool = True
@@ -132,6 +147,7 @@ class Settings:
         selected_embedding = env.get("DEFAULT_EMBEDDING", app.get("default_embedding", "default" if legacy_embedding else "none"))
         skill_config = data.get("skills", {})
         search_config = data.get("search", {})
+        reflection_config = data.get("reflection", {})
         persona_config = data.get('persona', {})
         search_enabled = str(env.get("SEARCH_ENABLED", search_config.get("enabled", False))).lower()
         if search_enabled not in {"true", "false", "1", "0"}:
@@ -161,6 +177,12 @@ class Settings:
                 timeout_seconds=float(env.get("SEARCH_TIMEOUT_SECONDS", search_config.get("timeout_seconds", 15))),
                 max_results=int(env.get("SEARCH_MAX_RESULTS", search_config.get("max_results", 5))),
                 search_depth=env.get("SEARCH_DEPTH", search_config.get("search_depth", "basic")),
+            ),
+            reflection=ReflectionConfig(
+                enabled=enabled("REFLECTION_ENABLED", "enabled", default=True, section=reflection_config),
+                max_stale_rounds=int(env.get("REFLECTION_MAX_STALE_ROUNDS", reflection_config.get("max_stale_rounds", 2))),
+                max_hints=int(env.get("REFLECTION_MAX_HINTS", reflection_config.get("max_hints", 2))),
+                similarity_threshold=float(env.get("REFLECTION_SIMILARITY_THRESHOLD", reflection_config.get("similarity_threshold", 0.72))),
             ),
             models=models,
             default_model=env.get("DEFAULT_MODEL", app["default_model"]),
@@ -223,6 +245,10 @@ class Settings:
             raise ValueError("Invalid search settings: positive finite timeout, max_results 1..20, depth basic|advanced")
         if self.search.enabled and self.max_tool_result_bytes < 1024:
             raise ValueError("Search requires MAX_TOOL_RESULT_BYTES >= 1024")
+        if (self.reflection.max_stale_rounds < 1 or self.reflection.max_hints < 1
+                or not 0 < self.reflection.similarity_threshold <= 1
+                or not math.isfinite(self.reflection.similarity_threshold)):
+            raise ValueError("Invalid reflection settings: stale rounds and hints >= 1, threshold in (0, 1]")
         if self.skill_min_experiences < 3 or self.skill_timeout_seconds <= 0 or self.skill_experience_retention_days < 1:
             raise ValueError("Invalid skill learning settings: minimum experiences >= 3, timeout and retention > 0")
         if not 0 < self.skill_budget_ratio <= 0.3:

@@ -53,15 +53,25 @@ def clip(value: str, limit: int) -> str:
         data['truncated'] = True
         rows = data.get('results', [data])
         if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+            floor = 80
             while len(encode(data).encode('utf-8')) > limit:
-                bodies = [row for row in rows if isinstance(row.get('content'), str) and row['content']]
+                bodies = [row for row in rows if isinstance(row.get('content'), str) and len(row['content']) > floor]
                 if bodies:
                     row = max(bodies, key=lambda item: len(item['content']))
-                    row['content'] = row['content'][:len(row['content']) // 2]
-                elif len(rows) > 1:
-                    rows.pop()
-                else:
-                    break
+                    row['content'] = row['content'][:max(floor, len(row['content']) // 2)]
+                    continue
+                titles = [row for row in rows if isinstance(row.get('title'), str) and len(row['title']) > floor]
+                if titles:
+                    row = max(titles, key=lambda item: len(item['title']))
+                    row['title'] = row['title'][:max(floor, len(row['title']) // 2)]
+                    continue
+                if 'results' in data and len(data['results']) > 1:
+                    data['results'].pop()
+                    continue
+                if rows and isinstance(rows[0].get('content'), str) and rows[0]['content']:
+                    rows[0]['content'] = rows[0]['content'][:len(rows[0]['content']) // 2]
+                    continue
+                break
             if len(encode(data).encode('utf-8')) <= limit:
                 return encode(data)
     # Unknown JSON, or source metadata alone that cannot fit: an explicit

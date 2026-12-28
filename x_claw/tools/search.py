@@ -43,21 +43,36 @@ class TavilyTools:
         return data
 
     def _fit(self, result):
-        """Bound serialized UTF-8 bytes while preserving valid JSON and source URLs."""
+        """Bound serialized UTF-8 bytes while preserving valid JSON and source URLs.
+
+        Shrink the longest body fairly across results down to a readable floor
+        before dropping whole results; never reduce one source to empty content
+        while other sources still hold long bodies.
+        """
         result["truncated"] = False
-        def size():
-            return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
-        while size() > self.max_result_bytes:
+        encode = lambda data: json.dumps(data, ensure_ascii=False).encode("utf-8")
+        floor = 80
+        rows = result.get("results") if isinstance(result.get("results"), list) else [result]
+        while len(encode(result)) > self.max_result_bytes:
             result["truncated"] = True
-            entries = result.get("results", [result])
-            texts = [(entry, key) for entry in entries for key in ("content", "title") if entry.get(key)]
-            if texts:
-                entry, key = max(texts, key=lambda pair: len(pair[0][pair[1]]))
-                entry[key] = entry[key][:len(entry[key]) // 2]
-            elif "results" in result and result["results"]:
+            bodies = [row for row in rows if isinstance(row, dict) and isinstance(row.get("content"), str) and len(row["content"]) > floor]
+            if bodies:
+                row = max(bodies, key=lambda item: len(item["content"]))
+                row["content"] = row["content"][:max(floor, len(row["content"]) // 2)]
+                continue
+            titles = [row for row in rows if isinstance(row, dict) and isinstance(row.get("title"), str) and len(row["title"]) > floor]
+            if titles:
+                row = max(titles, key=lambda item: len(item["title"]))
+                row["title"] = row["title"][:max(floor, len(row["title"]) // 2)]
+                continue
+            if "results" in result and len(result["results"]) > 1:
                 result["results"].pop()
-            else:
-                raise ValueError("Web result metadata exceeds tool result budget")
+                continue
+            single = rows[0] if rows else None
+            if isinstance(single, dict) and isinstance(single.get("content"), str) and single["content"]:
+                single["content"] = single["content"][:len(single["content"]) // 2]
+                continue
+            raise ValueError("Web result metadata exceeds tool result budget")
         return result
 
     async def web_search(self, query: str, topic: str = "general", time_range: str | None = None):

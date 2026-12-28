@@ -8,7 +8,8 @@ from collections.abc import Awaitable, Callable
 from x_claw.models.client import ModelRegistry
 from x_claw.tools.registry import ToolRegistry
 from x_claw.context.builder import ContextBuilder
-from x_claw.config.settings import ModelConfig
+from x_claw.config.settings import ModelConfig, ReflectionConfig
+from x_claw.agent.reflection import ReflectionGate
 from x_claw.prompts.renderer import DEFAULT_RENDERER, PromptRenderer
 from x_claw.observability.tracing import RunTracer, model_scope, safe_arguments
 
@@ -18,12 +19,15 @@ class AgentError(Exception):
 
 
 class Agent:
-    def __init__(self, models: ModelRegistry, tools: ToolRegistry, max_steps: int, timeout_seconds: float, prompts: PromptRenderer | None = None):
+    def __init__(self, models: ModelRegistry, tools: ToolRegistry, max_steps: int, timeout_seconds: float,
+                 prompts: PromptRenderer | None = None, reflection: ReflectionConfig | None = None):
         self.models = models
         self.tools = tools
         self.max_steps = max_steps
         self.timeout_seconds = timeout_seconds
         self.prompts = prompts or DEFAULT_RENDERER
+        self.reflection = reflection or ReflectionConfig()
+        self.gate = ReflectionGate(self.reflection)
 
     async def run(self, model: str, messages: list[dict[str, Any]], *, context: ContextBuilder | None = None,
                   model_config: ModelConfig | None = None, history_groups: list[list[dict[str, Any]]] | None = None,
@@ -41,6 +45,7 @@ class Agent:
         groups = history_groups or []
         tool_events: list[dict[str, Any]] = []
         recalled_skills = {}
+        reflection_state = ReflectionGate.blank_state()
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 for step in range(1, self.max_steps + 1):
@@ -82,6 +87,7 @@ class Agent:
                         return {"content": answer.get("content") or "", "steps": step, "tool_calls": tool_events,
                                 "recalled_skills": list(recalled_skills.values())}
                     conversation.append({"role": "assistant", "content": answer.get("content"), "tool_calls": calls})
+                    step_events: list[dict[str, Any]] = []
                     for call in calls:
                         function = call.get("function") or {}
                         name = function.get("name", "")
@@ -110,6 +116,16 @@ class Agent:
                         conversation.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                         tool_events.append({"name": name, "arguments": safe_arguments(arguments), "result": result,
                                             "status": "failed" if tool_failed else "succeeded"})
+                        try:
+                            step_args = json.loads(arguments) if isinstance(arguments, str) else arguments
+                        except (ValueError, TypeError):
+                            step_args = {}
+                        step_events.append({"name": name, "arguments": step_args if isinstance(step_args, dict) else {}, "result": result})
+                    hint = self.gate.step(reflection_state, step_events)
+                    if hint:
+                        conversation.append({"role": "user", "content": hint})
+                        if trace:
+                            await trace(step, "reflection", {"hint": hint, "state": dict(reflection_state)})
                 raise AgentError(f"Maximum model steps reached ({self.max_steps})")
         except TimeoutError as exc:
             raise AgentError(f"Agent timed out after {self.timeout_seconds:g} seconds") from exc

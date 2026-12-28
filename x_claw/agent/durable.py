@@ -8,12 +8,15 @@ from x_claw.observability.tracing import model_scope, safe_arguments
 async def run_durable(agent, runtime, model, messages, *, context, model_config,
                       history_groups, memories, skills, persona, trace, tracer, acceptance=None):
     from x_claw.agent.react import AgentError
+    from x_claw.agent.reflection import ReflectionGate
     state = await runtime.load()
     if state is None:
         state = dict(model=model, conversation=messages[:], groups=history_groups or [],
                      memories=memories, skills=skills, persona=persona, step=0,
-                     pending=None, next_call=0, tool_events=[], recalled_skills={}, acceptance=acceptance or {})
+                     pending=None, next_call=0, tool_events=[], recalled_skills={},
+                     reflection=ReflectionGate.blank_state(), acceptance=acceptance or {})
         await runtime.save(state)
+    state.setdefault('reflection', ReflectionGate.blank_state())
     async def record(event, payload):
         if trace:
             await trace(state['step'], event, payload)
@@ -75,6 +78,7 @@ async def run_durable(agent, runtime, model, messages, *, context, model_config,
                         return state['result']
                     state['pending'] = answer['tool_calls']
                     state['next_call'] = 0
+                    state['step_events'] = []
                     state['conversation'].append({'role': 'assistant', 'content': answer.get('content'), 'tool_calls': answer['tool_calls']})
                     await runtime.save(state)
                 for index in range(state['next_call'], len(state['pending'])):
@@ -98,8 +102,18 @@ async def run_durable(agent, runtime, model, messages, *, context, model_config,
                         state['recalled_skills'][parsed['id']] = {k: parsed[k] for k in ('id', 'name', 'version')}
                     state['conversation'].append({'role': 'tool', 'tool_call_id': call.get('id', ''), 'content': result})
                     state['tool_events'].append({'name': name, 'arguments': safe_arguments(arguments), 'result': result, 'status': 'failed' if failed else 'succeeded'})
+                    try:
+                        step_args = json.loads(arguments) if isinstance(arguments, str) else arguments
+                    except (ValueError, TypeError):
+                        step_args = {}
+                    state.setdefault('step_events', []).append({'name': name, 'arguments': step_args if isinstance(step_args, dict) else {}, 'result': result})
                     state['next_call'] = index + 1
                     await runtime.save(state)
+                hint = agent.gate.step(state['reflection'], state.get('step_events') or [])
+                state['step_events'] = []
+                if hint:
+                    state['conversation'].append({'role': 'user', 'content': hint})
+                    await record('reflection', {'hint': hint, 'state': dict(state['reflection'])})
                 state['pending'] = None
                 await runtime.save(state)
     except TimeoutError as exc:

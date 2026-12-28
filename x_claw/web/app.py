@@ -73,7 +73,8 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                    <= int(context.input_budget(config) * settings.persona_budget_ratio)
                    for config in settings.models.values())
     persona = PersonaStore(settings.persona_root, store, prompts=prompts, prompt_fits=profile_fits)
-    agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts)
+    agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts,
+                  reflection=settings.reflection)
     skills = FileSkills(settings.tool_root)
     register_clock(tools)
     if settings.skills_enabled:

@@ -9,6 +9,7 @@ from tests.tools.test_tools import check_tools
 from tests.tools.test_registry import check_registry
 from tests.tools.test_search import check_search
 from tests.agent.test_agent import check_agent
+from tests.agent.test_reflection import check_reflection
 from tests.web.test_api import check_api
 from tests.memory.test_memory import check_memory
 from tests.memory.test_service import check_service
@@ -88,6 +89,7 @@ async def main() -> None:
         root = Path(directory)
         await check_tools(root / "tools")
         await check_agent(root / "agent")
+        await check_reflection()
         await check_api(root / "api")
     await check_sessions()
     await check_memories_api()
