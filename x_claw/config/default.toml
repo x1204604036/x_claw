@@ -1,7 +1,7 @@
 [app]
 default_model = "qwen"
 default_embedding = "ollama"
-max_steps = 8
+max_steps = 15
 agent_timeout_seconds = 120
 
 [models.ollama]
@@ -20,16 +20,16 @@ model = "qwen4-35b-a3b"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key_env = "QWEN_API_KEY"
 # Deliberate application cap; the provider advertises a 1000000-token window.
-context_window_tokens = 8192
-max_output_tokens = 1024
+context_window_tokens = 800000
+max_output_tokens = 131072
 
 [models.deepseek]
 model = "deepseek-flash"
 base_url = "https://api.deepseek.com"
 api_key_env = "DEEPSEEK_API_KEY"
 # Conservative application limits, not the provider's maximum context.
-context_window_tokens = 8192
-max_output_tokens = 4096
+context_window_tokens = 800000
+max_output_tokens = 131072
 
 [tools]
 root = "./workspace"

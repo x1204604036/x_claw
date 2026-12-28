@@ -103,6 +103,18 @@ class ContextBuilder:
                             action['summary'] = json.dumps(action.pop('arguments'), ensure_ascii=False)[:100]
                 elif task_view.get('assumptions'):
                     task_view['assumptions'].pop()
+                    task_view['plan_summary_truncated'] = True
+                elif any(len(task_view.get(key, [])) > 1 for key in ('deliverables', 'constraints')):
+                    # These are generated planning notes, not the user's
+                    # original instructions (which stay in current). Keep a
+                    # compact working summary; checkpoints retain the full plan.
+                    key = max(('deliverables', 'constraints'), key=lambda k: len(task_view.get(k, [])))
+                    task_view[key].pop()
+                    task_view['plan_summary_truncated'] = True
+                elif any(len(text) > 24 for key in ('deliverables', 'constraints') for text in task_view.get(key, [])):
+                    for key in ('deliverables', 'constraints'):
+                        task_view[key] = [text[:max(24, len(text) // 2)] for text in task_view.get(key, [])]
+                    task_view['plan_summary_truncated'] = True
                 elif len(task_view.get('candidate', '')) > 200:
                     task_view['candidate'] = task_view['candidate'][:200]
                     task_view['candidate_truncated'] = True

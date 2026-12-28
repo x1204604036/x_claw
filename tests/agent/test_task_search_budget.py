@@ -17,7 +17,7 @@ from x_claw.tools.search import TavilyTools
 from x_claw.web.app import create_app
 
 
-async def check_task_search_budget():
+async def _check_task_search_budget(verbose=False):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         settings = replace(load_test_settings({}), task=TaskConfig(),
@@ -34,6 +34,10 @@ async def check_task_search_budget():
         seen, searches = [], []
         plan = dict(goal='查询北京明天的天气', deliverables=['给出有来源的具体预报'], constraints=['不可编造数据'],
             assumptions=[], gaps=[dict(id='weather', question='北京明天的实际天气预报是什么？', required=True)], mode='execute')
+        if verbose:
+            plan['deliverables'] = [('提供有来源的天气情况并区分预报与实测。' * 10) for _ in range(5)]
+            plan['constraints'] = [('不要编造数据，核对日期地点，缺失时如实说明。' * 10) for _ in range(5)]
+            plan['assumptions'] = ['用户希望了解北京明天的一般天气情况。' * 10] * 3
 
         async def respond(request):
             payload = json.loads(request.content)
@@ -64,11 +68,21 @@ async def check_task_search_budget():
                         response = await client.post(f'/api/sessions/{sid}/chat', json={
                             'client_message_id': str(uuid.uuid4()), 'content': '明天北京天气'})
                         assert response.status_code == 200, (response.text, len(seen), (root / 'app.log').read_text(encoding='utf-8')[-2000:])
-                        assert searches == ['Beijing tomorrow weather']
+                        assert searches == ['Beijing tomorrow weather'], (response.json()['task']['stop_reason'], len(seen))
                         assert '-3' in response.json()['content']
                         assert response.json()['task_status'] == 'succeeded'
                         assert 4 <= len(seen) <= 5
-        print('task search budget: ok')
+                        # Only the model-facing summary may shrink; the exact
+                        # generated plan remains in the durable checkpoint.
+                        assert response.json()['task']['constraints'] == plan['constraints']
+                        assert response.json()['task']['deliverables'] == plan['deliverables']
+                        assert all(p['max_tokens'] == 1024 for p in seen)
+
+
+async def check_task_search_budget():
+    await _check_task_search_budget()
+    await _check_task_search_budget(verbose=True)
+    print('task search budget: ok')
 
 
 if __name__ == '__main__':

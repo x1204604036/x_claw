@@ -26,6 +26,9 @@ def parse(text, schema):
     try:
         if not isinstance(text, str) or len(text) > 16000:
             raise ValueError('structured response too large or missing')
+        text = text.strip()
+        if text.startswith(('```json\n', '```\n')) and text.endswith('\n```'):
+            text = text.split('\n', 1)[1].rsplit('\n', 1)[0]
         value = json.loads(text)
         validate(value, schema)
         ids = [g['id'] for g in value['gaps']]

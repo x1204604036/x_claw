@@ -139,12 +139,12 @@ async def run_task(agent, model, messages, *, context=None, model_config=None,
                             task_context=task_context, task_instruction=prefix)
                     except ContextTooLong:
                         await record('context_budget', budgets)
-                        if phase != 'execute' or not state['tool_events']:
+                        if phase != 'execute':
                             raise
-                        # Once results exist, assess them without exposing the
-                        # entire callable schema again. Never increase budgets
-                        # or execute a tool without its schema fitting first.
-                        if task['review_due']:
+                        # Assess existing results without callable schemas, or
+                        # finalize if even the first execution cannot fit. Never
+                        # increase budgets or bypass schema validation.
+                        if task['review_due'] and state['tool_events']:
                             task['phase'] = 'review'
                         else:
                             controller.finalize(task, 'context_budget')
