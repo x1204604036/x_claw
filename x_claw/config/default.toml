@@ -1,7 +1,7 @@
 [app]
-default_model = "ollama"
+default_model = "qwen"
 default_embedding = "ollama"
-max_steps = 8
+max_steps = 15
 agent_timeout_seconds = 120
 
 [models.ollama]
@@ -20,14 +20,22 @@ model = "qwen4-35b-a3b"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key_env = "QWEN_API_KEY"
 # Deliberate application cap; the provider advertises a 1000000-token window.
-context_window_tokens = 8192
-max_output_tokens = 1024
+context_window_tokens = 800000
+max_output_tokens = 131072
+
+[models.deepseek]
+model = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+# Conservative application limits, not the provider's maximum context.
+context_window_tokens = 800000
+max_output_tokens = 131072
 
 [tools]
 root = "./workspace"
 
 [search]
-enabled = false
+enabled = true
 api_key_env = "TAVILY_API_KEY"
 timeout_seconds = 15
 max_results = 5
@@ -41,6 +49,12 @@ enabled = true
 max_stale_rounds = 2
 max_hints = 2
 similarity_threshold = 0.72
+
+[task]
+enabled = true
+max_search_calls = 6
+max_stale_rounds = 2
+max_replans = 1
 
 [logging]
 file = "./logs/app.log"

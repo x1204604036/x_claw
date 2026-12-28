@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Chat Markdown checks</title></head>
+<body>
+<script>
+  window.addEventListener('error', event => {
+    document.body.dataset.testResult = 'failed';
+    document.body.append(document.createTextNode(event.message));
+  });
+</script>
+<script src="../../x_claw/web/static/vendor/markdown-it.min.js"></script>
+<script src="../../x_claw/web/static/chat-markdown.js"></script>
+<script src="test_chat_markdown.js"></script>
+</body>
+</html>

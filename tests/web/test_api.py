@@ -16,12 +16,19 @@ async def check_api(root: Path) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as model_client:
-        settings = replace(load_test_settings({}), tool_root=root / "tools", log_file=root / "app.log", model_io_log_file=root / "model_io.log")
+        settings = replace(load_test_settings({}), database=root / 'state.db', tool_root=root / "tools",
+                           log_file=root / "app.log", model_io_log_file=root / "model_io.log",
+                           request_flow_log_file=root / 'flow.log')
         app = create_app(settings, ModelRegistry(settings, model_client))
         assert not hasattr(app.state, "logger")
         async with app.router.lifespan_context(app):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 assert (await client.get("/")).status_code == 200
+                page = (await client.get('/')).text
+                assert '/static/chat-markdown.js' in page and '/static/vendor/markdown-it.min.js' in page
+                renderer = await client.get('/static/chat-markdown.js')
+                assert renderer.status_code == 200 and 'renderChatMessage' in renderer.text
+                assert (await client.get('/static/vendor/markdown-it.min.js')).status_code == 200
                 assert (await client.get("/api/models")).json()["default"] == "ollama"
                 response = await client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
                 assert response.status_code == 200 and response.json()["content"] == "ok"

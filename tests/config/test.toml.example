@@ -1,3 +1,7 @@
+[task]
+# Legacy scripted fixtures do not contain structured planning replies.
+enabled = false
+
 [app]
 default_model = "ollama"
 max_steps = 8

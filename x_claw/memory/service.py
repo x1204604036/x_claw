@@ -214,7 +214,12 @@ class SessionService:
             recalled_memories = await self.semantic.search("local", content) if self.semantic else await self.memories.search("local", content) if self.memories else []
             recalled_skills = await self.skill_retriever.search(content) if self.skill_retriever else []
             memory_diagnostics = {}
-            fitted_messages, fitted = self.context.fit(groups, current, self.agent.tools.schemas, self.settings.models[model], memories=recalled_memories, memory_diagnostics=memory_diagnostics, skills=recalled_skills, persona=persona_snapshot)
+            task_enabled = self.agent.task is not None and self.agent.task.enabled
+            # Preflight the actual first stage. Planning exposes no callable
+            # tools; execution validates its own schemas and task state later.
+            preflight_tools = [] if task_enabled else self.agent.tools.schemas
+            preflight_instruction = self.agent.prompts.render('task_plan') if task_enabled else ''
+            fitted_messages, fitted = self.context.fit(groups, current, preflight_tools, self.settings.models[model], memories=recalled_memories, memory_diagnostics=memory_diagnostics, skills=recalled_skills, persona=persona_snapshot, task_instruction=preflight_instruction)
             await tracer.finish(context_step_id, "succeeded", {"selected_turns": [item["seq"] for item in selected_turns], "fitted_groups": len(fitted), "memory_count": len(recalled_memories), "memory_selection": memory_diagnostics, "memory_scores": [{"id": item["id"], "relevance": item["relevance"], "semantic_similarity": item.get("semantic_similarity"), "priority": item["priority"]} for item in recalled_memories], "message_count": len(fitted_messages)})
             context_step_id = None
             self._flow(session_id, request_id, "context_fitted", "context", {
