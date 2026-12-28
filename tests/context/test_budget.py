@@ -125,6 +125,39 @@ class BudgetTests(unittest.TestCase):
 
 
 class BudgetAgentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_profile_save_uses_model_tokens_and_rejects_real_overflow(self):
+        import httpx
+        from tokenizers import Tokenizer, models, pre_tokenizers
+        from x_claw.models.client import ModelRegistry
+        from x_claw.persona.schema import render_document
+        from x_claw.web.app import create_app
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / 'tokenizer.json'
+            tokenizer = Tokenizer(models.WordLevel({'[UNK]': 0, 'hello': 1}, unk_token='[UNK]'))
+            tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+            tokenizer.save(str(path))
+            base = load_test_settings({})
+            config = replace(base.models['ollama'], context_window_tokens=4096, tokenizer_path=str(path))
+            settings = replace(base, models={'ollama': config}, database=root / 'state.db',
+                tool_root=root / 'tools', log_file=root / 'app.log', model_io_log_file=root / 'model.log',
+                request_flow_log_file=root / 'flow.log')
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500))) as client:
+                registry = ModelRegistry(settings, client)
+                app = create_app(settings, registry)
+                await app.state.sessions.store.initialize()
+                persona = app.state.persona
+                await persona.initialize()
+                state = await persona.snapshot()
+                saved = await persona.update('user', render_document('user', {'preferred_name': 'Hunter'}),
+                                             expected_revision=state['user']['revision'])
+                self.assertEqual(saved['fields']['preferred_name'], 'Hunter')
+                large = {f'extra.topic{i}': 'hello ' * 90 for i in range(10)}
+                with self.assertRaisesRegex(ValueError, 'Profile exceeds model input budget'):
+                    await persona.update('user', render_document('user', large), expected_revision=saved['revision'])
+                self.assertEqual((await persona.snapshot())['user']['fields']['preferred_name'], 'Hunter')
+                await registry.aclose()
+
     async def test_next_model_call_and_durable_resume_keep_full_evidence(self):
         import httpx
         from x_claw.agent.react import Agent

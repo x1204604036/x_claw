@@ -195,10 +195,10 @@ curl -fL https://huggingface.co/Qwen/Qwen3.5-4B/resolve/main/tokenizer.json -o d
 
 ### 当前模型窗口核对（2026-12-27）
 
-- `qwen3.5:4b`：本机 `/api/show` 返回模型上限 **262144**；实际加载后 `/api/ps` 返回 `context_length=4096`。项目配置 **8192** 高于当前实际分配，二者不匹配。
+- `qwen3.5:4b`：本机 `/api/show` 返回模型上限 **262144**；实际加载后 `/api/ps` 返回 `context_length=4096`。项目最初配置 **8192** 高于实际分配，现已调整为 **4096**，与本机分配对齐。
 - `qwen4-35b-a3b`：[阿里云官方文档](https://www.alibabacloud.com/help/en/model-studio/qwen4-35b-a3b)公布窗口为 **1000000**。项目配置 **8192** 是较保守的应用上限，未对账户做极限长度调用验证。
 
-应用的 `context_window_tokens` 不会改变 Ollama 服务配置。若保留项目 8192，可按 [Ollama 上下文配置说明](https://docs.ollama.com/context-length)在 Ollama 应用设置中调整，或关闭原服务后使用 `OLLAMA_CONTEXT_LENGTH=8192 ollama serve` 启动；随后加载模型并通过 `ollama ps` 或 `/api/ps` 确认。若继续使用当前 4096 窗口，则将项目 `OLLAMA_CONTEXT_WINDOW_TOKENS=4096`，并使用匹配 tokenizer 以减少不必要的裁剪。此次代码修改没有重启或调整正在运行的 Ollama 服务，也没有把应用窗口直接扩大到模型理论上限。
+应用的 `context_window_tokens` 不会改变 Ollama 服务配置。如需扩容到 8192，可按 [Ollama 上下文配置说明](https://docs.ollama.com/context-length)在 Ollama 应用设置中调整，或关闭原服务后使用 `OLLAMA_CONTEXT_LENGTH=8192 ollama serve` 启动；随后加载模型并通过 `ollama ps` 或 `/api/ps` 确认。当前默认配置为 4096；如使用环境变量覆盖，也应设为 `OLLAMA_CONTEXT_WINDOW_TOKENS=4096`，并使用匹配 tokenizer 以减少不必要的裁剪。此次代码修改没有重启或调整正在运行的 Ollama 服务，也没有把应用窗口直接扩大到模型理论上限。
 
 
 ## 长期记忆
