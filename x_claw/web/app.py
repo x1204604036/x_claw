@@ -74,7 +74,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                    for config in settings.models.values())
     persona = PersonaStore(settings.persona_root, store, prompts=prompts, prompt_fits=profile_fits)
     agent = Agent(registry, tools, settings.max_steps, settings.agent_timeout_seconds, prompts,
-                  reflection=settings.reflection)
+                  reflection=settings.reflection, task=settings.task)
     skills = FileSkills(settings.tool_root)
     register_clock(tools)
     if settings.skills_enabled:

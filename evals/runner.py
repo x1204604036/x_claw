@@ -53,6 +53,10 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
     if mode not in case.get("modes", ["scripted", "live"]):
         raise ValueError(f"case {case['id']} does not support {mode} mode")
     base = settings or Settings.load(environ={"DEFAULT_MODEL": "ollama"})
+    if mode == 'scripted':
+        # Existing response tapes describe legacy calls. Task orchestration has
+        # dedicated scenario tests with explicit planning/review responses.
+        base = replace(base, task=replace(base.task, enabled=False))
     selected_model = model or base.default_model
     if selected_model not in base.models or not base.models[selected_model].api_key:
         raise ValueError(f"model unavailable: {selected_model}")

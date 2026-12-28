@@ -55,6 +55,14 @@ class ReflectionConfig:
 
 
 @dataclass(frozen=True)
+class TaskConfig:
+    enabled: bool = True
+    max_search_calls: int = 6
+    max_stale_rounds: int = 2
+    max_replans: int = 1
+
+
+@dataclass(frozen=True)
 class Settings:
     models: dict[str, ModelConfig]
     default_model: str
@@ -85,6 +93,7 @@ class Settings:
     skill_experience_retention_days: int = 30
     search: SearchConfig = field(default_factory=SearchConfig)
     reflection: ReflectionConfig = field(default_factory=ReflectionConfig)
+    task: TaskConfig = field(default_factory=TaskConfig)
     persona_dir: Path | None = None
     persona_enabled: bool = True
     persona_learning_enabled: bool = True
@@ -157,7 +166,14 @@ class Settings:
             if value not in {"true", "false", "1", "0"}:
                 raise ValueError(f"{key} must be true or false")
             return value in {"true", "1"}
+        task_config = data.get('task', {})
         settings = cls(
+            task=TaskConfig(
+                enabled=enabled('TASK_ENABLED', 'enabled', section=task_config),
+                max_search_calls=int(env.get('TASK_MAX_SEARCH_CALLS', task_config.get('max_search_calls', 6))),
+                max_stale_rounds=int(env.get('TASK_MAX_STALE_ROUNDS', task_config.get('max_stale_rounds', 2))),
+                max_replans=int(env.get('TASK_MAX_REPLANS', task_config.get('max_replans', 1))),
+            ),
             memory_learning_enabled=enabled('MEMORY_LEARNING_ENABLED', 'learning_enabled', section=data.get('memory', {})),
             max_run_tokens=int(env.get('MAX_RUN_TOKENS', data.get('budgets', {}).get('max_run_tokens', 0))),
             max_run_model_calls=int(env.get('MAX_RUN_MODEL_CALLS', data.get('budgets', {}).get('max_run_model_calls', 0))),
@@ -245,6 +261,8 @@ class Settings:
             raise ValueError("Invalid search settings: positive finite timeout, max_results 1..20, depth basic|advanced")
         if self.search.enabled and self.max_tool_result_bytes < 1024:
             raise ValueError("Search requires MAX_TOOL_RESULT_BYTES >= 1024")
+        if self.task.max_search_calls < 1 or self.task.max_stale_rounds < 1 or self.task.max_replans < 0:
+            raise ValueError('Invalid task settings: positive search/stale limits and nonnegative replans')
         if (self.reflection.max_stale_rounds < 1 or self.reflection.max_hints < 1
                 or not 0 < self.reflection.similarity_threshold <= 1
                 or not math.isfinite(self.reflection.similarity_threshold)):

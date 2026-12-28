@@ -44,6 +44,30 @@ async def check_models() -> None:
         assert json.loads(seen[-1].content)["reasoning_effort"] == "none"
         await registry.aclose()
         io_log.unlink()  # Windows rejects deletion if the registry still holds the log open.
+        default_config = Path(__file__).parents[2] / "x_claw/config/default.toml"
+        base_env = {"DEFAULT_MODEL": "ollama", "DEFAULT_EMBEDDING": "none", "SEARCH_ENABLED": "false"}
+        without_key = Settings.load(default_config, environ=base_env)
+        hidden = ModelRegistry(replace(without_key, model_io_log_file=io_log))
+        assert "deepseek" not in {item["name"] for item in hidden.available()}
+        await hidden.aclose()
+        deepseek = Settings.load(default_config, environ={
+            **base_env, "DEFAULT_MODEL": "deepseek", "DEEPSEEK_API_KEY": "deepseek-test-key",
+            "DEEPSEEK_MODEL": "deepseek-v4-pro", "DEEPSEEK_MAX_OUTPUT_TOKENS": "2048",
+        })
+        assert deepseek.default_model == "deepseek"
+        assert without_key.models["deepseek"].model == "deepseek-flash"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            registry = ModelRegistry(replace(deepseek, model_io_log_file=io_log), client)
+            assert "deepseek" in {item["name"] for item in registry.available()}
+            tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+            assert (await registry.chat("deepseek", [{"role": "user", "content": "hi"}], tools))["content"] == "hello"
+            assert str(seen[-1].url) == "https://api.deepseek.com/chat/completions"
+            assert seen[-1].headers["authorization"] == "Bearer deepseek-test-key"
+            payload = json.loads(seen[-1].content)
+            assert payload["model"] == "deepseek-v4-pro"
+            assert payload["max_tokens"] == 2048
+            assert payload["tools"] == tools and payload["tool_choice"] == "auto"
+            await registry.aclose()
     print("models: ok")
 
 

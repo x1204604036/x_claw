@@ -65,7 +65,7 @@ class ContextBuilder:
     def input_budget(self, model: ModelConfig) -> int:
         return int(model.context_window_tokens * 0.8) - model.max_output_tokens
 
-    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None, skills: list[dict[str, Any]] | None = None, skill_diagnostics: dict[str, Any] | None = None, persona: dict[str, Any] | None = None, budget_diagnostics: dict[str, Any] | None = None, truncate_tools: bool = True) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+    def fit(self, groups: list[list[dict[str, Any]]], current: list[dict[str, Any]], tools: list[dict[str, Any]], model: ModelConfig, *, memories: list[dict[str, Any]] | None = None, memory_diagnostics: dict[str, Any] | None = None, skills: list[dict[str, Any]] | None = None, skill_diagnostics: dict[str, Any] | None = None, persona: dict[str, Any] | None = None, budget_diagnostics: dict[str, Any] | None = None, truncate_tools: bool = True, task_context: str = '', task_instruction: str = '') -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
         kept = groups[:]
         current = [dict(message) for message in current]
         tool_limits = {}
@@ -84,8 +84,39 @@ class ContextBuilder:
                 if original_sizes[index] > tool_limits[index]:
                     message['content'] = clip(originals[index], tool_limits[index])
         initial_estimate = None
-        system = {"role": "system", "content": self.prompts.render("system", search_enabled=any(t.get("function", {}).get("name") == "web_search" for t in tools))}
-        base_system = system["content"]
+        system = {"role": "system", "content": self.prompts.render("system", search_enabled=any(t.get("function", {}).get("name") == "web_search" for t in tools), task_enabled=bool(task_context))}
+        base_system = task_instruction or system["content"]
+        task_view = None
+        if task_context:
+            task_view = json.loads(task_context)
+            task_limit = max(256, int(self.input_budget(model) * .25))
+            def task_text():
+                return '\n[任务状态]\n' + json.dumps(task_view, ensure_ascii=False, separators=(',', ':'))
+            def shrink_task():
+                bodies = [e for e in task_view.get('evidence', []) if e.get('excerpt')]
+                if bodies:
+                    longest = max(bodies, key=lambda e: len(e['excerpt']))
+                    longest['excerpt'] = longest['excerpt'][:len(longest['excerpt']) // 2]
+                elif any('arguments' in a for a in task_view.get('attempted_actions', [])):
+                    for action in task_view['attempted_actions']:
+                        if 'arguments' in action:
+                            action['summary'] = json.dumps(action.pop('arguments'), ensure_ascii=False)[:100]
+                elif task_view.get('assumptions'):
+                    task_view['assumptions'].pop()
+                elif len(task_view.get('candidate', '')) > 200:
+                    task_view['candidate'] = task_view['candidate'][:200]
+                    task_view['candidate_truncated'] = True
+                elif any(len(g.get('question', '')) > 80 for g in task_view.get('gaps', [])):
+                    for gap in task_view['gaps']:
+                        gap['question'] = gap['question'][:80]
+                elif len(task_view.get('goal', '')) > 160:
+                    task_view['goal'] = task_view['goal'][:160]
+                else:
+                    return False
+                return True
+            while self.estimate([{'role': 'system', 'content': task_text()}], [], model) > task_limit:
+                if not shrink_task():
+                    break
         if persona is not None:
             profile = prompt_text(persona, self.prompts)
             if self.estimate([{'role': 'system', 'content': profile}], [], model) > int(self.input_budget(model) * self.settings.persona_budget_ratio):
@@ -117,7 +148,7 @@ class ContextBuilder:
                 excluded.append({"id": memory.get("id"), "reason": "memory_budget"})
         query_terms = terms(str(current[0].get("content", ""))) if current else set()
         while True:
-            system["content"] = base_system + ("\n\n" + skill_message(skill_items) if skill_items else "")
+            system["content"] = base_system + (task_text() if task_view is not None else '') + ("\n\n" + skill_message(skill_items) if skill_items else "")
             if omitted_rounds:
                 system['content'] += (
                     f'\n\n[Context budget: {omitted_rounds} earlier completed tool rounds omitted.] '
@@ -171,6 +202,10 @@ class ContextBuilder:
                 for index in list(tool_limits):
                     if index in omitted:
                         del tool_limits[index]
+            elif task_view is not None and shrink_task():
+                # Task summaries share the actual remaining budget with schemas
+                # and results. Preserve gap/evidence identities, shrink text.
+                pass
             elif any(limit > MIN_RESULT_BYTES for limit in tool_limits.values()):
                 # Share space across results, giving newer results greater weight.
                 candidates = [i for i, limit in tool_limits.items() if limit > MIN_RESULT_BYTES]

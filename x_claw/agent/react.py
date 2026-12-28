@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from x_claw.models.client import ModelRegistry
 from x_claw.tools.registry import ToolRegistry
 from x_claw.context.builder import ContextBuilder
-from x_claw.config.settings import ModelConfig, ReflectionConfig
+from x_claw.config.settings import ModelConfig, ReflectionConfig, TaskConfig
 from x_claw.agent.reflection import ReflectionGate
 from x_claw.prompts.renderer import DEFAULT_RENDERER, PromptRenderer
 from x_claw.observability.tracing import RunTracer, model_scope, safe_arguments
@@ -20,7 +20,8 @@ class AgentError(Exception):
 
 class Agent:
     def __init__(self, models: ModelRegistry, tools: ToolRegistry, max_steps: int, timeout_seconds: float,
-                 prompts: PromptRenderer | None = None, reflection: ReflectionConfig | None = None):
+                 prompts: PromptRenderer | None = None, reflection: ReflectionConfig | None = None, task: TaskConfig | None = None):
+        self.task = task
         self.models = models
         self.tools = tools
         self.max_steps = max_steps
@@ -37,6 +38,11 @@ class Agent:
                   trace: Callable[[int, str, Any], Awaitable[None]] | None = None,
                   before_tool: Callable[[], Awaitable[None]] | None = None,
                   tracer: RunTracer | None = None, runtime=None, acceptance=None) -> dict[str, Any]:
+        if self.task is not None and self.task.enabled:
+            from x_claw.agent.orchestrated import run_task
+            return await run_task(self, model, messages, context=context, model_config=model_config,
+                history_groups=history_groups, memories=memories, skills=skills, persona=persona,
+                trace=trace, before_tool=before_tool, tracer=tracer, runtime=runtime, acceptance=acceptance)
         if runtime is not None:
             from x_claw.agent.durable import run_durable
             return await run_durable(self, runtime, model, messages, context=context, model_config=model_config,

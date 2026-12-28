@@ -10,6 +10,11 @@ from tests.tools.test_registry import check_registry
 from tests.tools.test_search import check_search
 from tests.agent.test_agent import check_agent
 from tests.agent.test_reflection import check_reflection
+from tests.agent.test_task_controller import check_task_controller
+from tests.agent.test_task_planner import check_task_planner
+from tests.agent.test_task_runtime import check_task_runtime
+from tests.agent.test_task_scenarios import check_task_scenarios
+from tests.agent.test_task_search_budget import check_task_search_budget
 from tests.web.test_api import check_api
 from tests.memory.test_memory import check_memory
 from tests.memory.test_service import check_service
@@ -50,6 +55,11 @@ from tests.evals.test_persona import check_persona_evals
 from tests.evals.test_workflow import check_workflow
 
 async def main() -> None:
+    check_task_controller()
+    await check_task_planner()
+    await check_task_runtime()
+    await check_task_scenarios()
+    await check_task_search_budget()
     await check_workflow()
     await check_persona_evals()
     await check_acceptance()
