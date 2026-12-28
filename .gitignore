@@ -11,3 +11,11 @@ workspace/
 logs/
 data/
 docs/
+.vscode/
+.test-deps/
+# Keep the example file skill while ignoring workspace output.
+!workspace/
+workspace/*
+!workspace/skills/
+workspace/skills/*
+!workspace/skills/write-current-time/

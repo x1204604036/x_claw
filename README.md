@@ -165,6 +165,14 @@ python3 -m venv .venv
 
 打开 `http://127.0.0.1:8000`。本地模型需要先启动 Ollama 并准备 `qwen3.5:4b`；远程模型的接口地址、模型名和 Key 均可由环境变量修改。`GET /api/models` 返回启动时注册的模型。原有 `POST /api/chat` 继续作为无状态接口。
 
+DeepSeek 同样使用现有的 OpenAI 兼容客户端，配置位于 `[models.deepseek]`。启动前设置 `DEEPSEEK_API_KEY` 后，网页模型列表会出现 `deepseek`；设置 `DEFAULT_MODEL=deepseek` 可将其作为默认聊天模型。默认接口为 `https://api.deepseek.com`，模型为 `deepseek-flash`，参见 [DeepSeek 官方接入文档](https://api-docs.deepseek.com/)。可用 `DEEPSEEK_MODEL`（例如 `deepseek-v4-pro`）和 `DEEPSEEK_BASE_URL` 覆盖。PowerShell 示例：
+
+```powershell
+$env:DEEPSEEK_API_KEY = "你的 API Key"
+$env:DEFAULT_MODEL = "deepseek"
+python -m uvicorn x_claw.web.app:create_app --factory --host 127.0.0.1 --port 8000
+```
+
 ## 会话与上下文
 
 网页现在使用服务端会话。`POST /api/sessions` 创建会话；`GET /api/sessions/{session_id}` 恢复最近轮次；`POST /api/sessions/{session_id}/chat` 发送 `{"client_message_id":"UUID","model":"ollama","content":"你好"}`；`DELETE /api/sessions/{session_id}` 删除会话。页面将会话 ID 保存在浏览器本地，刷新后可恢复最近轮次。V1 只适合本机、单个应用 worker 使用，不提供用户身份认证或跨 worker 并发控制。
@@ -421,3 +429,11 @@ extensions:
 `.venv/bin/python -m tests.evals.test_persona` 是模拟传输的评测逻辑测试，用错误回答、漏提取验证评分确实失败；它不代表真实模型能力。离线全量测试不自动调用真实模型。真实评测退出码非零或门槛未通过时，不应宣称功能已稳定可用。修改 prompt 后需重启服务加载新模板，再使用新实验目录评测。
 
 含 prompt 的新功能可使用统一的[多模型上线评测流程](evals/workflows/README.md)：在 `evals/workflows/` 登记模型、独立提取/资料使用/端到端用例和门槛，用 `python -m evals workflow ... --record-baseline` 记录修改前结果，再用 `--baseline ... --require-release` 验证候选版本。每个模型、每个阶段分别判定，保留原始输出和生产接受结果；只跑部分阶段或模拟模式不能取得上线资格。
+
+## 通用任务编排
+
+网页端默认启用任务编排：先生成目标、交付物和必要/辅助信息缺口，再按需要调用工具；取得资料后复核证据并交付。简单请求可直接回答，不强制联网。任务状态和证据索引随运行检查点保存，模型上下文裁剪后仍提供有界摘要。
+
+`[task]` 支持 `enabled`、`max_search_calls`（默认 6，搜索与网页读取合计）、`max_stale_rounds`（默认 2）、`max_replans`（默认 1）。对应环境变量是 `TASK_ENABLED`、`TASK_MAX_SEARCH_CALLS`、`TASK_MAX_STALE_ROUNDS`、`TASK_MAX_REPLANS`。所有规划、复核和回答调用计入原有 `max_steps`、时间和模型资源预算，最后一步预留给收尾。相同搜索/读取不重复执行；瞬时连接或超时错误允许一次重试。达到限制后服务端拒绝继续执行工具，返回已有成果或明确限制；必要缺口未解决时标记为部分完成。
+
+直接构造 `Agent` 时通过 `task=TaskConfig()` 开启；不传此参数保留原有执行行为。`TASK_ENABLED=false` 可让应用恢复旧路径。既有 scripted eval 响应带只覆盖旧路径，编排场景单独由 `python -m tests.agent.test_task_scenarios` 等测试验证，并已加入 `tests.run_all`。语义规划的真实质量仍需真实模型评测，离线模拟通过不表示所有开放任务都能正确完成。
