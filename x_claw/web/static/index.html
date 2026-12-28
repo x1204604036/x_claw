@@ -13,6 +13,21 @@
     #messages { flex: 1; overflow: auto; padding: 20px 0; display: flex; flex-direction: column; gap: 12px; }
     .message { max-width: 82%; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 15px; border-radius: 12px; line-height: 1.5; background: white; box-shadow: 0 1px 4px #0001; }
     .user { align-self: flex-end; background: #dbeafe; } .assistant { align-self: flex-start; }
+    .assistant { white-space: normal; min-width: 0; }
+    .assistant > :first-child { margin-top: 0; } .assistant > :last-child { margin-bottom: 0; }
+    .assistant p, .assistant ul, .assistant ol { margin: .65em 0; }
+    .assistant ul, .assistant ol { padding-left: 1.5em; }
+    .assistant h1, .assistant h2, .assistant h3, .assistant h4 { line-height: 1.35; margin: 1em 0 .5em; }
+    .assistant h1 { font-size: 1.4em; } .assistant h2 { font-size: 1.2em; } .assistant h3 { font-size: 1.1em; }
+    .assistant a { color: #2563eb; text-decoration: underline; }
+    .assistant code { font-family: ui-monospace, Consolas, monospace; font-size: .9em; background: #f1f5f9; padding: .15em .3em; border-radius: 4px; }
+    .assistant pre { overflow-x: auto; white-space: pre; background: #f1f5f9; padding: 12px; border-radius: 8px; }
+    .assistant pre code { padding: 0; background: none; }
+    .assistant blockquote { margin: .65em 0; padding: .1em 1em; border-left: 3px solid #94a3b8; color: #475569; }
+    .assistant table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: .8em 0; }
+    .assistant th, .assistant td { border: 1px solid #cbd5e1; padding: .4em .7em; }
+    .assistant th { background: #f1f5f9; } .assistant img { max-width: 100%; height: auto; }
+    .assistant hr { border: 0; border-top: 1px solid #dce2eb; margin: 1em 0; }
     form { display: flex; gap: 10px; padding: 16px 0 22px; } textarea { flex: 1; resize: vertical; min-height: 48px; }
     button { border: 0; border-radius: 9px; padding: 0 20px; color: white; background: #2563eb; cursor: pointer; }
     button:disabled { opacity: .6; cursor: wait; } #status { font-size: .85rem; color: #64748b; }
@@ -27,6 +42,8 @@
     <section id="messages" aria-live="polite"></section>
     <form id="form"><textarea id="prompt" aria-label="输入消息" placeholder="输入消息，按 Enter 发送" required></textarea><button id="send">发送</button></form>
   </main>
+  <script src="/static/vendor/markdown-it.min.js"></script>
+  <script src="/static/chat-markdown.js"></script>
   <script>
     let sessionId = null;
     const list = document.querySelector('#messages');
@@ -79,7 +96,7 @@
     function append(role, content) {
       const node = document.createElement('div');
       node.className = `message ${role}`;
-      node.textContent = content;
+      renderChatMessage(node, role, content);
       list.appendChild(node);
       list.scrollTop = list.scrollHeight;
     }

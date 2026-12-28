@@ -13,6 +13,6 @@ include = ["x_claw*", "evals*"]
 
 [tool.setuptools.package-data]
 "x_claw.config" = ["*.toml"]
-"x_claw.web" = ["static/*.html"]
+"x_claw.web" = ["static/*.html", "static/*.js", "static/vendor/*.js", "static/vendor/*.txt"]
 "x_claw.prompts" = ["templates/*.jinja2"]
 "evals" = ["cases/*.json", "schemas/*.json", "live_cases/*.json", "persona_cases/*.json", "policies/*.json", "workflows/*.json", "workflows/*.md", "prompt_cases/*/*.json"]

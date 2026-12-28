@@ -2,13 +2,14 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 import asyncio
 import logging
 import time
 import uuid
 
 from x_claw.agent.react import Agent
-from x_claw.web.routes import router
+from x_claw.web.routes import router, STATIC_DIR
 from x_claw.web.sessions import router as session_router
 from x_claw.web.memories import router as memory_router
 from x_claw.web.file_skills import router as skill_router
@@ -169,6 +170,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                 yield
 
     app = FastAPI(title="x_claw", lifespan=lifespan)
+    app.mount('/static', StaticFiles(directory=STATIC_DIR), name='static')
     app.state.ready = False
     app.state.background_tasks = []
     app.state.admission = Admission(settings.max_concurrent_requests)
