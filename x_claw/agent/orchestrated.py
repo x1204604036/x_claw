@@ -154,7 +154,7 @@ async def run_task(agent, model, messages, *, context=None, model_config=None,
                     await record('context_budget', budgets)
                 else:
                     fitted = [dict(role='system', content=prefix + '\n' + agent.prompts.render('system',
-                        search_enabled='web_search' in agent.tools.catalog, task_enabled=True) + '\n[任务状态]\n' + task_context), *conversation]
+                        search_enabled='web_search' in agent.tools.catalog, knowledge_enabled='knowledge_search' in agent.tools.catalog, task_enabled=True) + '\n[任务状态]\n' + task_context), *conversation]
                 if phase == 'finalize':
                     await record('finalize', {'reason': task['stop_reason']})
                 # Reserve the step before the network call; recovery never gets free model calls.

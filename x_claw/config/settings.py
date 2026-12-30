@@ -63,6 +63,18 @@ class TaskConfig:
 
 
 @dataclass(frozen=True)
+class KnowledgeConfig:
+    enabled: bool = False
+    max_fetch_bytes: int = 2_000_000
+    max_document_chars: int = 120_000
+    max_documents: int = 200
+    max_chunks: int = 5000
+    max_pending: int = 20
+    fetch_timeout_seconds: float = 20
+    index_timeout_seconds: float = 60
+
+
+@dataclass(frozen=True)
 class Settings:
     models: dict[str, ModelConfig]
     default_model: str
@@ -106,6 +118,7 @@ class Settings:
     max_daily_cost: float = 0
     cost_currency: str = 'USD'
     max_concurrent_requests: int = 8
+    knowledge: KnowledgeConfig = field(default_factory=KnowledgeConfig)
 
     @property
     def persona_root(self) -> Path:
@@ -167,7 +180,15 @@ class Settings:
                 raise ValueError(f"{key} must be true or false")
             return value in {"true", "1"}
         task_config = data.get('task', {})
+        knowledge_config = data.get('knowledge', {})
         settings = cls(
+            knowledge=KnowledgeConfig(
+                enabled=enabled('KNOWLEDGE_ENABLED', 'enabled', default=False, section=knowledge_config),
+                **{key: cast(env.get('KNOWLEDGE_'+key.upper(), knowledge_config.get(key, default)))
+                   for key, cast, default in (
+                       ('max_fetch_bytes', int, 2_000_000), ('max_document_chars', int, 120_000),
+                       ('max_documents', int, 200), ('max_chunks', int, 5000), ('max_pending', int, 20),
+                       ('fetch_timeout_seconds', float, 20), ('index_timeout_seconds', float, 60))}),
             task=TaskConfig(
                 enabled=enabled('TASK_ENABLED', 'enabled', section=task_config),
                 max_search_calls=int(env.get('TASK_MAX_SEARCH_CALLS', task_config.get('max_search_calls', 6))),
@@ -231,6 +252,12 @@ class Settings:
         return settings
 
     def validate(self) -> None:
+        limits = (self.knowledge.max_fetch_bytes, self.knowledge.max_document_chars, self.knowledge.max_documents,
+                  self.knowledge.max_chunks, self.knowledge.max_pending)
+        if any(type(n) is not int or n < 1 for n in limits) or any(
+            not math.isfinite(n) or n <= 0 for n in (self.knowledge.fetch_timeout_seconds, self.knowledge.index_timeout_seconds)
+        ):
+            raise ValueError('Knowledge limits and timeouts must be positive and finite')
         if any(type(n) is not int or n < 0 for n in (self.max_run_tokens, self.max_run_model_calls)) or self.max_concurrent_requests < 1:
             raise ValueError('Invalid model or concurrency limits')
         if any(not math.isfinite(n) or n < 0 for n in (self.max_run_cost, self.max_daily_cost)) or not self.cost_currency:

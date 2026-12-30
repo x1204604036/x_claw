@@ -56,8 +56,10 @@ from tests.persona.test_recovery import check_persona_recovery
 from tests.memory.test_unified import check_unified
 from tests.evals.test_persona import check_persona_evals
 from tests.evals.test_workflow import check_workflow
+from tests.knowledge.test_knowledge import check_knowledge
 
 async def main() -> None:
+    await check_knowledge()
     await check_schedules()
     await check_lifecycle()
     await check_embedding_retry()

@@ -43,6 +43,10 @@ from x_claw.models.accounting import Accounting
 from x_claw.operations import StateOwnership, Admission
 from x_claw.scheduling import ScheduleStore, ScheduleWorker
 from x_claw.web.schedules import router as schedule_router
+from x_claw.web.knowledge import router as knowledge_router
+from x_claw.knowledge.store import KnowledgeStore
+from x_claw.knowledge.service import KnowledgeService
+from x_claw.knowledge.tools import register_knowledge_tools
 
 
 logger = logging.getLogger(__name__)
@@ -67,6 +71,9 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     embedder = EmbeddingClient(settings.embedding) if settings.embedding else None
     semantic = SemanticMemory(memories, embedder, min_similarity=settings.embedding.min_similarity,
                               query_timeout_seconds=settings.embedding.query_timeout_seconds) if embedder else None
+    knowledge = KnowledgeService(KnowledgeStore(store, settings.knowledge), settings.knowledge, embedder)
+    if settings.knowledge.enabled:
+        register_knowledge_tools(tools, knowledge)
     prompts = prompts or PromptRenderer()
     context = ContextBuilder(settings, prompts)
     def profile_fits(text):
@@ -139,6 +146,9 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
             from x_claw.agent.runtime import recover_runs
             await recover_runs(store)
             await memories.initialize()
+            if settings.knowledge.enabled:
+                await knowledge.store.initialize()
+                tasks.append(asyncio.create_task(knowledge.run()))
             if settings.persona_enabled:
                 await persona.initialize()
             await store.cleanup(settings.retention_days)
@@ -182,6 +192,7 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     app.state.schedules = ScheduleStore(store)
     app.state.schedule_worker = ScheduleWorker(app.state.schedules, sessions, skills, settings, app.state.admission)
     app.state.settings = settings
+    app.state.knowledge = knowledge
     app.state.models = registry
     app.state.agent = agent
     app.state.sessions = sessions
@@ -221,4 +232,5 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     app.include_router(memory_router)
     app.include_router(skill_router)
     app.include_router(schedule_router)
+    app.include_router(knowledge_router)
     return app

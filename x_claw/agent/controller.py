@@ -3,7 +3,7 @@ import hashlib
 import json
 
 
-SEARCH_TOOLS = {'web_search', 'read_webpage'}
+SEARCH_TOOLS = {'web_search', 'read_webpage', 'knowledge_search', 'knowledge_read'}
 
 
 def arguments(value):
@@ -143,6 +143,6 @@ class TaskController:
 
     @staticmethod
     def fallback(state):
-        sources = list(dict.fromkeys(e['source'] for e in state['evidence'] if e['source'].startswith('http')))
+        sources = list(dict.fromkeys(e['source'] for e in state['evidence'] if e['source'].startswith(('http', '/knowledge?'))))
         return '本次执行已达到限制，未能完整完成请求。请缩小问题范围或稍后重试。' + (
             '\n已取得的参考来源（尚不足以确认完整结论）：\n' + '\n'.join(sources[:5]) if sources else '')

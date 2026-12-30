@@ -65,7 +65,7 @@ class Agent:
                             await trace(step, "memory_selection", memory_diagnostics)
                             await trace(step, "skill_selection", skill_diagnostics)
                     else:
-                        model_messages = [{"role": "system", "content": self.prompts.render("system", search_enabled="web_search" in self.tools.catalog)}, *conversation]
+                        model_messages = [{"role": "system", "content": self.prompts.render("system", search_enabled="web_search" in self.tools.catalog, knowledge_enabled="knowledge_search" in self.tools.catalog)}, *conversation]
                     if trace:
                         await trace(step, "model_request", model_messages)
                     model_started = time.monotonic()

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>知识库 - x_claw</title>
+<style>
+body{font:16px system-ui;max-width:1080px;margin:24px auto;padding:20px;color:#243044;background:#f7f9fc}nav{display:flex;gap:18px}section{background:white;border:1px solid #dce3ee;border-radius:12px;padding:20px;margin:18px 0}input,select,button{font:inherit;padding:8px;border:1px solid #b8c4d5;border-radius:6px}input{max-width:90%;width:440px}button{cursor:pointer}form{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}article{border-top:1px solid #e4e8ef;padding:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8fb;padding:14px}small{color:#52637b}#message{white-space:pre-wrap}a{color:#245db5;overflow-wrap:anywhere}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}h2{font-size:20px}.error{color:#a52828}
+</style>
+<nav><a href="/">返回对话</a><a href="/memories">长期记忆</a><a href="/skills">技能</a></nav>
+<h1>知识库</h1><p>保存资料正文，检索时保留出处。也可以在对话中说“把这个链接存入默认知识库”。</p>
+<p id="message" role="status" aria-live="polite"></p>
+<section><h2>选择知识库</h2><select id="base" aria-label="知识库"></select>
+<form id="create"><input id="base-name" placeholder="新知识库名称" aria-label="新知识库名称" maxlength="100" required><button>创建知识库</button></form>
+<h2>导入链接</h2><p><small>支持公开 HTML、TXT、Markdown 页面；不支持登录页面、动态渲染和 PDF。只导入当前链接。导入后将保存正文和来源，后台建立索引。</small></p>
+<form id="import"><input id="url" type="url" placeholder="https://example.com/article" aria-label="资料链接" maxlength="4096" required><button>保存到知识库</button></form></section>
+<section><h2>检索资料</h2><form id="search"><input id="query" placeholder="输入问题或关键词" aria-label="检索问题" maxlength="2000" required><button>检索</button></form><div id="results"></div></section>
+<section><div class="row"><h2>文档</h2><button id="refresh">刷新</button></div><div id="documents"></div></section>
+<section><h2>导入任务</h2><div id="jobs"></div></section>
+<section id="reader" hidden><h2 id="reader-title"></h2><p id="reader-meta"></p><pre id="reader-content"></pre></section>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const labels={queued:'待处理',fetching:'抓取中',parsing:'解析中',indexing:'建立索引',ready:'可检索',unchanged:'内容未变化',failed:'失败'};
+async function api(path,options){const r=await fetch('/api/knowledge'+path,options);const data=await r.json();if(!r.ok)throw Error(data.detail||'请求失败');return data;}
+const post=data=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+function message(text,error=false){$('message').textContent=text;$('message').className=error?'error':'';}
+function element(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;}
+function button(text,fn){const b=element('button',text);b.type='button';b.onclick=()=>Promise.resolve().then(fn).catch(e=>message(e.message,true));return b;}
+function link(text,url){const a=element('a',text);a.href=url;return a;}
+function date(time){return new Date(time*1000).toLocaleString();}
+async function loadBases(selected){const rows=await api('/bases');$('base').replaceChildren(...rows.map(b=>{const o=element('option',b.name);o.value=b.id;return o;}));if(selected)$('base').value=selected;}
+async function read(doc,version,chunk){const params=new URLSearchParams();if(version)params.set('version_id',version);if(chunk!==null&&chunk!==undefined)params.set('ordinal',chunk);
+ const d=await api('/documents/'+encodeURIComponent(doc)+'?'+params);$('reader').hidden=false;$('reader-title').textContent=d.title;
+ $('reader-meta').replaceChildren(element('span','抓取：'+date(d.fetched_at)+' · 版本：'+d.id+' · '),link('原始来源',d.fetched_url));$('reader-content').textContent=d.content;$('reader').scrollIntoView({behavior:'smooth'});}
+async function refresh(){const base=$('base').value;const [docs,jobs]=await Promise.all([api('/documents?knowledge_base_id='+encodeURIComponent(base)),api('/imports')]);
+ $('documents').replaceChildren();if(!docs.length)$('documents').append(element('p','暂无文档。'));
+ for(const d of docs){const card=element('article');card.append(element('strong',d.title),element('p',d.source_url),element('small',d.versions+' 个版本 · '+date(d.fetched_at)),element('br'),
+ button('阅读正文',()=>read(d.id,d.current_version)),button('重新导入 / 更新',async()=>{const j=await api('/imports',post({url:d.source_url,knowledge_base_id:base}));message('更新任务：'+j.id);await refresh();}),
+ button('删除',async()=>{if(!confirm('删除这份文档及其所有版本和索引？'))return;await api('/documents/'+d.id,{method:'DELETE'});$('reader').hidden=true;$('results').replaceChildren();await refresh();}));$('documents').append(card);}
+ $('jobs').replaceChildren();for(const j of jobs.filter(j=>j.base_id===base)){const card=element('article');card.append(element('strong',labels[j.status]||j.status),element('p',j.url),element('small','任务：'+j.id+' · 尝试 '+j.attempts+' 次 · Embedding '+j.embedding_calls+' 次 / '+j.embedding_chars+' 字符'));
+ if(j.warning)card.append(element('p',j.warning));if(j.error)card.append(element('p',j.error));if(j.document_id&&['ready','unchanged'].includes(j.status))card.append(button('查看正文',()=>read(j.document_id,j.version_id)));
+ if(j.status==='failed')card.append(button('重试',async()=>{await api('/imports/'+j.id+'/retry',{method:'POST'});await refresh();}));$('jobs').append(card);}}
+function submit(id,fn){$(id).onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await fn();}catch(err){message(err.message,true);}finally{b.disabled=false;}};}
+submit('create',async()=>{const b=await api('/bases',post({name:$('base-name').value}));await loadBases(b.id);$('base-name').value='';await refresh();message('知识库已创建。');});
+submit('import',async()=>{const j=await api('/imports',post({url:$('url').value,knowledge_base_id:$('base').value}));message('已接收导入任务：'+j.id+'；完成后才可检索。');$('url').value='';await refresh();});
+submit('search',async()=>{const data=await api('/search?'+new URLSearchParams({query:$('query').value,knowledge_base_id:$('base').value}));$('results').replaceChildren();message(data.warning||'检索完成。');if(!data.results.length)$('results').append(element('p','没有找到相关依据，请调整关键词或导入资料。'));
+ for(const r of data.results){const card=element('article');card.append(link(r.title,r.url),element('p',r.section),element('pre',r.content),button('阅读完整正文',()=>read(r.document_id,r.version_id)));$('results').append(card);}});
+$('base').onchange=()=>{$('results').replaceChildren();refresh().catch(e=>message(e.message,true));};$('refresh').onclick=()=>refresh().catch(e=>message(e.message,true));
+(async()=>{await loadBases();await refresh();const p=new URLSearchParams(location.search);if(p.has('document'))await read(p.get('document'),p.get('version'),p.get('chunk'));})().catch(e=>message(e.message,true));
+let refreshing=false;setInterval(async()=>{if(document.hidden||refreshing)return;refreshing=true;try{await refresh();}catch(e){message(e.message,true);}finally{refreshing=false;}},5000);
+</script>
+</html>

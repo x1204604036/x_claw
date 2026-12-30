@@ -100,6 +100,16 @@ timeout_seconds = 10
 query_timeout_seconds = 3
 min_similarity = 0.45
 
+[knowledge]
+enabled = true
+max_fetch_bytes = 2000000
+max_document_chars = 120000
+max_documents = 200
+max_chunks = 5000
+max_pending = 20
+fetch_timeout_seconds = 20
+index_timeout_seconds = 60
+
 [embeddings.qwen]
 model = "text-embedding-v4"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"

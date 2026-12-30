@@ -84,7 +84,7 @@ class ContextBuilder:
                 if original_sizes[index] > tool_limits[index]:
                     message['content'] = clip(originals[index], tool_limits[index])
         initial_estimate = None
-        system = {"role": "system", "content": self.prompts.render("system", search_enabled=any(t.get("function", {}).get("name") == "web_search" for t in tools), task_enabled=bool(task_context))}
+        system = {"role": "system", "content": self.prompts.render("system", search_enabled=any(t.get("function", {}).get("name") == "web_search" for t in tools), knowledge_enabled=self.settings.knowledge.enabled or any(t.get("function", {}).get("name") == "knowledge_search" for t in tools), task_enabled=bool(task_context))}
         base_system = task_instruction or system["content"]
         task_view = None
         if task_context:
