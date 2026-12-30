@@ -1,5 +1,12 @@
 # x_claw
 
+Embedding indexing failures are retried per memory version and model, with a
+persistent exponential delay from 10 seconds up to one hour. Failed records do
+not block later records; editing a memory makes its new version eligible immediately.
+Shutdown cancels background workers together and waits for pending SQLite writes
+to settle before releasing state ownership. Startup failures and worker failures
+still close HTTP clients and log handlers.
+
 ## Task acceptance, budgets and operations
 
 Session requests accept an optional deterministic `acceptance` contract. Example:
@@ -437,6 +444,7 @@ extensions:
 `[task]` 支持 `enabled`、`max_search_calls`（默认 6，搜索与网页读取合计）、`max_stale_rounds`（默认 2）、`max_replans`（默认 1）。对应环境变量是 `TASK_ENABLED`、`TASK_MAX_SEARCH_CALLS`、`TASK_MAX_STALE_ROUNDS`、`TASK_MAX_REPLANS`。所有规划、复核和回答调用计入原有 `max_steps`、时间和模型资源预算，最后一步预留给收尾。相同搜索/读取不重复执行；瞬时连接或超时错误允许一次重试。达到限制后服务端拒绝继续执行工具，返回已有成果或明确限制；必要缺口未解决时标记为部分完成。
 
 直接构造 `Agent` 时通过 `task=TaskConfig()` 开启；不传此参数保留原有执行行为。`TASK_ENABLED=false` 可让应用恢复旧路径。既有 scripted eval 响应带只覆盖旧路径，编排场景单独由 `python -m tests.agent.test_task_scenarios` 等测试验证，并已加入 `tests.run_all`。语义规划的真实质量仍需真实模型评测，离线模拟通过不表示所有开放任务都能正确完成。
+
 
 ## 技能定时任务
 
