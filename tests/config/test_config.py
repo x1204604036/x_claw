@@ -21,7 +21,8 @@ async def check_config() -> None:
     assert load_test_settings({"MEMORY_EXTRACT_TIMEOUT_SECONDS": "3"}).memory_extract_timeout_seconds == 3
     with tempfile.TemporaryDirectory() as directory:
         custom = Path(directory) / "custom.toml"
-        source = (Path(__file__).parents[2] / "x_claw/config/default.toml").read_text()
+        # Exercise the production schema without depending on local API keys.
+        source = (Path(__file__).parents[2] / "x_claw/config/default.toml").read_text().replace('[search]\nenabled = true', '[search]\nenabled = false')
         custom.write_text(source.replace('model = "qwen3.5:4b"', 'model = "file-model:2"'))
         assert Settings.load(custom, environ={"DEFAULT_MODEL": "ollama"}).models["ollama"].model == "file-model:2"
         assert Settings.load(environ={"X_CLAW_CONFIG": str(custom), "DEFAULT_MODEL": "ollama"}).models["ollama"].model == "file-model:2"

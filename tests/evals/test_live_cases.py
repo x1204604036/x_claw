@@ -5,6 +5,7 @@ from pathlib import Path
 import httpx
 from evals.cases import load_cases
 from evals.runner import run_case, _scripted_transport
+from tests.config.loader import load_test_settings
 
 
 async def check_live_cases():
@@ -26,7 +27,7 @@ async def check_live_cases():
     for case in cases:
         transport = _scripted_transport({**case,'model_responses':fixtures[case['id']]}, [])
         async with httpx.AsyncClient(transport=transport) as client:
-            result = await run_case(case, mode='live', model_client_override=client)
+            result = await run_case(case, mode='live', settings=load_test_settings({}), model_client_override=client)
         assert result['passed'], result
     print('live regression wiring checks: ok (mocked transport)')
 

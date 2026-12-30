@@ -8,7 +8,7 @@ from pathlib import Path
 
 from evals.cases import DEFAULT_CASES, load_cases
 from evals.report import compare_reports, make_report
-from evals.runner import run_suite
+from evals.runner import run_suite, default_settings
 from x_claw.config.settings import Settings
 from evals.experiment import snapshot_prompts, make_manifest, write_artifacts
 from evals.gates import evaluate_gates, validate_policy
@@ -51,7 +51,10 @@ def main() -> int:
             from evals.workflow import run_workflow
             def progress(cell, result):
                 print(f"{'PASS' if result['passed'] else 'FAIL'} {cell['model_id']}/{cell['stage_id']}/{result['id']} #{result['repetition']}", flush=True)
-            report = asyncio.run(run_workflow(args.profile, args.experiment_dir, settings=Settings.load(args.config),
+            workflow_settings = (default_settings('scripted', os.environ)
+                                 if args.mode == 'scripted' and args.config is None and not os.environ.get('X_CLAW_CONFIG')
+                                 else Settings.load(args.config))
+            report = asyncio.run(run_workflow(args.profile, args.experiment_dir, settings=workflow_settings,
                 mode=args.mode, baseline=args.baseline, record_baseline=args.record_baseline,
                 prompt_dir=args.prompt_dir, repeat=args.repeat, stages=args.stages, models=args.models, on_result=progress))
             for cell in report['cells']:
@@ -79,7 +82,9 @@ def main() -> int:
             raise ValueError(f"no {args.mode} cases selected")
         default_model = args.model or ("ollama" if args.mode == "scripted" and args.config is None else None)
         environment = {**os.environ, **({"DEFAULT_MODEL": default_model} if default_model else {})}
-        settings = Settings.load(args.config, environ=environment)
+        settings = (default_settings('scripted', environment)
+                    if args.mode == 'scripted' and args.config is None and not environment.get('X_CLAW_CONFIG')
+                    else Settings.load(args.config, environ=environment))
         if args.repeat < 1:
             raise ValueError("repeat must be a positive integer")
         if args.experiment_dir and args.experiment_dir.exists():

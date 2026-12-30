@@ -20,6 +20,16 @@ from evals.observation import ObservedRegistry, evaluating
 from evals.experiment import snapshot_prompts
 
 
+def default_settings(mode, environ=None):
+    # Scripted tapes must not inherit paid/network services or a machine's
+    # deliberately tiny Ollama allocation from the production defaults.
+    environment = {**(environ or {}), 'DEFAULT_MODEL': 'ollama'}
+    if mode == 'scripted':
+        environment.update(SEARCH_ENABLED='false', KNOWLEDGE_ENABLED='false',
+                           DEFAULT_EMBEDDING='none', OLLAMA_CONTEXT_WINDOW_TOKENS='8192')
+    return Settings.load(environ=environment)
+
+
 def _scripted_transport(case: dict[str, Any], requests: list[dict[str, Any]]) -> httpx.MockTransport:
     responses = case.get("model_responses", [])
 
@@ -52,7 +62,7 @@ async def run_case(case: dict[str, Any], *, mode: str = "scripted", settings: Se
         raise ValueError(f"unknown evaluation mode: {mode}")
     if mode not in case.get("modes", ["scripted", "live"]):
         raise ValueError(f"case {case['id']} does not support {mode} mode")
-    base = settings or Settings.load(environ={"DEFAULT_MODEL": "ollama"})
+    base = settings or default_settings(mode)
     if mode == 'scripted':
         # Existing response tapes describe legacy calls. Task orchestration has
         # dedicated scenario tests with explicit planning/review responses.
@@ -147,7 +157,7 @@ async def run_suite(cases: list[dict[str, Any]], *, mode: str = "scripted", sett
         from x_claw.models.accounting import Accounting
         shared_store = SessionStore(Path(directory)/'accounting.db')
         await shared_store.initialize()
-        shared = Accounting(shared_store, settings or Settings.load(environ={'DEFAULT_MODEL':'ollama'}))
+        shared = Accounting(shared_store, settings or default_settings(mode))
         prompt_path = Path(directory)/'prompts'
         snapshot_prompts(prompt_path, prompt_dir)
         for case in cases:

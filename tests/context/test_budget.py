@@ -145,18 +145,18 @@ class BudgetAgentTests(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500))) as client:
                 registry = ModelRegistry(settings, client)
                 app = create_app(settings, registry)
-                await app.state.sessions.store.initialize()
-                persona = app.state.persona
-                await persona.initialize()
-                state = await persona.snapshot()
-                saved = await persona.update('user', render_document('user', {'preferred_name': 'Hunter'}),
-                                             expected_revision=state['user']['revision'])
-                self.assertEqual(saved['fields']['preferred_name'], 'Hunter')
-                large = {f'extra.topic{i}': 'hello ' * 90 for i in range(10)}
-                with self.assertRaisesRegex(ValueError, 'Profile exceeds model input budget'):
-                    await persona.update('user', render_document('user', large), expected_revision=saved['revision'])
-                self.assertEqual((await persona.snapshot())['user']['fields']['preferred_name'], 'Hunter')
-                await registry.aclose()
+                # Use the real lifespan so log files and clients are released
+                # before TemporaryDirectory cleanup (required on Windows).
+                async with app.router.lifespan_context(app):
+                    persona = app.state.persona
+                    state = await persona.snapshot()
+                    saved = await persona.update('user', render_document('user', {'preferred_name': 'Hunter'}),
+                                                 expected_revision=state['user']['revision'])
+                    self.assertEqual(saved['fields']['preferred_name'], 'Hunter')
+                    large = {f'extra.topic{i}': 'hello ' * 90 for i in range(10)}
+                    with self.assertRaisesRegex(ValueError, 'Profile exceeds model input budget'):
+                        await persona.update('user', render_document('user', large), expected_revision=saved['revision'])
+                    self.assertEqual((await persona.snapshot())['user']['fields']['preferred_name'], 'Hunter')
 
     async def test_next_model_call_and_durable_resume_keep_full_evidence(self):
         import httpx

@@ -35,7 +35,8 @@ async def check_evals() -> None:
                  "expect": {"response_contains": ["live reply"], "tool_names": []}}
     async with httpx.AsyncClient(transport=httpx.MockTransport(
         lambda request: httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "live reply"}}]}))) as live_client:
-        live = await run_case(live_case, mode="live", model_client_override=live_client)
+        from tests.config.loader import load_test_settings
+        live = await run_case(live_case, mode="live", settings=load_test_settings({}), model_client_override=live_client)
     assert live["passed"] and live["mode"] == "live"
 
     baseline = make_report([{"id": "a", "passed": True, "model_steps": 1, "tool_steps": 0, "duration_ms": 10.0}], "scripted")

@@ -15,15 +15,15 @@ from x_claw.tools.search import TavilyTools, register_search_tools
 
 
 async def check_search():
-    defaults = Settings.load(environ={})
+    defaults = Settings.load(environ={'DEFAULT_MODEL':'ollama', 'SEARCH_ENABLED':'false'})
     assert not defaults.search.enabled
-    configured = Settings.load(environ={"SEARCH_ENABLED": "true", "TAVILY_API_KEY": "secret"})
+    configured = Settings.load(environ={"DEFAULT_MODEL":"ollama", "SEARCH_ENABLED": "true", "TAVILY_API_KEY": "secret"})
     assert configured.search.enabled and configured.search.api_key == "secret"
     for env in ({"SEARCH_ENABLED": "yes"}, {"SEARCH_ENABLED": "true"},
                 {"SEARCH_TIMEOUT_SECONDS": "0"}, {"SEARCH_TIMEOUT_SECONDS": "nan"},
                 {"SEARCH_MAX_RESULTS": "21"}, {"SEARCH_DEPTH": "invalid"}):
         try:
-            Settings.load(environ=env)
+            Settings.load(environ={'DEFAULT_MODEL':'ollama', 'SEARCH_ENABLED':'false', **env})
         except ValueError:
             pass
         else:

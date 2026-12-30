@@ -48,7 +48,8 @@ async def check_phase_one() -> None:
             await asyncio.sleep(0.02)
             return httpx.Response(200, json={"choices": [{"message": {"content": '{"count":2}'}}]})
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            live = await run_case(case, mode="live", prompt_dir=root, model_client_override=client)
+            from tests.config.loader import load_test_settings
+            live = await run_case(case, mode="live", settings=load_test_settings({}), prompt_dir=root, model_client_override=client)
         assert live["passed"] and live["model_duration_ms"] >= 15
         assert "CUSTOM PROMPT MARKER" in json.dumps(seen)
 
