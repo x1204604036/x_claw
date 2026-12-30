@@ -26,7 +26,7 @@
     const status = document.querySelector('#status');
     const runList = document.querySelector('#run-list');
     const runDetail = document.querySelector('#run-detail');
-    const sessionId = localStorage.getItem('x_claw_session_id');
+    const sessionId = new URLSearchParams(location.search).get('session_id') || localStorage.getItem('x_claw_session_id');
     const controls = document.querySelector('#run-controls');
     let selectedRun = null;
     function button(label, action) {

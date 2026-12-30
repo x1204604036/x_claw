@@ -41,6 +41,8 @@ from x_claw.prompts.renderer import PromptRenderer
 from x_claw.observability.tracing import http_request_id
 from x_claw.models.accounting import Accounting
 from x_claw.operations import StateOwnership, Admission
+from x_claw.scheduling import ScheduleStore, ScheduleWorker
+from x_claw.web.schedules import router as schedule_router
 
 
 logger = logging.getLogger(__name__)
@@ -169,11 +171,28 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
             async with managed_lifespan(app):
                 yield
 
-    app = FastAPI(title="x_claw", lifespan=lifespan)
+    @asynccontextmanager
+    async def scheduled_lifespan(app):
+        async with lifespan(app):
+            await app.state.schedules.initialize()
+            await app.state.schedules.recover()
+            schedule_tasks = [asyncio.create_task(app.state.schedule_worker.dispatch_loop()),
+                              asyncio.create_task(app.state.schedule_worker.run())]
+            app.state.background_tasks.extend(schedule_tasks)
+            try:
+                yield
+            finally:
+                for task in schedule_tasks:
+                    task.cancel()
+                await asyncio.gather(*schedule_tasks, return_exceptions=True)
+
+    app = FastAPI(title="x_claw", lifespan=scheduled_lifespan)
     app.mount('/static', StaticFiles(directory=STATIC_DIR), name='static')
     app.state.ready = False
     app.state.background_tasks = []
     app.state.admission = Admission(settings.max_concurrent_requests)
+    app.state.schedules = ScheduleStore(store)
+    app.state.schedule_worker = ScheduleWorker(app.state.schedules, sessions, skills, settings, app.state.admission)
     app.state.settings = settings
     app.state.models = registry
     app.state.agent = agent
@@ -213,4 +232,5 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
     app.include_router(session_router)
     app.include_router(memory_router)
     app.include_router(skill_router)
+    app.include_router(schedule_router)
     return app

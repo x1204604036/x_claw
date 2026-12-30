@@ -16,6 +16,7 @@ from tests.agent.test_task_runtime import check_task_runtime
 from tests.agent.test_task_scenarios import check_task_scenarios
 from tests.agent.test_task_search_budget import check_task_search_budget
 from tests.web.test_api import check_api
+from tests.web.test_schedules import check_schedules
 from tests.memory.test_memory import check_memory
 from tests.memory.test_service import check_service
 from tests.memory.test_long_term import check_long_term
@@ -55,6 +56,7 @@ from tests.evals.test_persona import check_persona_evals
 from tests.evals.test_workflow import check_workflow
 
 async def main() -> None:
+    await check_schedules()
     check_task_controller()
     await check_task_planner()
     await check_task_runtime()

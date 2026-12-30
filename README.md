@@ -437,3 +437,13 @@ extensions:
 `[task]` 支持 `enabled`、`max_search_calls`（默认 6，搜索与网页读取合计）、`max_stale_rounds`（默认 2）、`max_replans`（默认 1）。对应环境变量是 `TASK_ENABLED`、`TASK_MAX_SEARCH_CALLS`、`TASK_MAX_STALE_ROUNDS`、`TASK_MAX_REPLANS`。所有规划、复核和回答调用计入原有 `max_steps`、时间和模型资源预算，最后一步预留给收尾。相同搜索/读取不重复执行；瞬时连接或超时错误允许一次重试。达到限制后服务端拒绝继续执行工具，返回已有成果或明确限制；必要缺口未解决时标记为部分完成。
 
 直接构造 `Agent` 时通过 `task=TaskConfig()` 开启；不传此参数保留原有执行行为。`TASK_ENABLED=false` 可让应用恢复旧路径。既有 scripted eval 响应带只覆盖旧路径，编排场景单独由 `python -m tests.agent.test_task_scenarios` 等测试验证，并已加入 `tests.run_all`。语义规划的真实质量仍需真实模型评测，离线模拟通过不表示所有开放任务都能正确完成。
+
+## 技能定时任务
+
+聊天页和技能页的“定时任务”入口打开 `/schedules`。选择已存在的技能、模型和 JSON 输入参数，可创建单次、固定间隔（至少 60 秒）或每天指定时间的计划。每日计划使用 IANA 时区，默认 `Asia/Shanghai`；单次时间填写带 UTC 偏移的 ISO 时间。页面支持编辑、暂停、启用、删除、立即执行以及分页查看执行结果，执行历史每 5 秒刷新，并链接到对应会话的运行记录。
+
+技能本身定义执行步骤，计划独立保存时间和参数；仅在 SKILL.md 写“每天执行”不会注册计划。计划与执行记录保存在同一个 SQLite 数据库，服务内常驻调度器每秒检查到期计划，在事务中入队并推进下次执行时间。执行器逐条消费队列，复用现有 Agent、工具权限和模型预算；模型与工具需要的人工批准仍在运行记录页面处理。每次执行读取技能最新内容并使用独立会话，自动执行的指令不进入记忆、资料或技能学习。
+
+服务停止期间不执行；重启后错过多次合并补跑一次，排队记录继续执行。同计划有排队或运行任务时不会重复入队，到期计划保留为一次待补跑。失败不会自动重试；执行中停机标为“中断”，请检查副作用后决定是否立即执行。暂停、编辑和删除会取消排队任务，正在运行的任务继续；删除计划保留执行历史。单次计划完成入队后自动关闭。每日时间在夏令时不存在时跳过该天，重复时刻仅执行一次。结果保存在本地页面，不自动发送外部通知。
+
+API：`GET/POST /api/schedules`；`PUT/PATCH/DELETE /api/schedules/{id}`（PATCH 接收 `{"enabled":false}`）；`POST /api/schedules/{id}/trigger`；`GET /api/schedules/runs?limit=50&offset=0&schedule_id=UUID`。创建和完整更新接收 `name`、`skill`、`model`、`inputs`、`kind`、`timezone`、`enabled`；`kind=once` 需要 `run_at`（UTC 秒时间戳），`interval` 需要 `interval_seconds`，`daily` 需要 `daily_time`（HH:MM）。Windows 时区数据通过 `tzdata` 依赖提供。可用 `python -m tests.web.test_schedules` 运行调度回归测试，无需真实模型服务。

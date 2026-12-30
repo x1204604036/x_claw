@@ -183,6 +183,11 @@ class SessionStore:
         turn_id = str(uuid.uuid4())
         def commit(db):
             db.execute('BEGIN IMMEDIATE')
+            # Scheduled task instructions are not user facts, including on manual resume.
+            scheduled = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduled_runs'").fetchone()
+            learn = not (scheduled and db.execute(
+                'SELECT 1 FROM scheduled_runs WHERE id=? AND session_id=?',
+                (client_message_id, session_id)).fetchone())
             request = db.execute('SELECT status FROM chat_requests WHERE id=?', (request_id,)).fetchone()
             if request and request['status'] == 'cancelled':
                 from x_claw.agent.runtime import RunSuspended
@@ -194,17 +199,17 @@ class SessionStore:
             db.execute("UPDATE sessions SET next_seq=next_seq+1,last_active_at=? WHERE id=?", (now, session_id))
             response = {"session_id": session_id, "turn_id": turn_id, "run_id": request_id, "model": model, **result}
             accepted = result.get('acceptance', {}).get('passed', True)
-            if persona_job and accepted:
+            if learn and persona_job and accepted:
                 source_at = db.execute('SELECT created_at FROM chat_requests WHERE id=?', (request_id,)).fetchone()[0]
                 db.execute('INSERT INTO persona_jobs(id,session_id,model,user_text,source_at,available_at,created_at,unified) VALUES (?,?,?,?,?,?,?,?)',
                            (request_id, session_id, model, user_text, source_at, now, now, int(memory_job)))
                 response['persona_job_id'] = request_id
-            if memory_job and accepted:
+            if learn and memory_job and accepted:
                 source_at = db.execute("SELECT created_at FROM chat_requests WHERE id=?", (request_id,)).fetchone()[0]
                 db.execute("INSERT INTO memory_jobs (id,session_id,turn_id,model,user_text,source_at,available_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
                            (request_id, session_id, turn_id, model, user_text, source_at, now, now))
                 response["memory_job_id"] = request_id
-            if skill_job and accepted and result.get('tool_calls'):
+            if learn and skill_job and accepted and result.get('tool_calls'):
                 db.execute('INSERT INTO skill_learning_experiences VALUES (?,?,?,?,?,?,?)',
                            (request_id, session_id, model, safe_text(user_text, 2000),
                             json.dumps(execution_previews(result['tool_calls']), ensure_ascii=False),
