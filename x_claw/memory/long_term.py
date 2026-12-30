@@ -60,6 +60,12 @@ class LongTermMemoryStore:
                 PRIMARY KEY(memory_id,model_id)
             )"""
             db.execute(embedding_schema)
+            db.execute("""CREATE TABLE IF NOT EXISTS embedding_retries (
+                memory_id TEXT NOT NULL REFERENCES long_term_memories(id) ON DELETE CASCADE,
+                model_id TEXT NOT NULL, memory_version INTEGER NOT NULL,
+                attempts INTEGER NOT NULL, available_at REAL NOT NULL,
+                PRIMARY KEY(memory_id,model_id)
+            )""")
             embedding_pk = [row["name"] for row in db.execute("PRAGMA table_info(memory_embeddings)") if row["pk"]]
             if embedding_pk != ["memory_id", "model_id"]:
                 db.execute("ALTER TABLE memory_embeddings RENAME TO memory_embeddings_old")
@@ -134,10 +140,24 @@ class LongTermMemoryStore:
         def fetch(db):
             row = db.execute("""SELECT m.* FROM long_term_memories m
                 LEFT JOIN memory_embeddings e ON e.memory_id=m.id AND e.model_id=?
+                LEFT JOIN embedding_retries r ON r.memory_id=m.id AND r.model_id=? AND r.memory_version=m.version
                 WHERE m.deleted=0 AND (e.memory_id IS NULL OR e.memory_version!=m.version)
-                ORDER BY m.updated_at,m.id LIMIT 1""", (model_id,)).fetchone()
+                AND (r.available_at IS NULL OR r.available_at<=?)
+                ORDER BY m.updated_at,m.id LIMIT 1""", (model_id, model_id, time.time())).fetchone()
             return dict(row) if row else None
         return await self._call(fetch)
+
+    async def defer_embedding(self, memory_id: str, version: int, model_id: str) -> None:
+        def defer(db):
+            row = db.execute('SELECT attempts,memory_version FROM embedding_retries WHERE memory_id=? AND model_id=?',
+                             (memory_id, model_id)).fetchone()
+            attempts = row['attempts'] + 1 if row and row['memory_version'] == version else 1
+            delay = min(3600, 10 * 2 ** min(attempts - 1, 9))
+            db.execute('''INSERT INTO embedding_retries VALUES (?,?,?,?,?)
+                ON CONFLICT(memory_id,model_id) DO UPDATE SET memory_version=excluded.memory_version,
+                attempts=excluded.attempts,available_at=excluded.available_at''',
+                (memory_id, model_id, version, attempts, time.time() + delay))
+        await self._call(defer)
 
     async def save_embedding(self, memory_id: str, version: int, model_id: str, vector: list[float]) -> bool:
         packed = struct.pack(f"<{len(vector)}f", *vector)
@@ -150,6 +170,7 @@ class LongTermMemoryStore:
                 memory_version=excluded.memory_version,model_id=excluded.model_id,
                 dimension=excluded.dimension,vector=excluded.vector""",
                 (memory_id, version, model_id, len(vector), packed))
+            db.execute('DELETE FROM embedding_retries WHERE memory_id=? AND model_id=?', (memory_id, model_id))
             return True
         return await self._call(save)
 

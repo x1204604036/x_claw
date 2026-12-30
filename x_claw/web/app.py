@@ -1,5 +1,5 @@
 """Application assembly and lifecycle."""
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -99,77 +99,65 @@ def create_app(settings: Settings | None = None, models: ModelRegistry | None = 
                                    SkillLearner(learning_store, tools, registry, settings, prompts), settings)
     sessions.skill_worker = skill_worker
 
-    @asynccontextmanager
-    async def managed_lifespan(app: FastAPI):
-        await store.initialize()
-        from x_claw.agent.runtime import recover_runs
-        await recover_runs(store)
-        await memories.initialize()
-        if settings.persona_enabled:
-            await persona.initialize()
-        await store.cleanup(settings.retention_days)
-        async def cleanup_loop():
-            while True:
-                await asyncio.sleep(3600)
-                await store.cleanup(settings.retention_days)
-        cleanup_task = asyncio.create_task(cleanup_loop())
-        sessions.memory_worker.start()
-        memory_task = asyncio.create_task(sessions.memory_worker.run())
-        skill_task = asyncio.create_task(skill_worker.run()) if skill_worker else None
-        persona_task = asyncio.create_task(persona_worker.run()) if persona_worker else None
-        semantic_task = asyncio.create_task(semantic.run()) if semantic else None
-        app.state.ready = True
-        app.state.background_tasks = [task for task in (cleanup_task, memory_task, skill_task, persona_task, semantic_task) if task]
-        logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
+    def close_logs():
         try:
-            yield
+            logger.info("shutdown")
         finally:
-            app.state.ready = False
-            if persona_worker:
-                persona_worker.stop()
-                persona_task.cancel()
-                try:
-                    await persona_task
-                except asyncio.CancelledError:
-                    pass
-            if skill_worker:
-                skill_worker.stop()
-                skill_task.cancel()
-                try:
-                    await skill_task
-                except asyncio.CancelledError:
-                    pass
-            sessions.memory_worker.stop()
-            if semantic:
-                semantic.stop()
-            try:
-                await memory_task
-            except asyncio.CancelledError:
-                pass
-            if semantic_task:
-                await semantic_task
-            cleanup_task.cancel()
-            try:
-                await cleanup_task
-            except asyncio.CancelledError:
-                pass
-            try:
-                if search:
-                    await search.aclose()
-                await registry.aclose()
-                if embedder:
-                    await embedder.aclose()
-                logger.info("shutdown")
-            finally:
-                for owner, handler in log_handlers:
-                    owner.removeHandler(handler)
-                    handler.close()
+            for owner, handler in log_handlers:
+                owner.removeHandler(handler)
+                handler.close()
+
+    async def stop_background(tasks):
+        app.state.ready = False
+        for worker in (persona_worker, skill_worker, sessions.memory_worker, semantic):
+            if worker:
+                worker.stop()
+        # Cancel all workers together. SQLite calls drain their threads before
+        # propagating cancellation, so ownership remains held until writes settle.
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                    logger.error('background worker failed', exc_info=(type(result), result, result.__traceback__))
 
     @asynccontextmanager
     async def lifespan(app):
-        with StateOwnership(settings):
-            async with managed_lifespan(app):
-                yield
+        async with AsyncExitStack() as resources:
+            resources.callback(close_logs)
+            resources.push_async_callback(registry.aclose)
+            if search:
+                resources.push_async_callback(search.aclose)
+            if embedder:
+                resources.push_async_callback(embedder.aclose)
+            resources.enter_context(StateOwnership(settings))
+            tasks = []
+            app.state.background_tasks = tasks
+            resources.push_async_callback(stop_background, tasks)
+            await store.initialize()
+            from x_claw.agent.runtime import recover_runs
+            await recover_runs(store)
+            await memories.initialize()
+            if settings.persona_enabled:
+                await persona.initialize()
+            await store.cleanup(settings.retention_days)
+            async def cleanup_loop():
+                while True:
+                    await asyncio.sleep(3600)
+                    await store.cleanup(settings.retention_days)
+            tasks.append(asyncio.create_task(cleanup_loop()))
+            sessions.memory_worker.start()
+            tasks.append(asyncio.create_task(sessions.memory_worker.run()))
+            if skill_worker:
+                tasks.append(asyncio.create_task(skill_worker.run()))
+            if persona_worker:
+                tasks.append(asyncio.create_task(persona_worker.run()))
+            if semantic:
+                tasks.append(asyncio.create_task(semantic.run()))
+            app.state.ready = True
+            logger.info("startup models=%s", ",".join(item["name"] for item in registry.available()))
+            yield
 
     @asynccontextmanager
     async def scheduled_lifespan(app):

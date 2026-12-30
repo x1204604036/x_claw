@@ -16,7 +16,6 @@ from tests.agent.test_task_runtime import check_task_runtime
 from tests.agent.test_task_scenarios import check_task_scenarios
 from tests.agent.test_task_search_budget import check_task_search_budget
 from tests.web.test_api import check_api
-from tests.web.test_schedules import check_schedules
 from tests.memory.test_memory import check_memory
 from tests.memory.test_service import check_service
 from tests.memory.test_long_term import check_long_term
@@ -25,6 +24,9 @@ from tests.memory.test_extractor import check_extractor
 from tests.memory.test_memory_guards import check_memory_guards
 from tests.memory.test_memory_jobs import check_memory_jobs
 from tests.memory.test_semantic import check_semantic
+from tests.memory.test_embedding_retry import check_embedding_retry
+from tests.web.test_lifecycle import check_lifecycle
+from tests.web.test_schedules import check_schedules
 from tests.context.test_context import check_context
 from tests.context.test_budget import check_budget
 from tests.web.test_sessions import check_sessions
@@ -57,6 +59,8 @@ from tests.evals.test_workflow import check_workflow
 
 async def main() -> None:
     await check_schedules()
+    await check_lifecycle()
+    await check_embedding_retry()
     check_task_controller()
     await check_task_planner()
     await check_task_runtime()

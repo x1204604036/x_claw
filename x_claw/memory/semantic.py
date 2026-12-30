@@ -39,7 +39,14 @@ class SemanticMemory:
         memory = await self.store.next_unindexed(self.model_id)
         if memory is None:
             return False
-        vector = await self.embedder.embed(memory["memory_key"] + "\n" + memory["content"])
+        try:
+            vector = await self.embedder.embed(memory["memory_key"] + "\n" + memory["content"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await self.store.defer_embedding(memory['id'], memory['version'], self.model_id)
+            logger.warning('memory embedding id=%s deferred after %s', memory['id'], type(exc).__name__)
+            return True
         saved = await self.store.save_embedding(memory["id"], memory["version"], self.model_id, vector)
         logger.info("memory embedding id=%s saved=%s dimension=%s", memory["id"], saved, len(vector))
         return True
